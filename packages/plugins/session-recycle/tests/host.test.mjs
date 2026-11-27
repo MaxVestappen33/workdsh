@@ -27,6 +27,22 @@ async function fixture({ snapshots, live = [], visible, enterprise = false }) {
   const rows = new Map(snapshots.map((entry) => [entry.header.id, entry]))
   const calls = { unpin: [], unarchive: [], audit: [] }
   const routes = new Map()
+  // 模拟官方运行时：打开过的会话 Agent 常驻 live，官方 AgentHandle 才是唯一释放能力。
+  const liveIds = new Set(live)
+  const runningIds = new Set()
+  const disposed = []
+  const makeHandle = (id) => ({
+    dispose: async () => {
+      disposed.push(id)
+      liveIds.delete(id)
+      runningIds.delete(id)
+    },
+  })
+  const agents = {
+    create: async (options) => makeHandle(options.sessionId),
+    resume: async (options) => makeHandle(options.resumeSessionId),
+    get: (id) => (liveIds.has(id) ? { id, status: runningIds.has(id) ? 'running' : 'idle' } : undefined),
+  }
   const services = {
     workdshIdentity: {
       resolve: async () => ({ principalId: 'principal', organizationId: 'org', requestId: 'request' }),
@@ -40,7 +56,8 @@ async function fixture({ snapshots, live = [], visible, enterprise = false }) {
         close: async () => undefined,
       }),
     },
-    sessions: { get: (id) => live.includes(id) ? { id } : undefined },
+    sessions: { get: (id) => liveIds.has(id) ? { id } : undefined },
+    agents,
     workspaceRegistry: {
       unpinSession: async (id) => { calls.unpin.push(id) },
       unarchiveSession: async (id) => { calls.unarchive.push(id) },
@@ -49,9 +66,12 @@ async function fixture({ snapshots, live = [], visible, enterprise = false }) {
   }
   const ctx = {
     connection: { fetch: { register: (route) => { routes.set(route.path, route); return () => undefined } } },
-    effect: (callback) => { callback() },
+    effect: (callback) => callback(),
     provide: () => undefined,
     get: (name) => services[name],
+    inject: (names, callback) => {
+      if (names.every((name) => services[name] !== undefined)) callback(ctx)
+    },
     logger: { warn: () => undefined },
   }
   apply(ctx)
@@ -66,7 +86,15 @@ async function fixture({ snapshots, live = [], visible, enterprise = false }) {
     root,
     routes,
     calls,
+    liveIds,
+    disposed,
     write,
+    /** 走插件包装后的官方入口激活会话，让插件留存官方 AgentHandle。 */
+    activate: async (id, { running = false } = {}) => {
+      liveIds.add(id)
+      if (running) runningIds.add(id)
+      await agents.resume({ resumeSessionId: id })
+    },
     async close() {
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous
@@ -104,12 +132,58 @@ test('删除主会话时级联子智能体会话，分叉会话保留', async ()
   }
 })
 
-test('正在使用的会话拒绝删除且磁盘保持原样', async () => {
+test('空闲但已打开过的会话先释放官方 Agent，再删除磁盘与列表', async () => {
+  const app = await fixture({ snapshots: [header('root')] })
+  try {
+    await app.activate('root')
+    assert.equal(app.liveIds.has('root'), true)
+    const response = await app.routes.get(PATH).fetch(post('root'))
+    assert.equal(response.status, 200)
+    assert.deepEqual(app.disposed, ['root'])
+    assert.equal(app.liveIds.has('root'), false)
+    assert.deepEqual(await readdir(join(app.root, 'project-a')), [])
+  } finally {
+    await app.close()
+  }
+})
+
+test('级联删除时同样释放仍在 live 的子智能体会话', async () => {
+  const app = await fixture({
+    snapshots: [header('root'), header('child', 'root', 'subagent')],
+  })
+  try {
+    await app.activate('root')
+    await app.activate('child')
+    const response = await app.routes.get(PATH).fetch(post('root'))
+    assert.equal(response.status, 200)
+    assert.deepEqual([...app.disposed].sort(), ['child', 'root'])
+    assert.deepEqual(await readdir(join(app.root, 'project-a')), [])
+  } finally {
+    await app.close()
+  }
+})
+
+test('正在运行的会话拒绝删除且磁盘保持原样', async () => {
+  const app = await fixture({ snapshots: [header('root')] })
+  try {
+    await app.activate('root', { running: true })
+    const response = await app.routes.get(PATH).fetch(post('root'))
+    assert.equal(response.status, 409)
+    assert.equal((await response.json()).error.code, 'session/running')
+    assert.deepEqual(app.disposed, [])
+    assert.deepEqual(await readdir(join(app.root, 'project-a')), ['root'])
+  } finally {
+    await app.close()
+  }
+})
+
+test('拿不到官方 AgentHandle 的 live 会话退回使用中拒绝', async () => {
   const app = await fixture({ snapshots: [header('root')], live: ['root'] })
   try {
     const response = await app.routes.get(PATH).fetch(post('root'))
     assert.equal(response.status, 409)
     assert.equal((await response.json()).error.code, 'session/live')
+    assert.deepEqual(app.disposed, [])
     assert.deepEqual(await readdir(join(app.root, 'project-a')), ['root'])
   } finally {
     await app.close()

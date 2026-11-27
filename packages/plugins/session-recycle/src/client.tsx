@@ -4,7 +4,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { Button, IconTrashOutlineRegular, MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconTrashOutlineRegular, MenuItemButton, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import {
   useCallback,
   useEffect,
@@ -22,10 +22,17 @@ export const inject = ['slots', 'sessions']
 const DELETE_PATH = '/api/workdsh-session-delete'
 const CARD_WIDTH = 300
 const CARD_GAP = 14
+const VIEWING_HINT = '当前正在查看该会话，请先切换到其他会话再删除。'
 
 interface SessionsLike {
   list: { getSnapshot(): { byId: Record<string, { retainedBy?: { mainView?: number } } | undefined> } }
   refresh(): Promise<void>
+}
+
+/** 当前主视图会话编号；与 Host 端「当前查看」的判定保持同一口径。 */
+function mainViewSessionId(sessions: SessionsLike): string | undefined {
+  const rows = sessions.list.getSnapshot().byId
+  return Object.entries(rows).find(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0)?.[0]
 }
 
 /**
@@ -56,10 +63,13 @@ export function apply(ctx: Context): void {
     },
     (({ sessionId, useMenuOpenState }: MenuEntryProps) => {
       const [, setMenuOpen] = useMenuOpenState()
-      return (
+      // 正在查看的会话不可删除：按钮置灰不可点，悬停用官方 Tooltip 说明原因。
+      const blocked = mainViewSessionId(sessions) === sessionId
+      const item = (
         <MenuItemButton
           danger
           separatorBefore
+          disabled={blocked}
           icon={<IconTrashOutlineRegular />}
           onSelect={() => {
             setMenuOpen(false)
@@ -68,6 +78,16 @@ export function apply(ctx: Context): void {
         >
           删除会话
         </MenuItemButton>
+      )
+      if (!blocked) return item
+      return (
+        <div style={{ position: 'relative' }}>
+          {item}
+          {/* 覆盖层承接悬停：禁用的按钮本身不派发鼠标事件，无法直接挂 Tooltip。 */}
+          <Tooltip label={VIEWING_HINT} side="right" portal>
+            <span aria-hidden style={BLOCKED_OVERLAY} />
+          </Tooltip>
+        </div>
       )
     }) as never,
   ))
@@ -168,10 +188,8 @@ function DeleteConfirmPopover({ sessionId, sessions, onClose }: ConfirmProps): R
   }, [sessionId, onClose])
 
   const remove = useCallback(async (): Promise<void> => {
-    const rows = sessions.list.getSnapshot().byId
-    const currentId = Object.entries(rows).find(([, row]) => (row?.retainedBy?.mainView ?? 0) > 0)?.[0]
-    if (currentId === sessionId) {
-      setError('当前正在查看该会话，请先切换到其他会话再删除。')
+    if (mainViewSessionId(sessions) === sessionId) {
+      setError(VIEWING_HINT)
       return
     }
     setBusy(true)
@@ -248,6 +266,13 @@ const ARROW: CSSProperties = {
   borderRadius: 2,
   background: 'var(--dsw-alias-bg-elevated, #fff)',
   transform: 'rotate(45deg)',
+}
+
+/** 禁用行上的悬停承接层：铺满整行，只负责显示提示，不参与点击。 */
+const BLOCKED_OVERLAY: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  cursor: 'not-allowed',
 }
 
 const CARD: CSSProperties = {

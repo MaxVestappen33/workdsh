@@ -26,7 +26,26 @@ interface HostContext {
   effect(callback: () => () => void, label?: string): void
   provide(name: string, value: unknown): void
   get(service: string): unknown
+  inject?(names: readonly string[], callback: (scope: HostContext) => void): unknown
   logger?: { warn(message: string): void }
+}
+
+/**
+ * 官方 AgentHandle 的最小面：`dispose()` 走官方 teardown（停止循环、摘除 Agent 与 Session
+ * 注册项、关闭会话日志写句柄），是官方唯一允许外部释放单个 Agent 的能力。
+ */
+interface AgentHandleLike {
+  dispose(): Promise<void>
+}
+
+interface AgentLike {
+  readonly status?: string
+}
+
+interface AgentsLike {
+  create?: (options: unknown) => Promise<AgentHandleLike>
+  resume?: (options: unknown) => Promise<AgentHandleLike>
+  get?: (id: string) => AgentLike | undefined
 }
 
 interface PersistenceLike {
@@ -78,8 +97,64 @@ const warn = (ctx: HostContext, message: string): void => {
   }
 }
 
+/** 释放 Agent 后的等待窗口：官方 teardown 是异步的，需要等注册项真正摘除后再动磁盘。 */
+const RELEASE_TIMEOUT_MS = 5000
+const RELEASE_POLL_MS = 25
+/** 会创建/恢复 Agent 的官方入口；从返回值里拿到官方 disposer 能力。 */
+const HANDLE_METHODS = ['create', 'resume'] as const
+
+/** 取出 create/resume 参数里的会话编号。 */
+function sessionIdOf(method: (typeof HANDLE_METHODS)[number], options: unknown): string | undefined {
+  if (typeof options !== 'object' || options === null) return undefined
+  const value = (options as Record<string, unknown>)[method === 'create' ? 'sessionId' : 'resumeSessionId']
+  return typeof value === 'string' ? value : undefined
+}
+
+/**
+ * 官方运行时会让打开过的会话 Agent 常驻到 Host 进程结束，且没有对外暴露「卸载单个会话」的接口。
+ * 因此这里在插件加载时包装官方 `agents.create/resume`，把官方返回的 AgentHandle 按会话编号留存；
+ * 删除时先 `dispose()` 触发官方 teardown，再动磁盘。包装失败或拿不到句柄时退回「使用中」拒绝。
+ */
+function captureAgentHandles(scope: HostContext, handles: Map<string, AgentHandleLike>): void {
+  const agents = scope.get('agents') as AgentsLike | undefined
+  if (agents === undefined) return
+  const restore: Array<() => void> = []
+  for (const method of HANDLE_METHODS) {
+    const original = (agents as Record<string, unknown>)[method]
+    if (typeof original !== 'function') continue
+    const invoke = original as unknown as (options: unknown) => Promise<AgentHandleLike>
+    const wrapped = async function (this: unknown, options: unknown): Promise<AgentHandleLike> {
+      const handle = await invoke.call(this, options)
+      const id = sessionIdOf(method, options)
+      if (id !== undefined && handle !== undefined && typeof handle.dispose === 'function') handles.set(id, handle)
+      return handle
+    }
+    try {
+      Object.defineProperty(agents, method, { value: wrapped, configurable: true, writable: true })
+      restore.push(() => {
+        Object.defineProperty(agents, method, { value: original, configurable: true, writable: true })
+      })
+    } catch {
+      // 官方实现不可写时保持原样；删除会退回「使用中」拒绝，不影响其他功能。
+    }
+  }
+  scope.effect(() => () => {
+    for (const undo of restore.reverse()) undo()
+    handles.clear()
+  }, 'workdsh.session-recycle.agent-handles')
+}
+
+function installAgentCapture(ctx: HostContext, handles: Map<string, AgentHandleLike>): void {
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['agents'], (scope) => captureAgentHandles(scope, handles))
+    return
+  }
+  captureAgentHandles(ctx, handles)
+}
+
 export function apply(context: Context): void {
   const ctx = context as unknown as HostContext
+  const handles = new Map<string, AgentHandleLike>()
   ctx.provide('workdshSessionRecycle', Object.freeze({ path: DELETE_PATH }))
   ctx.effect(
     () =>
@@ -87,10 +162,11 @@ export function apply(context: Context): void {
         path: DELETE_PATH,
         methods: ['GET', 'POST'],
         requestBody: 'buffered',
-        fetch: (request: Request) => dispatch(ctx, request),
+        fetch: (request: Request) => dispatch(ctx, request, handles),
       }),
     'workdsh.session-recycle',
   )
+  installAgentCapture(ctx, handles)
 }
 
 /**
@@ -98,9 +174,9 @@ export function apply(context: Context): void {
  * 官方 `/api` 桥接层会把抛出的异常变成空 body 的 400，客户端只能显示“删除失败（HTTP 400）”，
  * 这里必须自己接住并给出可读原因。
  */
-async function dispatch(ctx: HostContext, request: Request): Promise<Response> {
+async function dispatch(ctx: HostContext, request: Request, handles: Map<string, AgentHandleLike>): Promise<Response> {
   try {
-    return request.method === 'GET' ? await mode(ctx, request) : await remove(ctx, request)
+    return request.method === 'GET' ? await mode(ctx, request) : await remove(ctx, request, handles)
   } catch (error) {
     const detail = error instanceof Error && error.message ? error.message : String(error)
     console.error('[session-recycle] 删除会话失败:', error)
@@ -121,10 +197,49 @@ async function mode(ctx: HostContext, request: Request): Promise<Response> {
   return json({ enterprise: enterprise(identity) })
 }
 
-async function remove(ctx: HostContext, request: Request): Promise<Response> {
+/**
+ * 释放一个仍挂在 Host 上的会话 Agent，成功后磁盘操作才是安全的。
+ * - 正在运行（含等待审批/回答）的会话拒绝删除；
+ * - 空闲的 live 会话用插件加载时留存的官方 AgentHandle 走官方 teardown；
+ * - 拿不到句柄（插件加载前就已激活）时退回「使用中」拒绝。
+ * @returns 拒绝时的响应；已释放或本来就不 live 时返回 undefined。
+ */
+async function release(
+  ctx: HostContext,
+  sessions: { get(id: string): unknown } | undefined,
+  agents: AgentsLike | undefined,
+  handles: Map<string, AgentHandleLike>,
+  id: string,
+): Promise<Response | undefined> {
+  if (sessions?.get(id) === undefined) return undefined
+  if (agents?.get?.(id)?.status === 'running') {
+    return failure(409, 'session/running', '该会话正在运行，请先停止后再删除。')
+  }
+  const handle = handles.get(id)
+  if (handle === undefined) {
+    return failure(409, 'session/live', '该会话正在使用中，请先切换到其他会话再删除。')
+  }
+  try {
+    await handle.dispose()
+  } catch (error) {
+    warn(ctx, `会话删除：释放会话 Agent 失败（${error instanceof Error ? error.message : String(error)}）。`)
+  }
+  const deadline = Date.now() + RELEASE_TIMEOUT_MS
+  while (sessions.get(id) !== undefined && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, RELEASE_POLL_MS))
+  }
+  if (sessions.get(id) !== undefined) {
+    return failure(409, 'session/live', '该会话正在使用中，请稍后再试。')
+  }
+  handles.delete(id)
+  return undefined
+}
+
+async function remove(ctx: HostContext, request: Request, handles: Map<string, AgentHandleLike>): Promise<Response> {
   const identity = ctx.get('workdshIdentity') as IdentityLike | undefined
   const persistence = ctx.get('sessionPersistence') as PersistenceLike | undefined
   const sessions = ctx.get('sessions') as { get(id: string): unknown } | undefined
+  const agents = ctx.get('agents') as AgentsLike | undefined
   const registry = ctx.get('workspaceRegistry') as RegistryLike | undefined
   const audit = ctx.get('workdshAudit') as AuditLike | undefined
   const experts = ctx.get('workdshExperts') as ExpertsLike | undefined
@@ -159,9 +274,8 @@ async function remove(ctx: HostContext, request: Request): Promise<Response> {
     return failure(500, 'session/unreadable', '读取会话状态失败，请稍后重试。')
   }
   if (snapshot === undefined) return failure(404, 'session/not-found', '该会话不存在或已被删除。')
-  if (sessions?.get(sessionId) !== undefined) {
-    return failure(409, 'session/live', '该会话正在使用中，请先切换到其他会话再删除。')
-  }
+  const rootBlocked = await release(ctx, sessions, agents, handles, sessionId)
+  if (rootBlocked !== undefined) return rootBlocked
 
   let snapshots: readonly SessionSnapshotLike[]
   try {
@@ -171,9 +285,8 @@ async function remove(ctx: HostContext, request: Request): Promise<Response> {
   }
   const ids = subagentCascade(sessionId, snapshots)
   for (const id of ids.slice(1)) {
-    if (sessions?.get(id) !== undefined) {
-      return failure(409, 'session/live', '有子智能体会话正在使用中，请稍后重试。')
-    }
+    const childBlocked = await release(ctx, sessions, agents, handles, id)
+    if (childBlocked !== undefined) return childBlocked
   }
 
   const sources: Array<{ id: string; from: string }> = []
