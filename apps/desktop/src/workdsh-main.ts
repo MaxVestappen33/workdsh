@@ -134,6 +134,17 @@ const safeJson = (value: unknown): string => {
 /** 官方前端 KaTeX 的排版警告：同一段内容会重复几十条，对排查运行错误没有价值。 */
 const NOISY_CONSOLE = /unicodeTextInMathMode|LaTeX-incompatible input and strict mode/u
 
+/**
+ * 退出登录分段计时（纯观测）：把一段收尾操作的耗时写入载体日志，用于区分
+ * 「关闭回环授权 / 停止本机进程树 / 后台登出 / 清空缓存 / 切登录页」各占多少。
+ * 只在退出路径调用，不改变任何退出行为。
+ */
+function exitTimingStep(label: string, since: number, origin: number): number {
+  const now = Date.now()
+  recordCarrier('exit-timing', `${label} ${now - since}ms（累计 ${now - origin}ms）`)
+  return now
+}
+
 /** 追加一条载体日志；任何失败都静默降级，绝不影响软件运行。 */
 function recordCarrier(scope: string, detail: unknown): void {
   const text = detail instanceof Error
@@ -1899,32 +1910,42 @@ async function leaveWorkspace(options: { quitting?: boolean } = {}): Promise<voi
  */
 async function leaveAccountWorkspace(options: { keepSession?: boolean } = {}): Promise<void> {
   const page = window
+  // 退出耗时打点（纯观测）：结果写入载体日志 [exit-timing]，用于定位「退出登录慢」的具体环节。
+  const exitOrigin = Date.now()
+  let stepAt = exitOrigin
   account?.stopSync?.()
   account?.stopProbe?.()
   const session = account
   await session?.authority?.close()
+  stepAt = exitTimingStep('关闭回环授权', stepAt, exitOrigin)
   session?.login.cancelRequests()
   const child = runtime
   // 同 leaveWorkspace：账号切换/退出登录也不能被进程回收卡死。
   if (child) { await stopOwnedProcess(child).catch(error => recordCleanupFailure('leave-account-workspace', error)); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
+  stepAt = exitTimingStep('停止本机进程树', stepAt, exitOrigin)
   account = undefined
   rememberCommandSpace()
   if (session) {
     if (options.keepSession !== true) {
       session.store.clear()
       const revoked = await session.login.logout()
+      stepAt = exitTimingStep('后台登出确认', stepAt, exitOrigin)
       if (!revoked) dialog.showErrorBox('已退出登录', '本机账号登录已停止；后台连接失败，远端登出尚未确认。')
     }
     if (page && !page.isDestroyed()) {
       await page.webContents.session.closeAllConnections()
       await page.webContents.session.clearStorageData()
+      stepAt = exitTimingStep('清空渲染器存储', stepAt, exitOrigin)
       await page.webContents.session.clearCache()
+      stepAt = exitTimingStep('清空磁盘缓存', stepAt, exitOrigin)
     }
   }
   for (const enterprisePage of [...enterpriseWindows]) if (!enterprisePage.isDestroyed()) enterprisePage.destroy()
   enterpriseWindows.clear()
   if (page && !page.isDestroyed()) page.destroy()
+  exitTimingStep('销毁工作台窗口', stepAt, exitOrigin)
   entrySurface = false
+  recordCarrier('exit-timing', `退出收尾完成，总计 ${Date.now() - exitOrigin}ms`)
 }
 
 /**
@@ -1954,10 +1975,17 @@ async function returnToLogin(): Promise<void> {
   if (quitting) return
   if (switching) { returnRequested = true; return }
   switching = true
+  // 退出耗时打点：终点取登录页真正加载完成（窗口可见），与 leaveAccountWorkspace 的分段合计对照。
+  const returnStartedAt = Date.now()
   try {
     if (enterprise) await leaveWorkspace()
     else await leaveAccountWorkspace()
+    recordCarrier('exit-timing', `开始显示登录页（距离收到返回登录请求 ${Date.now() - returnStartedAt}ms）`)
     showAccountLogin()
+    const loginPage = window
+    loginPage?.webContents.once('did-finish-load', () => {
+      recordCarrier('exit-timing', `登录页加载完成（距离收到返回登录请求 ${Date.now() - returnStartedAt}ms）`)
+    })
   }
   catch (error) { recordCleanupFailure('return-to-login', error); dialog.showErrorBox('暂时无法返回登录', error instanceof Error ? error.message : '请稍后重试') }
   finally { endSwitch() }
