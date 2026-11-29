@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { createRuntimeOutputRedactor, isHandleExhaustion, isStackOverflow, planRuntimeRestart, RUNTIME_RESTART_LIMIT, RUNTIME_RESTART_STABLE_MS, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, shouldRetryStartup, startupFailureLogName, officialCommandFailureDetail } from '../src/runtime-diagnostics.ts'
+import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, isHandleExhaustion, isStackOverflow, planRuntimeRestart, RUNTIME_RESTART_LIMIT, RUNTIME_RESTART_STABLE_MS, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, shouldRetryStartup, startupFailureLogName, officialCommandFailureDetail } from '../src/runtime-diagnostics.ts'
 
 const EMFILE_OUTPUT = "dsh: fatal uncaught exception: StartupError: 1 required plugin did not activate\nError: EMFILE: too many open files, open 'C:\\Users\\u\\AppData\\Roaming\\PoliceAssistant\\dsh-home\\.credentials.yaml'"
 
@@ -126,6 +126,26 @@ it('explains a stack overflow instead of blaming the installation', () => {
   expect(runtimeCrashDetail(1, 'Error: boom')).not.toContain('调用栈溢出')
 })
 
+it('recognizes the official ready broadcast from the full accumulated output, even when late, chunked, or on stderr', () => {
+  const readyUrl = 'http://127.0.0.1:3080/?token=one-time-token'
+  const noisy = [
+    '[skillhub] self-check 未完成(网络/配置原因,不影响使用): fetch failed',
+    'dsh: warning: 15 entries did not activate',
+    'workspace (@deepseek-ai/dsh-workspace): Error: EMFILE: too many open files',
+    // 现场：Host 已经打印 dsh web，但载体因 switching 门控漏判、或广播晚于超时才到达。
+    `dsh web: ${readyUrl}`,
+  ].join('\n')
+  expect(findDshReadyUrl(noisy)).toBe(readyUrl)
+  // 按 child-process chunk 分片累积后仍能识别，不能因为一次分片就丢掉整行。
+  let buffered = ''
+  for (const chunk of ['dsh web: http://127.', '0.0.1:3080/?tok', 'en=one-time-token\n']) buffered += chunk
+  expect(findDshReadyUrl(buffered)).toBe(readyUrl)
+  // 只有 EMFILE、没有就绪广播时，兜底识别不能凭空放行。
+  expect(findDshReadyUrl('Error: EMFILE: too many open files')).toBeUndefined()
+  // 展示用的脱敏输出不能拿来打开工作台：token 必须原样传入。
+  expect(findDshReadyUrl(redactRuntimeOutput(`dsh web: ${readyUrl}`))).not.toBe(readyUrl)
+})
+
 it('restarts a crashed host within budget and gives up after repeated failures', () => {
   expect(planRuntimeRestart(30_000, 0)).toEqual({ restart: 1, delayMs: 1_500 })
   expect(planRuntimeRestart(30_000, 1)).toEqual({ restart: 2, delayMs: 3_000 })
@@ -135,4 +155,28 @@ it('restarts a crashed host within budget and gives up after repeated failures',
   expect(planRuntimeRestart(RUNTIME_RESTART_STABLE_MS, 3)).toEqual({ restart: 1, delayMs: 1_500 })
   // 连续崩溃不会无限等待：延迟封顶在最后一个档位。
   expect(planRuntimeRestart(0, 2, { limit: 9, delaysMs: [10, 20] })).toEqual({ restart: 3, delayMs: 20 })
+})
+
+it('flags a fake-ready host whose account identity plugin failed to activate', () => {
+  const realWorld = [
+    '[skillhub] self-check 未完成(网络/配置原因,不影响使用): fetch failed',
+    '[workdsh:probe] activated',
+    'dsh: warning: 10 entries did not activate',
+    'workdsh-projects (workdsh-plugin-projects): pending (waiting for service: workdshIdentity)',
+    "workdsh-account-desktop (workdsh-provider-identity-account/desktop): Error: EMFILE: too many open files, open 'C:\\Users\\Administrator\\AppData\\Roaming\\PoliceAssistant\\dsh-home\\account-auth.json'",
+    'dsh web: http://127.0.0.1:3080/?token=one-time-token',
+  ].join('\n')
+  const reason = identityActivationFailure(realWorld)
+  expect(reason).toContain('账号身份插件未激活')
+  expect(reason).toContain('workdsh-account-desktop')
+  expect(reason).toContain('EMFILE')
+  // 展示给用户的原因必须是脱敏后的内容，不能带出就绪 URL 里的一次性 token。
+  expect(reason).not.toContain('one-time-token')
+  // 普通插件 pending、或纯粹的就绪广播，都不能被误判为「假就绪」。
+  expect(identityActivationFailure('dsh: warning: 3 entries did not activate\nworkdsh-experts (workdsh-plugin-experts): pending (waiting for service: workdshSessionAccess)')).toBeUndefined()
+  expect(identityActivationFailure('dsh web: http://127.0.0.1:3080/?token=t')).toBeUndefined()
+  // 自愈预算：仅「首次启动 + 句柄耗尽 + 身份插件确未激活」放行一次。
+  expect(isIncompleteAccountStartup(realWorld, 0)).toBe(true)
+  expect(isIncompleteAccountStartup(realWorld, 1)).toBe(false)
+  expect(isIncompleteAccountStartup(realWorld.replace(/EMFILE/gu, 'EACCES'), 0)).toBe(false)
 })

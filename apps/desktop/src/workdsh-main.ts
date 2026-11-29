@@ -6,6 +6,7 @@ import { exec, spawn, type ChildProcess } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -24,7 +25,7 @@ import { EnterpriseLogin, startEnterpriseAuthority, type Authority } from './ent
 import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatch, desktopSkillMarketPatch, desktopPromptPatch, desktopModelMarketPatch, desktopExpertMarketPatch, desktopAssetGatePatch, accountSpace, accountModelStateDirectory, accountAssetGateStateDirectory, assetGatePolicyDirectory, enterpriseEnvironment, enterpriseSpace, materializeRuntimeProfile, markProfileUpdated, officialLauncher, officialHostLauncher, quarantineCredentialsResidue, type AccountActor } from './local-runtime.ts'
 import { manageCommand } from './command-management.ts'
 import { ACCOUNT_ONLY } from './carrier-policy.ts'
-import { createRuntimeOutputRedactor, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName } from './runtime-diagnostics.ts'
+import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName, startupTimeoutDetail, startupTimeoutLog } from './runtime-diagnostics.ts'
 import { cleanOwnedProcessTree, reclaimOrphanedToolProcesses, stopOwnedProcess, terminateOwnedProcessImmediately, trackOwnedProcess } from './owned-process.ts'
 import { prepareRuntimePort, runtimePortConflict } from './runtime-port.ts'
 import { hostNodeArguments, runSessionPreflight, sessionPreflightEnabled, sessionPreflightSummary } from './session-preflight.ts'
@@ -42,7 +43,11 @@ import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 
 const PROFILE_NAME = 'workdsh'
-const READY_PATTERN = /dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/?\?token=[^\s]+)/u
+/**
+ * 等待 Host 就绪的上限。正常机器（含首次安装依赖后）在几秒内就绪；
+ * 给慢磁盘/安全软件扫描留出余量，但不无限等待，超时会带着 Host 原始原因回到登录页。
+ */
+const READY_TIMEOUT_MS = 120_000
 
 let runtime: ChildProcess | undefined
 let runtimeStarting = false
@@ -1513,6 +1518,32 @@ function openWindow(url: string, connection: DesktopConnection = { mode: 'person
       process.stderr.write(`[startup] 页面导航被后一次导航取代，忽略：${reason}\n`)
       return
     }
+    // 入口页（登录页 / 过场页）是内嵌 base64 logo 的 data: URL，编码后极长；超时后
+    // returnToLogin 与过场页争用同一窗口时，Chromium 会以 ERR_FAILED(-2) 拒绝这次导航。
+    // 这不是「工作区打不开」：不弹错、不销毁窗口，把同一份 HTML 落到本地文件再加载。
+    if (url.startsWith('data:text/html')) {
+      try {
+        const html = decodeURIComponent(url.slice(url.indexOf(',') + 1))
+        const directory = join(app.getPath('userData'), 'entry-pages')
+        mkdirSync(directory, { recursive: true, mode: 0o700 })
+        // 多个入口面（登录页 / 过场页 / 企业门户）共用这条兜底：每次用唯一文件名，
+        // 避免并发双失败时互相覆盖，加载到错的入口页；同时清掉历史残留的旧兜底文件。
+        try {
+          for (const stale of readdirSync(directory)) {
+            if (stale.startsWith('entry-') && stale.endsWith('.html')) rmSync(join(directory, stale), { force: true })
+          }
+        } catch { /* 清理失败不影响本次兜底 */ }
+        const file = join(directory, `entry-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`)
+        writeFileSync(file, html, { mode: 0o600 })
+        if (!page.isDestroyed()) void page.loadFile(file).catch(fallbackError => {
+          process.stderr.write(`[startup] 入口页本地文件重试仍失败：${String(fallbackError)}\n`)
+        })
+        process.stderr.write(`[startup] 入口页 data URL 加载失败，已改用本地文件重试：${reason.slice(0, 160)}\n`)
+        return
+      } catch (fallbackError) {
+        process.stderr.write(`[startup] 入口页本地文件兜底失败：${String(fallbackError)}\n`)
+      }
+    }
     if (!page.isDestroyed()) page.destroy()
     if (previous && !previous.isDestroyed()) { window = previous; entrySurface = previousEntrySurface }
     dialog.showErrorBox('无法打开工作区', `请检查企业地址、网络或本地运行状态。\n\n${reason}`)
@@ -1702,6 +1733,9 @@ function waitModelDefaults(stateDir: string | undefined, cancelled: () => boolea
   })
 }
 
+/** 最近一次 Host 启动的诊断输出（脱敏后）：账号探针失败时用来给出真实原因，而不是只报「身份插件未加载」。 */
+let lastRuntimeDiagnostic = ''
+
 async function startRuntime(home: string, connection: DesktopConnection, patches: string[] = [], existingHome = false, onReady?: () => void, modelStateDir?: string, assetGateStateDir?: string, assetGatePolicyDir?: string, attempt = 0): Promise<void> {
   rememberCommandSpace(home)
   if (quitRequested) throw new Error('启动已取消')
@@ -1719,7 +1753,11 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
   // 这里只搬可重建的缓存、只记录超长会话现场，绝不删除用户数据；失败也不阻断启动。
   const preflight = runSessionPreflight(home, { relocate: sessionPreflightEnabled() })
   const preflightLine = sessionPreflightSummary(preflight)
-  if (preflightLine !== undefined) process.stderr.write(`[startup] ${preflightLine}\n`)
+  if (preflightLine !== undefined) {
+    // 打包应用没有终端：预检做了什么必须同时进载体日志，否则现场只能看到“启动慢”。
+    process.stderr.write(`[startup] ${preflightLine}\n`)
+    recordCarrier('session-preflight', preflightLine)
+  }
   // upstream 的端口管理：把空闲端口作为补丁层交给官方 Web 内核，替代原来的 --port 0。
   const port = await prepareRuntimePort(home, [join(home, 'profiles', PROFILE_NAME, 'cordis.yml'), join(home, 'profiles', PROFILE_NAME, 'cordis.patch.yml'), join(home, 'cordis.yml'), join(home, 'cordis.patch.yml'), ...patches], { existingHome })
   if (quitRequested) throw new Error('启动已取消')
@@ -1739,7 +1777,16 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
   runtimeStarting = true
   markStartup('DSH Host 进程已拉起（等待就绪）')
   let ready = false
+  // 就绪标记缓冲：不受 switching / runtime 归属影响，stdout 与 stderr 都累积，且不脱敏
+  // （URL 里的 token 要原样交给 openWindow）。官方 dsh web 广播依赖 loader.await() 与
+  // auditStartupEntries()：插件 pending 时它可能被推迟到超时之后，甚至被 .catch(() => {}) 吞掉。
+  // 旧实现只在 consume 里、且必须先过 switching 门控才累积输出，于是「Host 其实已经起来了」
+  // 会被误判成「官方 DSH 尚未就绪」；超时后又留下一个仍在占用句柄的 Host，形成恶性循环。
   let output = ''
+  /** 就绪超时由载体主动停止 Host，区别于运行中崩溃，避免 exit 回调再弹一次「本机运行已停止」。 */
+  let startupTimedOut = false
+  /** 已广播 dsh web 但关键插件未激活：判定为「假就绪」，主动停止并重启一次，避免打开工作台后死循环。 */
+  let startupIncomplete = false
   // Host 的原始输出始终落到 userData/logs：打包应用没有终端，官方插件记录的真实错误原因
   // （例如插件导入失败、MCP 连接失败的 warn）原本完全看不到。
   // 原始输出里含启动令牌这类明文，落盘前按既有规则脱敏；redactor 按行缓冲，避免 token 被分片割裂。
@@ -1750,31 +1797,58 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
   let diagnosticOutput = ''
   const recordOutput = (safe: string): void => {
     diagnosticOutput = `${diagnosticOutput}${safe}`.slice(-16_384)
+    lastRuntimeDiagnostic = diagnosticOutput
     process.stderr.write(safe)
   }
   const stdoutRedactor = createRuntimeOutputRedactor(recordOutput)
   const stderrRedactor = createRuntimeOutputRedactor(recordOutput)
+  /** 就绪后要做的唯一一件事，供即时识别与超时兜底复用。 */
+  const completeReady = (url: string, late = false): void => {
+    if (ready || runtime !== child) return
+    // 「假就绪」：官方 dsh web 广播只说明 Web 内核起来了，不代表账号身份插件已激活。现场日志里
+    // Host 明确写着「N entries did not activate / workdsh-account-desktop: EMFILE」，此时
+    // /api/auth/me 必然读不到，打开工作台只会在约 25 秒后被账号探针弹「账号信息不可用」并
+    // 退回登录页；而重新登录又拉起一个同样 EMFILE 的 Host，形成反反复复的死循环。
+    // 只在账号模式、首次启动且确属句柄耗尽时自愈一次，其它原因保持原行为，避免掩盖真正的插件故障。
+    if (account !== undefined && enterprise === undefined && isIncompleteAccountStartup(diagnosticOutput, attempt)) {
+      startupIncomplete = true
+      const reason = identityActivationFailure(diagnosticOutput) ?? '账号身份插件未激活'
+      process.stderr.write(`[startup] 启动不完整：${reason}；停止本机进程并重启一次\n`)
+      recordCarrier('startup', `启动不完整（账号身份插件未激活），停止并重启一次：${reason}`)
+      terminateOwnedProcessImmediately(child)
+      if (runtime === child) { runtime = undefined; runtimeStarting = false }
+      void retryStartupAfterHandleExhaustion(diagnosticOutput, attempt, () => startRuntime(
+        home, connection, patches, existingHome, onReady, modelStateDir, assetGateStateDir, assetGatePolicyDir, attempt + 1,
+      ).catch(error => {
+        process.stderr.write(`[startup] 启动不完整后的重启失败：${error instanceof Error ? error.message : String(error)}\n`)
+        if (!quitting && !switching) {
+          dialog.showErrorBox('启动失败', `${reason}\n\n重启本机运行时失败，请退出软件、结束残留进程后重试，并导出运行日志反馈。`)
+          void returnToLogin()
+        }
+      }), { log: line => process.stderr.write(`${line}\n`) })
+      return
+    }
+    ready = true
+    runtimeStarting = false
+    if (attempt > 0) process.stderr.write(`[startup] 句柄耗尽重试成功：第 ${attempt + 1} 次启动已就绪\n`)
+    markStartup(`DSH 已就绪，开始打开主界面（主机启动 ${Date.now() - hostSpawnedAt}ms）${late ? '（超时前兜底识别）' : ''}`)
+    onReady?.()
+    // 首次登录：过场页继续覆盖这段时间，等默认模型装好再换成主界面；日常启动标记已存在，直接放行。
+    void waitModelDefaults(modelStateDir, () => quitRequested || switching || runtime !== child).then(() => {
+      if (quitRequested || switching || runtime !== child) return
+      // 工作台界面是浅色：窗口背景必须同为白色，否则首帧会先闪一下深色底。
+      openWindow(url, connection, false, true, LIGHT_ENTRY_BACKGROUND)
+    })
+  }
   const consume = (chunk: Buffer): void => {
     const text = chunk.toString('utf8')
     stdoutFileRedactor.push(chunk)
     stdoutRedactor.push(chunk)
+    // 先无条件累积：switching 只应推迟「打开主界面」，不应吞掉就绪标记本身。
+    if (!ready && runtime === child) output = `${output}${text}`.slice(-16_384)
     if (ready || switching || runtime !== child) return
-    output = `${output}${text}`.slice(-16_384)
-    const match = READY_PATTERN.exec(output)
-    if (match?.[1] !== undefined) {
-      ready = true
-      runtimeStarting = false
-      if (attempt > 0) process.stderr.write(`[startup] 句柄耗尽重试成功：第 ${attempt + 1} 次启动已就绪\n`)
-      markStartup(`DSH 已就绪，开始打开主界面（主机启动 ${Date.now() - hostSpawnedAt}ms）`)
-      onReady?.()
-      const url = match[1]
-      // 首次登录：过场页继续覆盖这段时间，等默认模型装好再换成主界面；日常启动标记已存在，直接放行。
-      void waitModelDefaults(modelStateDir, () => quitRequested || switching || runtime !== child).then(() => {
-        if (quitRequested || switching || runtime !== child) return
-        // 工作台界面是浅色：窗口背景必须同为白色，否则首帧会先闪一下深色底。
-        openWindow(url, connection, false, true, LIGHT_ENTRY_BACKGROUND)
-      })
-    }
+    const url = findDshReadyUrl(output)
+    if (url !== undefined) completeReady(url)
   }
   const failureDetail = (code: number | null, cleanupFailed = false): string => {
     const detail = [!ready ? runtimePortConflict(port, diagnosticOutput) : undefined, runtimeFailureDetail(ready, code, diagnosticOutput, cleanupFailed)].filter(Boolean).join('\n\n')
@@ -1792,6 +1866,8 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
   child.stderr.on('data', chunk => {
     stderrFileRedactor.push(chunk)
     stderrRedactor.push(chunk)
+    // 官方部分诊断（含 dsh web 的兜底输出路径）可能落在 stderr，一并纳入就绪匹配。
+    if (!ready && runtime === child) output = `${output}${chunk.toString('utf8')}`.slice(-16_384)
   })
   child.stdout.once('end', () => { stdoutFileRedactor.end(); stdoutRedactor.end() })
   child.stderr.once('end', () => { stderrFileRedactor.end(); stderrRedactor.end() })
@@ -1799,6 +1875,12 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
     if (!quitting && runtime === child) { dialog.showErrorBox('启动失败', redactRuntimeOutput(cause.message)); void returnToLogin() }
   })
   child.once('exit', code => {
+    // 就绪超时 / 假就绪都由载体主动停止 Host：不要再当成运行中崩溃弹第二次「本机运行已停止」，
+    // 也不要在 exit 回调里再触发一次重启（假就绪的重试已在 completeReady 中发起）。
+    if (startupTimedOut || startupIncomplete) {
+      if (runtime === child) { runtime = undefined; runtimeStarting = false }
+      return
+    }
     if (runtime !== child) return
     void cleanOwnedProcessTree(child).then(() => {
       if (runtime === child) { runtime = undefined; runtimeStarting = false }
@@ -1858,7 +1940,32 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
       void returnToLogin()
     })
   })
-  const readyTimeout = setTimeout(() => { if (!ready && runtime === child) { dialog.showErrorBox('启动超时', '官方 DSH 尚未就绪，已停止本机进程'); void returnToLogin() } }, 90_000)
+  const readyTimeout = setTimeout(() => {
+    if (ready || startupIncomplete || runtime !== child) return
+    // 兜底识别：Host 可能早就广播过 dsh web，只是被 switching 门控漏判、或输出来得比超时更晚。
+    // 这时应直接完成就绪，而不是把用户踢回登录页——现场里「Host 有 dsh web 却报尚未就绪」正是这条路径。
+    const lateUrl = findDshReadyUrl(output)
+    if (lateUrl !== undefined) { completeReady(lateUrl, true); return }
+    // 真正失败：先停止本机进程。旧实现只弹窗、不停止，残留 Host 继续占用端口与大量文件句柄，
+    // 下一次启动立刻再次 EMFILE，这就是「好几个版本反反复复出错」的放大器；弹窗文案也才名副其实。
+    startupTimedOut = true
+    terminateOwnedProcessImmediately(child)
+    if (runtime === child) { runtime = undefined; runtimeStarting = false }
+    // 超时也要留下现场：Host 输出里通常已经写明真实原因（如 EMFILE），
+    // 只报「尚未就绪」会让每次现场都只能猜。
+    markStartup(`DSH 就绪超时（${Math.round(READY_TIMEOUT_MS / 1000)} 秒），停止本机进程`)
+    let detail = startupTimeoutDetail(diagnosticOutput, READY_TIMEOUT_MS)
+    try {
+      const directory = join(app.getPath('userData'), 'logs')
+      mkdirSync(directory, { recursive: true })
+      const path = join(directory, startupFailureLogName(attempt))
+      writeFileSync(path, startupTimeoutLog(diagnosticOutput, READY_TIMEOUT_MS), { mode: 0o600 })
+      pruneDailyLogs()
+      detail = `${detail}\n\n错误记录：${path}`
+    } catch { /* 记录写入失败不影响提示 */ }
+    dialog.showErrorBox('启动超时', detail)
+    void returnToLogin()
+  }, READY_TIMEOUT_MS)
   child.once('exit', () => clearTimeout(readyTimeout))
 }
 
@@ -2234,8 +2341,14 @@ function startAccountProbe(page: BrowserWindow): () => void {
     failures += 1
     if (failures < ACCOUNT_PROBE_MAX_FAILURES) { schedule(); return }
     stopped = true
-    process.stderr.write(`[account] 连续 ${failures} 次读取 /api/auth/me 失败，退回登录页\n`)
-    dialog.showErrorBox('账号信息不可用', '本机未能读取登录账号信息（身份插件未加载或本地服务异常），即将退回登录页重新登录。')
+    // 现场最常见的真实原因不是「账号失效」，而是 Host 侧身份插件因 EMFILE 未激活：
+    // 把 Host 输出里的证据带进日志与弹窗，避免每次现场都只能看到模糊的兜底文案。
+    const reason = identityActivationFailure(lastRuntimeDiagnostic)
+    process.stderr.write(`[account] 连续 ${failures} 次读取 /api/auth/me 失败，退回登录页${reason !== undefined ? `（真实原因：${reason}）` : ''}\n`)
+    recordCarrier('account-probe', `连续 ${failures} 次读取 /api/auth/me 失败：${reason ?? '身份插件未加载或本地服务异常'}`)
+    dialog.showErrorBox('账号信息不可用', reason !== undefined
+      ? `本机运行时的账号身份插件未能加载，工作台读不到登录账号：\n${reason}\n\n这通常是本机文件句柄耗尽（EMFILE）导致，并非账号或网络问题。已退回登录页；若反复出现，请退出软件、结束残留的 PoliceAssistant / DSH 进程后重新打开，并导出运行日志反馈。`
+      : '本机未能读取登录账号信息（身份插件未加载或本地服务异常），即将退回登录页重新登录。')
     void returnToLogin()
   }
   schedule()

@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import {
   HOST_STACK_SIZE_KB,
+  LARGE_TABLE_RECORDS,
+  MAX_PROJECTION_RECORDS,
   hostNodeArguments,
   hostStackSizeKb,
   runSessionPreflight,
@@ -109,6 +111,112 @@ it('returns an empty result instead of throwing when the home is unreadable', ()
   expect(result.quarantined).toEqual([])
   expect(result.oversizedSessions).toEqual([])
   expect(result.error).toBeUndefined()
+})
+
+/**
+ * 官方 per-record 投影缓存在启动时整表并发读取，条数过多会在 Windows 上耗尽句柄
+ * 并让「官方 DSH 尚未就绪」超时。这里只保留最近活动的记录，其余搬开留档。
+ */
+it('keeps only the newest projection records and archives the rest', () => {
+  const root = home()
+  const records = join(root, 'storages', 'session_projcache', 'sessions')
+  mkdirSync(records, { recursive: true })
+  const base = new Date('2026-11-01T00:00:00.000Z')
+  for (let index = 0; index < 6; index += 1) {
+    const file = join(records, `session-${index}.json`)
+    fill(file, 32)
+    // index 越大越新：裁剪后应保留最新的 3 条。
+    utimesSync(file, new Date(base.getTime() + index * 60_000), new Date(base.getTime() + index * 60_000))
+  }
+
+  const result = runSessionPreflight(root, { now: fixedNow, maxProjectionRecords: 3 })
+  expect(result.trimmed).toEqual({ kept: 3, removed: 3, backups: 0 })
+  const remaining = readdirSync(records).filter(name => name.endsWith('.json')).sort()
+  expect(remaining).toEqual(['session-3.json', 'session-4.json', 'session-5.json'])
+  // 被搬开的记录在域内留档，官方只读顶层，不会再被整表加载。
+  const archived = readdirSync(records).find(name => name.startsWith('.trimmed-'))
+  expect(archived).toBeDefined()
+  expect(readdirSync(join(records, archived!)).sort()).toEqual(['session-0.json', 'session-1.json', 'session-2.json'])
+  expect(sessionPreflightSummary(result)).toContain('保留最近 3 条、搬开留档 3 条')
+})
+
+it('drops invalid-record backups and clears the previous trim archive on the next start', () => {
+  const root = home()
+  const records = join(root, 'storages', 'session_projcache', 'sessions')
+  mkdirSync(records, { recursive: true })
+  fill(join(records, 'session-1.json'), 32)
+  fill(join(records, 'session-1.json.bak.2026-11-20T00-00-00-000Z'), 32)
+  const previous = join(records, '.trimmed-2026-11-20T00-00-00-000Z')
+  mkdirSync(previous, { recursive: true })
+  fill(join(previous, 'session-0.json'), 32)
+
+  const result = runSessionPreflight(root, { now: fixedNow, maxProjectionRecords: 10 })
+  expect(result.trimmed).toEqual({ kept: 1, removed: 0, backups: 1 })
+  expect(readdirSync(records)).toEqual(['session-1.json'])
+  // 条数没有超限，只是清了失效留档：不能叫「记录过多」。
+  const summary = sessionPreflightSummary(result) ?? ''
+  expect(summary).toContain('投影缓存失效留档已清理 1 个')
+  expect(summary).not.toContain('记录过多')
+})
+
+it('does not trim projection records when relocation is disabled', () => {
+  const root = home()
+  const records = join(root, 'storages', 'session_projcache', 'sessions')
+  mkdirSync(records, { recursive: true })
+  for (let index = 0; index < 4; index += 1) fill(join(records, `session-${index}.json`), 32)
+
+  const result = runSessionPreflight(root, { now: fixedNow, relocate: false, maxProjectionRecords: 1 })
+  expect(result.trimmed).toBeUndefined()
+  expect(readdirSync(records)).toHaveLength(4)
+})
+
+it('defaults the projection record budget to a startup-safe size', () => {
+  expect(MAX_PROJECTION_RECORDS).toBeGreaterThanOrEqual(1000)
+  expect(MAX_PROJECTION_RECORDS).toBeLessThanOrEqual(2048)
+  const root = home()
+  const records = join(root, 'storages', 'session_projcache', 'sessions')
+  mkdirSync(records, { recursive: true })
+  for (let index = 0; index < MAX_PROJECTION_RECORDS + 2; index += 1) fill(join(records, `session-${index}.json`), 16)
+  expect(runSessionPreflight(root, { now: fixedNow }).trimmed?.removed).toBe(2)
+  expect(statSync(records).isDirectory()).toBe(true)
+})
+
+it('reports session count and per-record table sizes when they enter the risk range', () => {
+  const root = home()
+  const session = join(root, 'sessions', '--workspace--', 'session-a')
+  mkdirSync(session, { recursive: true })
+  fill(join(session, 'session.v4.jsonl.zstd'), 32)
+  const bindings = join(root, 'storages', 'workdsh_runtime_binding', 'sessions')
+  mkdirSync(bindings, { recursive: true })
+  for (let index = 0; index < LARGE_TABLE_RECORDS; index += 1) writeFileSync(join(bindings, `session-${index}.json`), '{}')
+
+  const result = runSessionPreflight(root)
+  expect(result.sessionCount).toBe(1)
+  expect(result.storageTables[0]).toEqual({ table: 'workdsh_runtime_binding/sessions', records: LARGE_TABLE_RECORDS })
+  const summary = sessionPreflightSummary(result) ?? ''
+  expect(summary).toContain('存储记录较多：workdsh_runtime_binding/sessions=2000')
+  // 单表超线时总量也超线：句柄压力按所有启动期整表加载的总和算。
+  expect(summary).toContain('启动整表加载的存储记录共 2000 条')
+  // 会话数没到风险区间时不产生噪声。
+  expect(summary).not.toContain('历史会话')
+})
+
+it('reports the total table records even when every single table is under its own line', () => {
+  const root = home()
+  // 三张表各 700 条，单表都不超 2000，但总量 2100 超过启动预算 1800。
+  for (const table of ['alpha/sessions', 'beta/sessions', 'gamma/sessions']) {
+    const records = join(root, 'storages', table)
+    mkdirSync(records, { recursive: true })
+    for (let index = 0; index < 700; index += 1) writeFileSync(join(records, `session-${index}.json`), '{}')
+  }
+
+  const result = runSessionPreflight(root)
+  expect(result.storageTables.every(entry => entry.records < LARGE_TABLE_RECORDS)).toBe(true)
+  const summary = sessionPreflightSummary(result) ?? ''
+  expect(summary).toContain('启动整表加载的存储记录共 2100 条')
+  expect(summary).toContain('建议清理不再需要的会话')
+  // 单表未超线时不报「存储记录较多」。
+  expect(summary).not.toContain('存储记录较多')
 })
 
 it('keeps the session preflight opt-out and the host stack headroom explicit', () => {

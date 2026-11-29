@@ -101,7 +101,9 @@ export class AuditJournal extends Service implements AuditService {
     const monthsDomain = await this.ctx.storageDomain.open(monthsDomainSpec);
     this.ctx.effect(() => () => monthsDomain.close(), 'workdshAudit.monthsClose');
     this.months = monthsDomain.table('months');
-    await this.activate(monthKey(new Date().toISOString()));
+    // 当月事件域不在启动时激活：per-record 域打开即整表并发读取，单月记录数没有上限，
+    // 重度使用的机器会把启动拖到分钟级，并在 Windows 上与其它启动期整表加载叠加成句柄压力。
+    // 激活推迟到首次使用（append 本就会 activate 对应月份；snapshot 只在已有活跃月份时可用）。
     this.ctx.effect(() => async () => {
       await this.flush();
       await this.closeActive();

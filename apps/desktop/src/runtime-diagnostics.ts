@@ -1,5 +1,17 @@
 import { StringDecoder } from 'node:string_decoder';
 
+/**
+ * 官方 Host 的就绪广播行（dsh-web-app 的 announceReady）。它依赖 loader.await() 与
+ * auditStartupEntries()：插件 pending 时可能晚到，甚至被 .catch(() => {}) 静默吞掉。
+ * 载体必须对「全量累积输出」做匹配，而不是只对被 switching 门控的 stdout 缓冲匹配一次。
+ */
+export const DSH_READY_PATTERN = /dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/?\?token=[^\s]+)/u;
+
+/** 从累积的 Host 原始输出中提取就绪 URL（含 token），供即时识别与超时兜底复用。 */
+export function findDshReadyUrl(output: string): string | undefined {
+  return DSH_READY_PATTERN.exec(output)?.[1];
+}
+
 /** Bounded, credential-redacted diagnostics for GUI-only runtime startup failures. */
 export function redactRuntimeOutput(text: string): string {
   return text
@@ -60,6 +72,10 @@ export function runtimeFailureDetail(ready: boolean, code: number | null, output
     if (/^(?:@[\w.-]+\/)?[\w.-]+(?:\/[\w.-]+)*$/u.test(match[1]!)) reasons.push(`缺少运行依赖：${match[1]}。请使用包含完整依赖的安装包。`);
   }
   if (!reasons.length && /\b(?:EACCES|EPERM)\b/u.test(diagnostic)) reasons.push('无法访问运行所需的文件或目录，请检查运行目录的权限。');
+  if (!reasons.length && HANDLE_EXHAUSTION.test(diagnostic)) {
+    reasons.push('本机文件句柄耗尽（EMFILE/ENFILE）：历史会话或缓存文件过多，启动时无法再打开新文件。'
+      + '请重启软件后重试；若反复出现，请导出运行日志反馈（logs/host-output-*.log）。');
+  }
   if (!reasons.length && diagnostic) {
     const lines = diagnostic.split('\n').map(line => line.trim()).filter(line => line && !/^(?:at\s|file:\/\/|\[errors\]|[{}[\]])/u.test(line));
     const relevant = lines.filter(line => /\b(?:Error|failed|missing|ENOENT)\b/iu.test(line));
@@ -67,6 +83,36 @@ export function runtimeFailureDetail(ready: boolean, code: number | null, output
   }
   return [cause, reasons.length ? [...new Set(reasons)].slice(0, 3).join('\n') : '没有取得运行输出，请检查插件版本和 Profile 配置。',
     ...(cleanupFailed ? ['另外，本机工具进程停止尚未确认，请退出后检查。'] : [])].join('\n\n');
+}
+
+/**
+ * 就绪超时的提示：必须带出 Host 原始输出里的真实原因（常见是 EMFILE），
+ * 只写「尚未就绪」会让每次现场都只能猜。
+ */
+export function startupTimeoutDetail(output: string, timeoutMs = 90_000): string {
+  const diagnostic = redactRuntimeOutput(output).trim();
+  const reasons: string[] = [];
+  if (HANDLE_EXHAUSTION.test(diagnostic)) {
+    reasons.push('本机文件句柄耗尽（EMFILE/ENFILE）：历史会话或缓存文件过多，启动时无法再打开新文件。'
+      + '软件下一次启动会自动裁剪过大的投影缓存；若仍反复出现，请导出运行日志反馈。');
+  }
+  if (isStackOverflow(diagnostic)) reasons.push('本机引擎在恢复很长的会话时调用栈溢出（RangeError）。');
+  if (!reasons.length && diagnostic) {
+    const lines = diagnostic.split('\n').map(line => line.trim())
+      .filter(line => line && !/^(?:at\s|file:\/\/|\[errors\])/u.test(line));
+    const relevant = lines.filter(line => /\b(?:Error|failed|missing|ENOENT)\b/iu.test(line));
+    reasons.push(...(relevant.length ? relevant : lines).slice(-3).map(line => line.slice(0, 200)));
+  }
+  return [
+    `过场页等待 ${Math.round(timeoutMs / 1000)} 秒仍未收到官方 DSH 的就绪标记，已停止本机进程。`,
+    reasons.length ? [...new Set(reasons)].slice(0, 3).join('\n') : '没有取得就绪前的运行输出，请导出运行日志反馈。',
+  ].join('\n\n');
+}
+
+/** 就绪超时的本机记录：保留脱敏后的启动输出尾部，供诊断包采集。 */
+export function startupTimeoutLog(output: string, timeoutMs = 90_000): string {
+  return `${new Date().toISOString()}\n[启动超时]\n${startupTimeoutDetail(output, timeoutMs)}\n\n`
+    + `最近的运行输出：\n${redactRuntimeOutput(output).trim().slice(-16_384)}\n`;
 }
 
 /**
@@ -176,6 +222,29 @@ export function isHandleExhaustion(output: string): boolean {
 /** 只对“首次启动 + 句柄耗尽”放行重试；其它失败、以及重试后的再次失败都不再重试。 */
 export function shouldRetryStartup(output: string, attempt: number): boolean {
   return attempt === 0 && isHandleExhaustion(output)
+}
+
+/**
+ * 账号身份插件未激活：官方 `dsh web:` 已广播，但 workdshIdentity 服务没起来，
+ * 工作台的 /api/auth/me 必然读不到 —— 这属于「假就绪」。此时打开界面只会让账号探针
+ * 在约 25 秒后弹「账号信息不可用」并退回登录页，而重新登录又拉起一个同样 EMFILE 的
+ * Host，形成反复出错的死循环。返回可直接展示/落盘的原因摘要；无关输出返回 undefined。
+ */
+export function identityActivationFailure(output: string): string | undefined {
+  const diagnostic = redactRuntimeOutput(output)
+  if (!/\bentries did not activate\b/u.test(diagnostic)) return undefined
+  if (!/workdsh-account-desktop|workdsh-provider-identity-account|workdshIdentity/u.test(diagnostic)) return undefined
+  const lines = diagnostic.split('\n').map(line => line.trim()).filter(Boolean)
+  const identityLine = lines.find(line => /workdsh-account-desktop|workdsh-provider-identity-account/u.test(line)
+    && /\b(?:Error|EMFILE|ENFILE|pending)\b/iu.test(line))
+    ?? lines.find(line => /workdshIdentity/u.test(line))
+  const reason = identityLine?.slice(0, 220) ?? '账号身份服务 workdshIdentity 未能激活'
+  return `${HANDLE_EXHAUSTION.test(diagnostic) ? '本机文件句柄耗尽，' : ''}账号身份插件未激活（DSH 已广播就绪，但 /api/auth/me 不可用）：${reason}`
+}
+
+/** 是否应把这次「已就绪」判定为启动不完整并自愈重启：仅限首次启动 + 句柄耗尽 + 身份插件确未激活。 */
+export function isIncompleteAccountStartup(output: string, attempt: number): boolean {
+  return shouldRetryStartup(output, attempt) && identityActivationFailure(output) !== undefined
 }
 
 /** 每次尝试写独立记录：首次失败与重试结果不会互相覆盖。 */

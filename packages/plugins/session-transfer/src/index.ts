@@ -18,7 +18,7 @@ import type {
 } from './types.js'
 import { JobStore, progressPercent } from './jobs.js'
 import {
-  failure, json, loadCatalog, loadLogExport, requireActor, services, startProjectionTitleBackfill, toFailure, warn,
+  failure, json, loadCatalog, loadLogExport, requireActor, services, toFailure, warn,
 } from './host.js'
 import type { CatalogLike, HostContext, LogExportLike } from './host.js'
 import { exportArchive, exportList, exportPreview, writeExportAudit } from './export.js'
@@ -78,8 +78,8 @@ export function apply(context: Context): void {
   }
 
   ctx.provide('workdshSessionTransfer', Object.freeze({ routes: ROUTES }))
-  // 历史导入会话没有官方投影缓存，侧栏只能显示「未命名」；这里启动后补一次。
-  startProjectionTitleBackfill(ctx)
+  // 导入时已经在 seedProjections 里写回投影缓存，启动阶段不再扫描全量会话补标题：
+  // 那会在每次启动读一遍所有会话日志，把启动拖慢并在 Windows 上耗尽文件句柄。
 
   ctx.effect(() => {
     const stops = ROUTE_DEFS.map((route) => ctx.connection.fetch.register({
