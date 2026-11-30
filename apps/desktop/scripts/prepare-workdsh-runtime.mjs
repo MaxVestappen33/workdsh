@@ -9,6 +9,7 @@ import { DSH_VERSION, OFFICIAL_PNPM_VERSION } from './runtime-version.mjs'
 import { BUILTIN_BUNDLE_ENTRIES, BUILTIN_BUNDLES, CATALOG_PACKAGES, ENTERPRISE_PACKAGES, PRODUCT_PACKAGES, RELEASE_PACKAGES } from './workdsh-package-boundary.mjs'
 import { composeProfilePatches, verifyDefaultComposition, verifyDefaultProfile, verifyInstalledDshVersions, verifyOfficialWebPackages, verifyPackageDshReferences, verifyProfileRelease, verifyReleaseArchives } from './verify-profile-release.mjs'
 import { runtimeArchitecture, runtimeArchitectureYaml, isCrossTarget } from './runtime-architecture.mjs'
+import { ensureMnemonSkillMarket, verifyMnemonSkillMarket } from '../../../scripts/mnemon-skill-market-patch.mjs'
 const architecture = runtimeArchitecture()
 // 交叉构建（例如在 macOS 上产出 linux-arm64）无法用宿主 Node 加载目标平台的
 // Profile 原生依赖，因此这些执行型校验留到目标机上完成，只保留静态校验。
@@ -32,7 +33,7 @@ function run(command, args, options = {}) {
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`${command} exited with ${result.status}`)
 }
-function verifyInstalled() {
+async function verifyInstalled() {
   const base = readJson(join(profile, 'package.json'))
   verifyDefaultProfile(base)
   for (const [name, version] of Object.entries(CATALOG_PACKAGES)) {
@@ -103,10 +104,17 @@ function verifyInstalled() {
   } else {
     console.warn(`Skipped host-executed composition checks for cross target ${architecture.platform}-${architecture.targetArch}; run them on the target platform.`)
   }
+  await verifyMnemonSkillMarket(profile)
   run(process.execPath, [join(desktopRoot, 'scripts/verify-product-plugin-inventory.mjs'), output])
 }
 let prepared = false
-try { prepared = readFileSync(markerPath, 'utf8').trim() === marker; if (prepared) verifyInstalled() } catch { prepared = false }
+try {
+  prepared = readFileSync(markerPath, 'utf8').trim() === marker
+  if (prepared) {
+    await ensureMnemonSkillMarket(profile)
+    await verifyInstalled()
+  }
+} catch { prepared = false }
 if (!prepared) {
   // Build resources are replaceable; user Profiles are never touched here.
   const backup = output + '.before-ed01-' + Date.now()
@@ -158,7 +166,8 @@ if (!prepared) {
     if (existsSync(catalogDefaults)) patches.push(readFileSync(catalogDefaults, 'utf8').trim())
     writeFileSync(join(profile, 'cordis.yml'), '[]\n')
     writeFileSync(join(profile, 'cordis.patch.yml'), composeProfilePatches(patches))
-    verifyInstalled()
+    await ensureMnemonSkillMarket(profile)
+    await verifyInstalled()
     writeFileSync(markerPath, marker + '\n')
     rmSync(backup, { recursive: true, force: true })
   } catch (error) {

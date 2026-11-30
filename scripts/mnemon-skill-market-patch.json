@@ -1,0 +1,17 @@
+{
+  "package": "dsh-mnemon-source-skills",
+  "version": "0.5.20",
+  "file": "lib/client.js",
+  "originalSha256": "d52d2c6f79a63d188822450b3db9c04b15b84309d6999daea9667b86fa00cb25",
+  "patchedSha256": "f91276d7aa9a698e70f8cb2648d349ec6959259f0b46b27df17c17cc4a558e5e",
+  "replacements": [
+    [
+      "let Et=[`skills`,`evolution`,`evals`,`market`,`trash`]",
+      "let Et=[`skills`,`evolution`,`evals`,`trash`]"
+    ],
+    [
+      ",(0,m.jsx)(p.Button,{variant:`outline`,size:`sm`,onClick:()=>n.navigate({tab:`market`}),children:t(`skills.browseMarket`)})",
+      ""
+    ]
+  ]
+}

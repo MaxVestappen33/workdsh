@@ -10,6 +10,7 @@ import { verifyBuiltPackageExports, verifyDefaultComposition, verifyDefaultProfi
 import { parseDeploymentConfig } from '../src/deployment-config.ts'
 import { MODEL_CREDENTIALS_FILENAME, parseModelCredentials } from '../src/model-credentials.ts'
 import { verifyNativeWorkbenchFrame } from '../../../scripts/native-workbench-frame-patch.mjs'
+import { verifyMnemonSkillMarket } from '../../../scripts/mnemon-skill-market-patch.mjs'
 import { verifyRuntimeProvenance } from './official-runtime-provenance.mjs'
 
 interface PackContext {
@@ -93,6 +94,8 @@ export async function afterPack(context: PackContext): Promise<void> {
   // Inspect copied Resources bytes: a preparation log or receipt cannot prove
   // that the official Conversation frame actually reached this installer.
   await verifyNativeWorkbenchFrame(profile)
+  // WorkDSH 定制：技能管理只保留技能/进化/评测/回收站四个页签。
+  await verifyMnemonSkillMarket(profile)
   const cache = join(runtime, 'package-cache')
   const release = JSON.parse(readFileSync(join(cache, 'release-manifest.json'), 'utf8')) as {
     packages: Array<{ name: string; version: string; filename: string; sha256: string }>
