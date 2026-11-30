@@ -59,6 +59,15 @@ export interface SkillListingBackend {
   get<T = unknown>(path: string, query?: URLSearchParams, signal?: AbortSignal): Promise<T>;
   post<T = unknown>(path: string, body?: unknown, query?: URLSearchParams, signal?: AbortSignal): Promise<T>;
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T>;
+  /** 通用单点登录：由后台通道提供唯一实现；旧版通道没有该方法时按不可用降级。 */
+  adminSsoTarget?(menuId: string, bizParams: Readonly<Record<string, string>>, request: AdminSsoRequest): Promise<AdminSsoTarget>;
+}
+
+/** 单点跳转配置：入口地址与参数接口路径都由本插件按部署配置解析。 */
+interface AdminSsoRequest {
+  readonly ssoUrl: string;
+  readonly paramsPath?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface SkillListingServiceOptions {
@@ -275,24 +284,13 @@ export class SkillListingService extends Service implements SkillListing {
       : DEFAULT_ADMIN_SSO_URL;
   }
 
-  /** 后台管理系统单点地址；绑定缺失或参数生成失败时退回纯地址并标记 degraded。 */
+  /** 后台管理系统单点地址：复用通用后台通道的唯一实现；绑定缺失或参数生成失败时退回纯地址并标记 degraded。 */
   async adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<AdminSsoTarget> {
     signal?.throwIfAborted();
     const fallback: AdminSsoTarget = { url: this.adminSsoUrl, degraded: true };
     const channel = this.channel();
-    if (!channel) return fallback;
-    try {
-      if (!(await channel.available())) return fallback;
-    } catch {
-      return fallback;
-    }
-    try {
-      const result = await channel.post(this.paths.ssoParams, { menuId, bizParams }, undefined, signal);
-      if (typeof result !== 'string' || !result.trim()) return fallback;
-      return { url: `${this.adminSsoUrl}?params=${encodeURIComponent(result.trim())}`, degraded: false };
-    } catch {
-      return fallback;
-    }
+    if (!channel || typeof channel.adminSsoTarget !== 'function') return fallback;
+    return channel.adminSsoTarget(menuId, bizParams, { ssoUrl: this.adminSsoUrl, paramsPath: this.paths.ssoParams, signal });
   }
 
   async available(): Promise<boolean> {

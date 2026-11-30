@@ -160,26 +160,15 @@ export class ConnectorMarketService extends Service implements ConnectorMarket {
   }
 
   /**
-   * 后台管理系统单点地址：用通用后台通道生成加密参数后拼到配置的入口地址上。
+   * 后台管理系统单点地址：复用通用后台通道的唯一实现。
    * 通道缺失、不可用或参数生成失败时退回纯地址并标记 degraded，由界面提示用户手动登录。
    */
   async adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<ConnectorAdminSsoTarget> {
-    const fallback: ConnectorAdminSsoTarget = { url: this.ssoUrl(), degraded: true };
+    const ssoUrl = this.ssoUrl();
+    const fallback: ConnectorAdminSsoTarget = { url: ssoUrl, degraded: true };
     const channel = this.channel();
-    if (!channel) return fallback;
-    try {
-      if (!(await channel.available())) return fallback;
-    } catch {
-      return fallback;
-    }
-    const path = this.options.paths?.ssoParams?.trim() || DEFAULT_MARKET_PATHS.ssoParams || '';
-    try {
-      const result = await channel.post(path, { menuId, bizParams }, undefined, signal);
-      if (typeof result !== 'string' || !result.trim()) return fallback;
-      return { url: `${this.ssoUrl()}?params=${encodeURIComponent(result.trim())}`, degraded: false };
-    } catch {
-      return fallback;
-    }
+    if (!channel || typeof channel.adminSsoTarget !== 'function') return fallback;
+    return channel.adminSsoTarget(menuId, bizParams, { ssoUrl, paramsPath: this.options.paths?.ssoParams, signal });
   }
 
   /** 后台管理系统入口地址：只接受 http(s)，去掉末尾斜杠；非法取值回退默认地址。 */

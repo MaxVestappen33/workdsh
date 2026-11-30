@@ -303,6 +303,22 @@ export function desktopSkillMarketPatch(home: string, server: ServerConfig): str
 }
 
 /**
+ * 账号菜单「密码修改」的后台单点配置注入层。account-settings 与其它功能插件一样是
+ * Desktop/Web 共用的 Profile 包，不能自己读载体配置，因此由这里把入口地址与参数接口路径
+ * 作为插件选项交给它；缺失时插件回退到内置默认值。
+ */
+export function desktopAccountSsoPatch(home: string, server: ServerConfig): string | undefined {
+  const ssoUrl = typeof server.adminSsoUrl === 'string' && /^https?:\/\//u.test(server.adminSsoUrl) ? server.adminSsoUrl : undefined
+  const paramsPath = typeof server.adminSsoParamsPath === 'string' && /^\/(?!\/)/u.test(server.adminSsoParamsPath) ? server.adminSsoParamsPath : undefined
+  if (ssoUrl === undefined && paramsPath === undefined) return undefined
+  const patch = join(home, '.account-sso.patch.yml')
+  const sso = ssoUrl === undefined ? '' : `    ssoUrl: ${JSON.stringify(ssoUrl)}\n`
+  const paths = paramsPath === undefined ? '' : `    paths:\n      ssoParams: ${JSON.stringify(paramsPath)}\n`
+  writeFileSync(patch, `- id: workdsh-account-settings\n  config:\n${sso}${paths}`, { mode: 0o600 })
+  return patch
+}
+
+/**
  * 提示词列表接口路径的注入层。prompts 与 skills 一样是 Desktop/Web 共用的 Profile 包，
  * 不能自己读载体配置，因此由这里把 workdsh-app.json 的 server.promptListPath 作为插件选项注入；
  * 缺失或取值非法时不写这一层，插件回退到内置默认值。

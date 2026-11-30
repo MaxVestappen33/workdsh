@@ -16,8 +16,22 @@ const LOGOUT_PATH = '/api/auth/logout';
 const ACCOUNT_TIMEOUT_MS = 8_000;
 /** 退出登录的最短点击间隔：请求失败（如后端无响应）后仍保持锁定，避免被连点反复打请求。 */
 const LOGOUT_COOLDOWN_MS = 3_000;
+/** 账号菜单「密码修改」：同源宿主路由与后台固定的菜单、登录后动作。 */
+const ADMIN_SSO_PATH = '/api/workdsh-account';
+const PASSWORD_SSO = { menuId: '1596141938193747970', bizParams: { postLoginAction: 'changePassword' } } as const;
+/** 单点地址的请求超时：与技能等插件保持一致。 */
+const ADMIN_SSO_TIMEOUT_MS = 30_000;
 /** SkillHub 广场的入口按钮：侧栏展示已由 WorkDSH 隐藏，改由本菜单触发同一个广场。 */
 const PLAZA_TRIGGER_SELECTOR = '.sh-plaza-trigger';
+
+/**
+ * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
+ * Web 预览被拦截时退回当前页跳转。
+ */
+function openAdminSso(url: string): void {
+  const popup = window.open(url, '_blank', 'noopener');
+  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
+}
 
 /** 账号档案：不可用时整体为 undefined，入口退化为官方回退的「设置」外观。 */
 type AccountProfile = {
@@ -153,6 +167,15 @@ function LogoutIcon() {
   );
 }
 
+function KeyIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable={false}>
+      <circle cx="8" cy="16" r="4" />
+      <path d="M11 13l9-9M16 4h4v4" />
+    </svg>
+  );
+}
+
 function PlazaIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable={false}>
@@ -202,6 +225,10 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const [cacheBusy, setCacheBusy] = useState(false);
   /** 刷新结果：显示在「刷新缓存」这一行右侧（进行中为蓝色，成功绿色、失败红色），结束后 3 秒自动消失。 */
   const [cacheResult, setCacheResult] = useState<'busy' | 'ok' | 'fail' | 'policy-fail'>();
+  /** 「密码修改」单点跳转在途：避免连点重复请求。 */
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  /** 密码修改的提示弹窗：degraded 时带纯登录地址，失败时只带错误文案。 */
+  const [passwordDialog, setPasswordDialog] = useState<{ url?: string; error?: string }>();
   const cacheTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => { window.clearTimeout(cacheTimer.current); }, []);
   const showCacheResult = (result: 'ok' | 'fail' | 'policy-fail'): void => {
@@ -266,6 +293,47 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
     finally { setCacheBusy(false); }
     // 用户需要明确知道刷新有没有生效：成功/失败直接在菜单行内给一个状态标签。
     showCacheResult(!listOk ? 'fail' : policyOk ? 'ok' : 'policy-fail');
+  };
+
+  /**
+   * 密码修改：向宿主换取后台管理系统的单点地址后打开。
+   * 绑定不可用时宿主只返回纯登录地址（degraded），先弹窗提示再由用户确认继续打开。
+   */
+  const openPasswordAdmin = async (): Promise<void> => {
+    if (passwordBusy) return;
+    setOpen(false);
+    setPasswordBusy(true);
+    setPasswordDialog(undefined);
+    try {
+      const response = await fetch(ADMIN_SSO_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ endpoint: 'admin-sso', payload: PASSWORD_SSO }),
+        signal: AbortSignal.timeout(ADMIN_SSO_TIMEOUT_MS),
+      });
+      const result = await response.json().catch(() => undefined) as {
+        ok?: boolean;
+        value?: { url?: unknown; degraded?: unknown };
+        error?: { message?: unknown };
+      } | undefined;
+      const url = result?.value?.url;
+      if (!response.ok || result?.ok !== true || typeof url !== 'string' || !url) {
+        const message = typeof result?.error?.message === 'string' && result.error.message
+          ? result.error.message : '密码修改入口获取失败，请重试。';
+        throw new Error(message);
+      }
+      if (result.value?.degraded === true) setPasswordDialog({ url });
+      else openAdminSso(url);
+    } catch (cause) {
+      setPasswordDialog({
+        error: cause instanceof DOMException && cause.name === 'TimeoutError' ? '请求超时，请检查连接后重试。'
+          : cause instanceof TypeError ? '无法连接本机服务，请稍后重试。'
+            : cause instanceof Error && cause.message ? cause.message : '密码修改入口获取失败，请重试。',
+      });
+    } finally {
+      setPasswordBusy(false);
+    }
   };
 
   const signOut = async (): Promise<void> => {
@@ -372,7 +440,7 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
             </MenuItemButton>
           </>
         )}
-        {profile && (
+        {desktop && (
           <MenuItemButton
             icon={<RefreshIcon />}
             disabled={cacheBusy}
@@ -397,6 +465,15 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
             </span>
           </MenuItemButton>
         )}
+        {desktop && (
+          <MenuItemButton
+            icon={<KeyIcon />}
+            disabled={passwordBusy}
+            onSelect={() => { void openPasswordAdmin(); }}
+          >
+            密码修改
+          </MenuItemButton>
+        )}
         {/* {plazaReady && (
           <MenuItemButton
             icon={<PlazaIcon />}
@@ -405,7 +482,7 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
             插件广场
           </MenuItemButton>
         )} */}
-        {profile && (
+        {desktop && (
           <MenuItemButton
             separatorBefore
             danger
@@ -431,6 +508,31 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
         )}
       >
         {error && <p className="wd-account-error" role="alert">{error}</p>}
+      </Modal>
+      <Modal
+        open={Boolean(passwordDialog)}
+        title="密码修改"
+        closeLabel="关闭"
+        {...(passwordDialog?.error
+          ? {}
+          : { description: '无法自动登录后台管理系统，是否继续打开登录页？' })}
+        onClose={() => setPasswordDialog(undefined)}
+        footer={passwordDialog?.error ? (
+          <Button variant="primary" size="sm" onClick={() => setPasswordDialog(undefined)}>关闭</Button>
+        ) : (
+          <>
+            <Button variant="outline" size="sm" onClick={() => setPasswordDialog(undefined)}>取消</Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => { const url = passwordDialog?.url; setPasswordDialog(undefined); if (url) openAdminSso(url); }}
+            >
+              继续打开
+            </Button>
+          </>
+        )}
+      >
+        {passwordDialog?.error && <p className="wd-account-error" role="alert">{passwordDialog.error}</p>}
       </Modal>
     </>
   );

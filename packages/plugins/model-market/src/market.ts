@@ -11,6 +11,12 @@ export interface BackendChannelLike {
   available(): Promise<boolean>;
   get<T = unknown>(path: string, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>;
   post<T = unknown>(path: string, body?: unknown, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>;
+  /** 通用单点登录：由后台通道提供唯一实现；旧版通道没有该方法时按不可用降级。 */
+  adminSsoTarget?(menuId: string, bizParams: Readonly<Record<string, string>>, request: {
+    readonly ssoUrl: string;
+    readonly paramsPath?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly url: string; readonly degraded: boolean }>;
 }
 
 export class ModelMarketError extends Error {
@@ -178,7 +184,7 @@ export class ModelMarketBackend {
   }
 
   /**
-   * 后台管理系统单点地址：用通用后台通道生成加密参数后拼到入口地址上。
+   * 后台管理系统单点地址：复用通用后台通道的唯一实现。
    * 通道缺失、不可用或参数生成失败时退回纯地址并标记 degraded，由界面提示用户手动登录。
    */
   async adminSsoTarget(
@@ -189,21 +195,8 @@ export class ModelMarketBackend {
   ): Promise<ModelAdminSsoTarget> {
     const fallback: ModelAdminSsoTarget = { url: ssoUrl, degraded: true };
     const channel = this.channel();
-    if (!channel) return fallback;
-    try {
-      if (!(await channel.available())) return fallback;
-    } catch {
-      return fallback;
-    }
-    const path = this.paths.ssoParams?.trim() || '';
-    if (!path) return fallback;
-    try {
-      const result = await channel.post(path, { menuId, bizParams }, undefined, signal);
-      if (typeof result !== 'string' || !result.trim()) return fallback;
-      return { url: `${ssoUrl}?params=${encodeURIComponent(result.trim())}`, degraded: false };
-    } catch {
-      return fallback;
-    }
+    if (!channel || typeof channel.adminSsoTarget !== 'function') return fallback;
+    return channel.adminSsoTarget(menuId, bizParams, { ssoUrl, paramsPath: this.paths.ssoParams, signal });
   }
 
   /** 按主键取一条完整记录（含 apiKey，只在 Host 内使用）。 */

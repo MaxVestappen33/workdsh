@@ -49,3 +49,18 @@ const page = await ctx.workdshBackend.get('/some/module/list', new URLSearchPara
 ```
 
 路径与业务字段映射留在各功能包内，新增功能不需要改动本包；`server.baseUrl` 之类的地址一律由绑定下发，代码不写死任何地址、路径或令牌。
+
+## 后台管理系统单点登录
+
+所有需要「跳到后台管理系统」的功能（技能上架、专家/专家团、MCP 与模型授权申请、账号菜单的密码修改等）共用 `adminSsoTarget()` 这一份实现：
+
+```ts
+const target = await ctx.workdshBackend.adminSsoTarget(menuId, bizParams, {
+  ssoUrl,            // 管理员配置的后台入口，不含 ?params=
+  paramsPath,        // 可选，缺省 /sys/generateCasLoginParams
+  signal,
+});
+// target.url 为可直接打开的地址；target.degraded 为 true 表示只拿到纯登录地址
+```
+
+通道负责三件事：检查绑定可用性、`POST { menuId, bizParams }` 换取加密参数、把参数拼到入口地址上。绑定缺失、接口失败或回包为空时返回 `{ url: ssoUrl, degraded: true }`，不抛错；各功能插件只保留自己的入口地址缺省值与参数路径，不再各自实现这段逻辑。

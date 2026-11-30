@@ -3,6 +3,24 @@ import { BackendClient, type BackendBinding, type BackendBindingProvider, type B
 
 export * from './backend-client.js';
 
+/** 后台管理系统单点跳转结果：degraded 为 true 时只拿到纯登录地址。 */
+export interface AdminSsoTarget {
+  readonly url: string;
+  readonly degraded: boolean;
+}
+
+/** 生成单点登录加密参数的缺省接口路径；与后台固定路由一致。 */
+export const DEFAULT_ADMIN_SSO_PARAMS_PATH = '/sys/generateCasLoginParams';
+
+/** 单点跳转所需配置：入口地址由调用方按部署配置解析后传入。 */
+export interface AdminSsoRequest {
+  /** 后台管理系统入口（不含 `?params=`），调用方负责校验并去掉末尾斜杠。 */
+  readonly ssoUrl: string;
+  /** 生成加密参数的接口路径；缺省用后台固定路径。 */
+  readonly paramsPath?: string;
+  readonly signal?: AbortSignal;
+}
+
 /**
  * 通用业务后台通道的宿主侧入口。各功能插件（MCP 市场、后续的 skills 等）
  * 只声明自己的路径与字段映射，请求头、地址拼接、信封解开与错误透传都在本通道内完成。
@@ -10,6 +28,12 @@ export * from './backend-client.js';
 export interface BackendChannel extends BackendChannelClient {
   /** 绑定存在且可用于请求时为 true；界面据此隐藏后台能力入口。 */
   available(): Promise<boolean>;
+  /**
+   * 后台管理系统单点地址：向后台换取加密登录参数并拼到入口地址上。
+   * 绑定缺失、参数接口失败或回包为空时退回纯地址并标记 degraded，由界面决定是否继续打开。
+   * 所有需要「跳到后台管理系统」的功能共用这一份实现。
+   */
+  adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, request: AdminSsoRequest): Promise<AdminSsoTarget>;
 }
 
 declare module '@deepseek-ai/cordis' { interface Context { workdshBackend: BackendChannel } }
@@ -55,6 +79,20 @@ export class BackendChannelService extends Service implements BackendChannel {
 
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
     return this.backend.postForm<T>(path, form, signal, timeoutMs);
+  }
+
+  async adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, request: AdminSsoRequest): Promise<AdminSsoTarget> {
+    const fallback: AdminSsoTarget = { url: request.ssoUrl, degraded: true };
+    try { if (!(await this.available())) return fallback; } catch { return fallback; }
+    const path = request.paramsPath?.trim() || DEFAULT_ADMIN_SSO_PARAMS_PATH;
+    if (!path.startsWith('/')) return fallback;
+    try {
+      const params = await this.post<unknown>(path, { menuId, bizParams }, undefined, request.signal);
+      if (typeof params !== 'string' || !params.trim()) return fallback;
+      return { url: `${request.ssoUrl}?params=${encodeURIComponent(params.trim())}`, degraded: false };
+    } catch {
+      return fallback;
+    }
   }
 
   /** 不缓存凭据，也不把绑定写入任何 Host 状态；身份提供方未实现该能力时视为没有绑定。 */

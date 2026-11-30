@@ -2607,24 +2607,13 @@ export class ExpertsManager extends Service implements ExpertsService {
     return result;
   }
 
-  /** 后台管理系统单点地址；绑定缺失或参数生成失败时退回纯地址并标记 degraded。 */
+  /** 后台管理系统单点地址：复用通用后台通道的唯一实现；绑定缺失或参数生成失败时退回纯地址并标记 degraded。 */
   async adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<AdminSsoTarget> {
     signal?.throwIfAborted();
     const fallback: AdminSsoTarget = { url: this.adminSsoUrl, degraded: true };
     const channel = this.ctx.reflect.get('workdshBackend') as BackendChannelLike | undefined;
-    if (!channel) return fallback;
-    try {
-      if (!(await channel.available())) return fallback;
-    } catch {
-      return fallback;
-    }
-    try {
-      const params = await channel.post<unknown>(this.paths.adminSsoParams, { menuId, bizParams }, undefined, signal);
-      if (typeof params !== 'string' || !params.trim()) return fallback;
-      return { url: `${this.adminSsoUrl}?params=${encodeURIComponent(params.trim())}`, degraded: false };
-    } catch {
-      return fallback;
-    }
+    if (!channel || typeof channel.adminSsoTarget !== 'function') return fallback;
+    return channel.adminSsoTarget(menuId, bizParams, { ssoUrl: this.adminSsoUrl, paramsPath: this.paths.adminSsoParams, signal });
   }
 
   /** Withdraw one pending application; the backend owns the resulting state. */

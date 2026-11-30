@@ -22,7 +22,7 @@ import { readAppConfig, type AppEnvironment, type ResolvedAppConfig } from './ap
 import { createDebugLog, pruneDebugLogs, type DebugLog } from './debug-log.ts'
 import { AccountLogin, AccountStore, restoreAccountLogin, startAccountAuthority, type AccountAuthority } from './member-auth.ts'
 import { EnterpriseLogin, startEnterpriseAuthority, type Authority } from './enterprise-auth.ts'
-import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatch, desktopSkillMarketPatch, desktopPromptPatch, desktopModelMarketPatch, desktopExpertMarketPatch, desktopAssetGatePatch, accountSpace, accountModelStateDirectory, accountAssetGateStateDirectory, assetGatePolicyDirectory, enterpriseEnvironment, enterpriseSpace, materializeRuntimeProfile, markProfileUpdated, officialLauncher, officialHostLauncher, quarantineCredentialsResidue, type AccountActor } from './local-runtime.ts'
+import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatch, desktopSkillMarketPatch, desktopAccountSsoPatch, desktopPromptPatch, desktopModelMarketPatch, desktopExpertMarketPatch, desktopAssetGatePatch, accountSpace, accountModelStateDirectory, accountAssetGateStateDirectory, assetGatePolicyDirectory, enterpriseEnvironment, enterpriseSpace, materializeRuntimeProfile, markProfileUpdated, officialLauncher, officialHostLauncher, quarantineCredentialsResidue, type AccountActor } from './local-runtime.ts'
 import { manageCommand } from './command-management.ts'
 import { ACCOUNT_ONLY } from './carrier-policy.ts'
 import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName, startupTimeoutDetail, startupTimeoutLog } from './runtime-diagnostics.ts'
@@ -1690,11 +1690,12 @@ function marketPatchLayers(home: string, modelStateDir?: string, assetGateStateD
     const server = loadConfig().server
     const connector = desktopConnectorMarketPatch(home, server, { node: bundledNodeExecutable(), pnpm: join(bundledPrimaryRuntime(), 'dependencies', 'pnpm', 'bin', 'pnpm.cjs') })
     const skill = desktopSkillMarketPatch(home, server)
+    const account = desktopAccountSsoPatch(home, server)
     const prompt = desktopPromptPatch(home, server)
     const model = desktopModelMarketPatch(home, server, modelStateDir)
     const expert = desktopExpertMarketPatch(home, server)
     const assetGate = desktopAssetGatePatch(home, server, assetGateStateDir, assetGatePolicyDir)
-    return [connector, skill, prompt, model, expert, assetGate].filter((patch): patch is string => patch !== undefined)
+    return [connector, skill, account, prompt, model, expert, assetGate].filter((patch): patch is string => patch !== undefined)
   } catch (error) {
     process.stderr.write(`[startup] 市场接口路径与本机包安装配置未注入，插件将使用内置默认值：${error instanceof Error ? error.message : String(error)}\n`)
     return []
@@ -2507,8 +2508,10 @@ function connectEntryNavigation(entry: BrowserWindow): void {
         const command = new URL(target)
         if (command.protocol !== 'workdsh:') return
         if (command.hostname === 'enterprise') {
+          // 账号专用产品：企业登录入口在逻辑层拒绝，保留实现以便回退；不信任外部传入的 portal。
+          if (ACCOUNT_ONLY) throw new Error('本产品仅支持账号登录，企业登录入口不可用')
           if (enterprise) throw new Error('请先退出当前企业账号再修改后台地址')
-          const connection = enterpriseConnection(managedBackend ?? command.searchParams.get('portal') ?? '')
+          const connection = enterpriseConnection(managedBackend ?? '')
           pendingConnection = connection
           enterprisePortal = connection.portalOrigin
           rememberBackend(enterprisePortal)
@@ -2654,7 +2657,8 @@ function installConnectionMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
     { label: '工具', submenu: [
-      { label: '终端命令 dsh（可选）…', click: () => { void manageCommand(join(process.resourcesPath, 'workdsh-runtime'), enterprise ? `${enterprise.login.actor.organizationName ?? '企业'} / ${enterprise.login.actor.displayName}` : (account ? `${account.login.user.displayName}（账号）` : '个人工作区')) } },
+      // 账号专用产品：终端命令属于个人/企业工作区入口，不对外暴露；保留实现以便回退。
+      ...(ACCOUNT_ONLY ? [] : [{ label: '终端命令 dsh（可选）…', click: () => { void manageCommand(join(process.resourcesPath, 'workdsh-runtime'), enterprise ? `${enterprise.login.actor.organizationName ?? '企业'} / ${enterprise.login.actor.displayName}` : (account ? `${account.login.user.displayName}（账号）` : '个人工作区')) } }]),
       { type: 'separator' as const },
       // 运行日志菜单不依赖 Host：主界面没起来、只有一个入口页时也能导出。
       { label: '下载运行日志', click: () => { void exportRuntimeLogs() } },

@@ -36,6 +36,12 @@ export interface BackendChannelLike {
   get<T = unknown>(path: string, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>;
   post<T = unknown>(path: string, body?: unknown, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>;
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T>;
+  /** 通用单点登录：由后台通道提供唯一实现；旧版通道没有该方法时按不可用降级。 */
+  adminSsoTarget?(menuId: string, bizParams: Readonly<Record<string, string>>, request: {
+    readonly ssoUrl: string;
+    readonly paramsPath?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly url: string; readonly degraded: boolean }>;
 }
 
 /** `AiClientController` list routes; the doc requires `status=3` to mean "listed". */
