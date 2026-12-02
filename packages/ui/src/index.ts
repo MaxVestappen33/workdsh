@@ -3,6 +3,13 @@ export { LogoMark, type LogoMarkProps } from './components/LogoMark.js';
 export { IconButton, NavGroup, NavItem, type IconButtonProps, type NavGroupProps, type NavItemProps } from './components/Navigation.js';
 export { Modal, type ModalProps } from './components/Modal.js';
 export { modalCss } from './styles/modal.js';
+export {
+  TongyunConfirmModal,
+  type TongyunConfirmButton,
+  type TongyunConfirmModalProps,
+  type TongyunConfirmTone,
+} from './components/TongyunConfirmModal.js';
+export { tongyunConfirmModalCss } from './styles/tongyun-confirm-modal.js';
 export { navigationCss } from './styles/navigation.js';
 export { tokens, type WorkdshTokens } from './styles/tokens.js';
 export { Button, Input, Select, Textarea } from './components/Controls.js';
@@ -20,5 +27,7 @@ export {
   type TongyunApplyStatus,
 } from './components/TongyunTagSingle.js';
 export { tongyunTagSingleCss } from './styles/tag-single.js';
+export { TongyunDatePicker, type TongyunDatePickerProps } from './components/TongyunDatePicker.js';
+export { tongyunDatePickerCss } from './styles/tongyun-date-picker.js';
 export { QueryOverlay, type QueryOverlayProps } from './components/QueryOverlay.js';
 export { queryOverlayCss } from './styles/overlay.js';
