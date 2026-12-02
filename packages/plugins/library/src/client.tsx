@@ -16,9 +16,12 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client';
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client';
 import { createLibraryClient } from './client/management.js';
+import { createCloudLibraryClient } from './client/cloud-client.js';
 import { LibraryPanel } from './client/LibraryPanel.js';
 import { LibraryPicker } from './client/LibraryPicker.js';
 import { LibraryReferencePage } from './client/LibraryReferencePage.js';
+import { CloudUploadAction } from './client/CloudUploadAction.js';
+import { CloudTurnTail } from './client/CloudTurnTail.js';
 import { createLibraryPreviewRegistry } from './client/preview-registry.js';
 import {returnToLibraryPanel} from './client/original-panel.js';
 import type { LibraryOriginalPreviewRegistry, LibraryComposerReference } from 'workdsh-contracts/library';
@@ -31,6 +34,7 @@ export const inject = ['slots', 'layout', 'connection', 'sessions', 'workspaces'
 export function apply(ctx: Context): void {
   const lifetime = new AbortController(); ctx.effect(() => () => lifetime.abort(), 'workdsh.library.client');
   const management = createLibraryClient(ctx, lifetime.signal);
+  const cloud = createCloudLibraryClient(lifetime.signal);
   const previewRegistry = createLibraryPreviewRegistry();
   ctx.provide('workdshLibraryPreview', previewRegistry);
   const sessions = ctx.sessions as unknown as ISessions;
@@ -130,6 +134,12 @@ export function apply(ctx: Context): void {
     },
   };
   ctx.effect(() => ctx.inputTriggers.registerSource(source));
+  // 对话页「在云端资料库中查看」需要先切到资料库主面板；视图切换由 LibraryPanel 消费同一事件。
+  ctx.effect(() => {
+    const open = () => ctx.layout.selectPanel('workdsh-library' as Parameters<typeof ctx.layout.selectPanel>[0]);
+    window.addEventListener('workdsh:open-cloud-library', open);
+    return () => window.removeEventListener('workdsh:open-cloud-library', open);
+  }, 'workdsh.library.openCloud');
   ctx.effect(() => {
     const openTranscriptReference = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
@@ -160,11 +170,25 @@ export function apply(ctx: Context): void {
   ctx.effect(()=>ctx.sidebarRight.registerCloseHandler('workdsh-library-preview',(_sessionId,tab)=>closeGuards.get(String(tab.id))?.()));
   ctx.effect(() => ctx.sidebarRightTabs.register({ id: 'workdsh-library-preview', kind: 'workdsh-library-preview', title: () => '资料预览',keepMounted:true,multiple:true }));
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'workdsh-library-preview', inject: () => ({ management, previewRegistry,registerCloseGuard,returnToPanel:(id:string)=>returnToLibraryPanel(ctx,id) }) }, LibraryReferencePage));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'workdsh-library', inject: () => ({ management, previewRegistry, toggleNavigation: () => ctx.layout.toggleSidebar(), startConversation }) }, LibraryPanel));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'workdsh-library', inject: () => ({ management, cloud, previewRegistry, toggleNavigation: () => ctx.layout.toggleSidebar(), startConversation }) }, LibraryPanel));
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left', id: 'workdsh-library-picker', order: 35,
     inject: () => ({ management, openLibrary: () => ctx.layout.selectPanel('workdsh-library' as Parameters<typeof ctx.layout.selectPanel>[0]), addReference: (sessionId: string, entry: import('workdsh-contracts/library').LibraryTreeEntry) => entry.asset && entry.revision ? insertReference(sessionId, { assetId: entry.asset.id, revisionId: entry.revision.id, nodeId: entry.id, name: entry.name, kind: entry.asset.kind }) : false }),
   }, LibraryPicker));
+  // 云端资料库的两个入口由官方 deliverables/chat 提供插槽；用最小接口注册，
+  // 避免为了 slot 类型把官方 UI 包变成编译期依赖。
+  const cloudSlots = ctx.slots as unknown as {
+    inject(name: string, factory: () => () => void): () => void;
+    register(options: Record<string, unknown>, component: unknown): () => void;
+  };
+  cloudSlots.inject('deliverables.file.actions', () => cloudSlots.register(
+    { name: 'deliverables.file.actions', id: 'workdsh-cloud-upload', order: 40 },
+    CloudUploadAction as never,
+  ));
+  cloudSlots.inject('conversation.chat.turnTail', () => cloudSlots.register(
+    { name: 'conversation.chat.turnTail', id: 'workdsh-cloud-turn-tail', order: 60 },
+    CloudTurnTail as never,
+  ));
 }
 
 // Public selection UI reuses the library owner and does not require a conversation.
@@ -172,6 +196,8 @@ export { LibraryAssetPicker } from './client/LibraryPicker.js';
 export type { LibraryAssetPickerProps } from './client/LibraryPicker.js';
 export { createLibraryClient } from './client/management.js';
 export type { LibraryClient } from './client/management.js';
+export { createCloudLibraryClient, CLOUD_LIBRARY_ROUTE, CloudConnectionError } from './client/cloud-client.js';
+export type { CloudLibraryClient, CloudResourceListInput } from './client/cloud-client.js';
 export {createLibraryOriginalPanelClient,createLibraryNativeFileClient} from './client/original-panel.js';
 export type {LibraryOriginalPanelClient,LibraryOriginalPanelInput} from 'workdsh-contracts/library';
 export {LibraryOriginalSurface} from './client/LibraryOriginalSurface.js';
