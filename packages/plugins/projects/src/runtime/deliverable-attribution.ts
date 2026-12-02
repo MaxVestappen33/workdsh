@@ -8,11 +8,13 @@ import type { ActorContext, IdentityService, LibraryService, LibraryTreeEntry, P
 declare module '@deepseek-ai/cordis' { interface Context { workdshLibrary: LibraryService; } }
 
 /**
- * Project deliverable attribution: files the model presents through the official
- * `present` tool inside a project task session are registered in the owning Library
- * (source=task, sourceTaskId=session) and linked to the project as asset references.
- * The Harness session log stays the execution truth; this listener only mirrors the
- * official delivery signal into WorkDSH's object/relation data.
+ * Local deliverable attribution: files the model presents through the official
+ * `present` tool are registered in the user's Library (source=task,
+ * sourceTaskId=session) so that "本地产物" lists conversation outputs for both plain
+ * sessions and project task sessions. When the session is linked to a project task,
+ * the same Library revision is also linked to the project as an asset reference and
+ * project activity records delivery gaps. The Harness session log stays the execution
+ * truth; this listener only mirrors the official delivery signal into WorkDSH data.
  */
 
 /** Import nothing larger than the Library's own upload limit; oversized deliveries are skipped. */
@@ -93,9 +95,10 @@ async function importDeliveredFile(
 }
 
 /**
- * Attribute one `deliverables/presented` batch. Sessions without a linked project task
- * (plain sessions, subagent children, other actors) are skipped; a per-file failure is
- * logged and contained so the remaining files still import.
+ * Attribute one `deliverables/presented` batch. Every presented file is imported into
+ * the personal Library so "本地产物" can list it; a session without a linked project
+ * task simply skips the project link. A per-file failure is logged and contained so the
+ * remaining files still import.
  */
 export async function attributePresentedFiles(
   deps: DeliverableAttributionDeps,
@@ -104,7 +107,6 @@ export async function attributePresentedFiles(
 ): Promise<void> {
   const actor = await deps.identity.resolve({ sessionId: input.sessionId }, signal);
   const context = await deps.projects.taskContext(actor, input.sessionId, signal);
-  if (!context) return;
   const seen = new Set<string>();
   for (let index = 0; index < input.files.length; index++) {
     const file = input.files[index]!;
@@ -114,12 +116,12 @@ export async function attributePresentedFiles(
       const bytes = await deps.readBytes(file.path, input.cwd, signal);
       const name = basename(file.path);
       const outcome = await importDeliveredFile(deps, actor, { sessionId: input.sessionId, digest: digestOf(name, bytes) }, bytes, name, signal);
-      if ('gap' in outcome) { await deps.projects.noteDeliveryGap(actor, context.project.id, outcome.gap, signal); continue; }
+      if ('gap' in outcome) { if (context) await deps.projects.noteDeliveryGap(actor, context.project.id, outcome.gap, signal); continue; }
       const entry = outcome.entry;
-      if (!entry.asset || !entry.revision) { deps.warn(`项目交付入库结果缺少资产信息：${file.path}`); continue; }
-      await deps.projects.addAsset(actor, context.project.id, { nodeId: entry.id, assetId: entry.asset.id, revisionId: entry.revision.id, name: entry.name, kind: entry.asset.kind }, signal);
+      if (!entry.asset || !entry.revision) { deps.warn(`交付入库结果缺少资产信息：${file.path}`); continue; }
+      if (context) await deps.projects.addAsset(actor, context.project.id, { nodeId: entry.id, assetId: entry.asset.id, revisionId: entry.revision.id, name: entry.name, kind: entry.asset.kind }, signal);
     } catch (cause) {
-      deps.warn(`项目交付归属失败：${file.path}（${messageOf(cause)}）`);
+      deps.warn(`交付归属失败：${file.path}（${messageOf(cause)}）`);
     }
   }
 }
@@ -145,6 +147,6 @@ export function registerDeliverableAttribution(ctx: Context): void {
     const cwd = session.header.cwd;
     if (!cwd) { logger.warn('presented without cwd, skipped'); return; }
     void attributePresentedFiles(deps, { sessionId: String(session.id), cwd, files: event.data.files })
-      .catch(cause => { logger.warn(`项目交付归属异常：${messageOf(cause)}`); });
+      .catch(cause => { logger.warn(`交付归属异常：${messageOf(cause)}`); });
   });
 }
