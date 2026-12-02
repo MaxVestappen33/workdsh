@@ -319,6 +319,31 @@ export function desktopAccountSsoPatch(home: string, server: ServerConfig): stri
 }
 
 /**
+ * 云端资料库接口路径的注入层。library 是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置；由这里把 server 段的上传与列表管理路径作为插件选项注入。
+ * 缺配置时不写这一层，插件回退内置默认值（后台尚未实现时仍然调用同一批约定路径）。
+ */
+export function desktopCloudLibraryPatch(home: string, server: ServerConfig): string | undefined {
+  const rowsOf = (value: unknown): value is string => typeof value === 'string' && /^\/(?!\/)/u.test(value)
+  const uploadRows = ([
+    ['upload', server.cloudLibraryUploadPath],
+  ] as const).flatMap(([name, value]) => (rowsOf(value) ? [[name, value] as [string, string]] : []))
+  const resourceRows = ([
+    ['list', server.resourceLibraryListPath],
+    ['rename', server.resourceLibraryRenamePath],
+    ['remove', server.resourceLibraryDeletePath],
+    ['presignedUrl', server.resourceLibraryPresignedUrlPath],
+    ['quota', server.resourceLibraryQuotaPath],
+  ] as const).flatMap(([name, value]) => (rowsOf(value) ? [[name, value] as [string, string]] : []))
+  if (uploadRows.length === 0 && resourceRows.length === 0) return undefined
+  const paths = uploadRows.length === 0 ? '' : `      paths:\n${uploadRows.map(([name, value]) => `        ${name}: ${JSON.stringify(value)}\n`).join('')}`
+  const resourcePaths = resourceRows.length === 0 ? '' : `      resourcePaths:\n${resourceRows.map(([name, value]) => `        ${name}: ${JSON.stringify(value)}\n`).join('')}`
+  const patch = join(home, '.cloud-library.patch.yml')
+  writeFileSync(patch, `- id: workdsh-library\n  config:\n    cloudLibrary:\n${paths}${resourcePaths}`, { mode: 0o600 })
+  return patch
+}
+
+/**
  * 提示词列表接口路径的注入层。prompts 与 skills 一样是 Desktop/Web 共用的 Profile 包，
  * 不能自己读载体配置，因此由这里把 workdsh-app.json 的 server.promptListPath 作为插件选项注入；
  * 缺失或取值非法时不写这一层，插件回退到内置默认值。

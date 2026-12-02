@@ -86,6 +86,18 @@ export interface ServerConfig {
   assetGateReportPath: string
   /** 资产签名：查询资产签名（envelope）接口路径。 */
   assetGateSignaturePath: string
+  /** 云端资料库：单文件上传（multipart；后台没有分片接口）。 */
+  cloudLibraryUploadPath: string
+  /** 云端资料库：云端文件列表。 */
+  resourceLibraryListPath: string
+  /** 云端资料库：重命名云端文件。 */
+  resourceLibraryRenamePath: string
+  /** 云端资料库：删除云端文件。 */
+  resourceLibraryDeletePath: string
+  /** 云端资料库：获取下载签名地址。 */
+  resourceLibraryPresignedUrlPath: string
+  /** 云端资料库：查询配额与已用空间。 */
+  resourceLibraryQuotaPath: string
   /** 发布记录中的应用标识，与服务端表 app_id 对应。 */
   appId: string
   /** 自动检查更新的间隔（分钟），默认 360。 */
@@ -185,6 +197,13 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     assetGateReportPath: '/desktop-client/asset/reportGateAudit',
     /** 资产签名：按 assetType/assetId 取签名 envelope（技能、专家、专家团共用）。 */
     assetGateSignaturePath: '/desktop-client/asset/queryAssetSignature',
+    /** 云端资料库：后台当前只提供单文件上传，列表/管理在 resourceLibrary 命名空间。 */
+    cloudLibraryUploadPath: '/resourceLibrary/aiClientResourceLibrary/client/upload',
+    resourceLibraryListPath: '/resourceLibrary/aiClientResourceLibrary/client/page',
+    resourceLibraryRenamePath: '/resourceLibrary/aiClientResourceLibrary/client/rename',
+    resourceLibraryDeletePath: '/resourceLibrary/aiClientResourceLibrary/client/delete',
+    resourceLibraryPresignedUrlPath: '/resourceLibrary/aiClientResourceLibrary/client/presignedUrl',
+    resourceLibraryQuotaPath: '/resourceLibrary/aiClientResourceLibrary/client/quota',
   },
 }
 
@@ -215,6 +234,8 @@ export const SERVER_PATH_FIELDS = [
   'latestVersionPath',
   'adminSsoParamsPath',
   'assetGatePolicyPath', 'assetGateSnapshotPath', 'assetGateReportPath', 'assetGateSignaturePath',
+  'cloudLibraryUploadPath',
+  'resourceLibraryListPath', 'resourceLibraryRenamePath', 'resourceLibraryDeletePath', 'resourceLibraryPresignedUrlPath', 'resourceLibraryQuotaPath',
 ] as const
 
 /** server 段中非路径的标量字段，各自有独立校验。 */
