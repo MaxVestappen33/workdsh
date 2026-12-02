@@ -1,7 +1,6 @@
-import { Button } from 'workdsh-ui';
+import { TongyunConfirmModal } from 'workdsh-ui';
 import * as React from 'react';
 import { useState } from 'react';
-import { Modal } from 'workdsh-ui';
 import type { ExpertDefinition, PublishReceipt, SkillRevisionRef } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
 import { ExpertUsagePreview } from './ExpertUsagePreview.js';
@@ -47,28 +46,39 @@ export function PublishConfirmDialog({ expertId, draftRevision, definition, defi
   };
 
   if (receipt) {
-    return <Modal open label="发布成功" className="confirm-dialog" onClose={onPublished}>
-      <h2>发布成功</h2>
-      <p>已发布「{definition.name || '该专家'}」。已有任务保持原版本；新召唤将使用此版本。</p>
+    return <TongyunConfirmModal
+      open
+      label="发布成功"
+      title="发布成功"
+      subtitle={`已发布「${definition.name || '该专家'}」。已有任务保持原版本；新召唤将使用此版本。`}
+      width={480}
+      onClose={onPublished}
+      buttons={[
+        { text: '返回我的专家', tone: 'secondary', onClick: onPublished },
+        { text: '去试试', tone: 'primary', onClick: () => onSummon(expertId, receipt.revision.revisionId, undefined) },
+      ]}
+    >
       <p className="digest">修订 {receipt.revision.revisionId}</p>
-      <div className="confirm-actions">
-        <Button onClick={onPublished}>返回我的专家</Button>
-        <Button variant="primary" className="primary" onClick={() => onSummon(expertId, receipt.revision.revisionId, undefined)}>去试试</Button>
-      </div>
-    </Modal>;
+    </TongyunConfirmModal>;
   }
 
-  return <Modal open label="确认发布专家" className="confirm-dialog publish-dialog" onClose={() => { if (!busy) onClose(); }}>
-    <h2>确认发布此版本</h2>
-    <p>请审阅下方专家内容和配备技能。确认后，新召唤的任务使用此版本；以后编辑需重新发布，已有任务保持原版本。</p>
+  return <TongyunConfirmModal
+    open
+    label="确认发布专家"
+    title="确认发布此版本"
+    subtitle="请审阅下方专家内容和配备技能。确认后，新召唤的任务使用此版本；以后编辑需重新发布，已有任务保持原版本。"
+    width={760}
+    className="publish-dialog"
+    onClose={() => { if (!busy) onClose(); }}
+    buttons={[
+      { text: '取消', tone: 'secondary', disabled: busy, onClick: onClose },
+      { text: busy ? '正在发布…' : '确认发布此版本', tone: 'primary', loading: busy, onClick: () => void confirm() },
+    ]}
+  >
     <div className="publish-scroll">
       <ExpertUsagePreview definition={definition} dependencyLock={dependencyLock} />
       <details className="preview-digests"><summary>版本校验信息</summary><p className="digest">定义摘要 {definitionDigest}</p><p className="digest">依赖锁定摘要 {dependencyLockDigest}</p></details>
     </div>
     {error && <p className="error-text" role="alert" style={{ marginTop: 12 }}>{error}</p>}
-    <div className="confirm-actions">
-      <Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button variant="primary" className="primary" onClick={() => void confirm()} disabled={busy}>{busy ? '正在发布…' : '确认发布此版本'}</Button>
-    </div>
-  </Modal>;
+  </TongyunConfirmModal>;
 }

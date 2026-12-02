@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 // without this side-effect type import the slot name resolves to `never`.
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
-import { Icon, Modal, type IconName } from 'workdsh-ui';
+import { Icon, Modal, TongyunConfirmModal, type IconName } from 'workdsh-ui';
 import type { ExpertAvailability, ExpertSummary } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
 import { EXPERT_AUTH_SSO } from './management.js';
@@ -710,43 +710,66 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
         onImported={id => { setImportOpen(false); refreshAll(); setEditorId(id); }} />}
     </Modal>
 
-    <Modal open={Boolean(ssoPromptUrl)} label="后台未接入提醒" className="sso-dialog" onClose={() => setSsoPromptUrl(undefined)}>
-      <div className="sso-dialog-body">
-        <h2>无法自动登录后台</h2>
-        <p>当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。</p>
-        <div className="sso-dialog-actions">
-          <Button onClick={() => setSsoPromptUrl(undefined)}>取消</Button>
-          <Button variant="primary" onClick={() => { const url = ssoPromptUrl; setSsoPromptUrl(undefined); if (url) openAdminSso(url); }}>继续打开</Button>
-        </div>
-      </div>
-    </Modal>
+    <TongyunConfirmModal
+      open={Boolean(ssoPromptUrl)}
+      label="后台未接入提醒"
+      title="无法自动登录后台"
+      subtitle="当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。"
+      width={480}
+      onClose={() => setSsoPromptUrl(undefined)}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
+        {
+          text: '继续打开',
+          tone: 'primary',
+          onClick: () => {
+            const url = ssoPromptUrl;
+            setSsoPromptUrl(undefined);
+            if (url) openAdminSso(url);
+          },
+        },
+      ]}
+    />
     {/* 我的专家：卸载确认（与专家市场同一套结构、文案与按钮规格）。 */}
-    <Modal open={Boolean(pendingUninstall)} label="确认卸载专家" className="confirm-dialog" onClose={() => { if (!acting) setPendingUninstall(undefined); }}>
-      {pendingUninstall && <div>
-        <h2>卸载 {pendingUninstall.name}？</h2>
-        <p>专家及其全部文件将从本机移除，相关会话将无法继续使用该专家。</p>
-        {pendingUninstall.boundSessions > 0
-          ? <p>该专家已被 {pendingUninstall.boundSessions} 个会话使用，卸载后这些会话将无法继续使用。</p>
-          : null}
-        <div className="confirm-actions">
-          <Button onClick={() => setPendingUninstall(undefined)} disabled={acting}>取消</Button>
-          <Button tone="danger" className="danger solid" disabled={acting}
-            onClick={() => void runUninstall()}>{acting ? '卸载中…' : '确认卸载'}</Button>
-        </div>
-      </div>}
-    </Modal>
+    <TongyunConfirmModal
+      open={Boolean(pendingUninstall)}
+      label="确认卸载专家"
+      title={`卸载 ${pendingUninstall?.name ?? '该专家'}？`}
+      subtitle="专家及其全部文件将从本机移除，相关会话将无法继续使用该专家。"
+      width={560}
+      onClose={() => { if (!acting) setPendingUninstall(undefined); }}
+      buttons={[
+        { text: '取消', tone: 'secondary', disabled: acting, onClick: () => setPendingUninstall(undefined) },
+        {
+          text: acting ? '卸载中…' : '确认卸载',
+          tone: 'danger',
+          loading: acting,
+          onClick: () => void runUninstall(),
+        },
+      ]}
+    >
+      {pendingUninstall && pendingUninstall.boundSessions > 0
+        ? <p>该专家已被 {pendingUninstall.boundSessions} 个会话使用，卸载后这些会话将无法继续使用。</p>
+        : null}
+    </TongyunConfirmModal>
 
     {/* 我的专家：本地自建的删除确认（deleteExpert 接口，与市场安装的卸载不是同一个接口）。 */}
-    <Modal open={Boolean(pendingDelete)} label="确认删除专家" className="confirm-dialog" onClose={() => { if (!acting) setPendingDelete(undefined); }}>
-      {pendingDelete && <div>
-        <h2>删除 {pendingDelete.name}？</h2>
-        <p>将删除该专家及其全部本地文件，删除后无法恢复。</p>
-        <div className="confirm-actions">
-          <Button onClick={() => setPendingDelete(undefined)} disabled={acting}>取消</Button>
-          <Button tone="danger" className="danger solid" disabled={acting}
-            onClick={() => void runDelete()}>{acting ? '删除中…' : '确认删除'}</Button>
-        </div>
-      </div>}
-    </Modal>
+    <TongyunConfirmModal
+      open={Boolean(pendingDelete)}
+      label="确认删除专家"
+      title={`删除 ${pendingDelete?.name ?? '该专家'}？`}
+      subtitle="将删除该专家及其全部本地文件，删除后无法恢复。"
+      width={560}
+      onClose={() => { if (!acting) setPendingDelete(undefined); }}
+      buttons={[
+        { text: '取消', tone: 'secondary', disabled: acting, onClick: () => setPendingDelete(undefined) },
+        {
+          text: acting ? '删除中…' : '确认删除',
+          tone: 'danger',
+          loading: acting,
+          onClick: () => void runDelete(),
+        },
+      ]}
+    />
   </section>;
 }

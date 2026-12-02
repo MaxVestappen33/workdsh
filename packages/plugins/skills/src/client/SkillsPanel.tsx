@@ -1,5 +1,5 @@
 import { applyStatusTone, Button, CardSkeleton, cardSkeletonCss, formatTagVersion, Input, QueryOverlay, queryOverlayCss, Textarea, TongyunTagSingle, tongyunTagSingleCss } from 'workdsh-ui';
-import { Icon, Modal, Select, type IconName } from 'workdsh-ui';
+import { Icon, Modal, Select, TongyunConfirmModal, type IconName } from 'workdsh-ui';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
@@ -1099,10 +1099,61 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>Skill 类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd><dt>审批意见</dt><dd>{applicationEntry.comments ?? '暂无'}</dd><dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
       </article>}
     </Modal>
-    <Modal open={Boolean(confirmUninstall)} label="确认卸载技能" className="confirm-dialog" onClose={() => setConfirmUninstall(undefined)}>{confirmUninstall && <div><h2>卸载 {confirmUninstall.skill.name}？</h2><p>技能将移入回收目录，并从所有任务的可调用技能中移除。</p>{confirmUninstall.impact.dependents.length ? <div className="dependency-impact"><strong>依赖影响</strong><ul>{confirmUninstall.impact.dependents.map(item => <li key={`${item.kind}-${item.id}`}>{item.label}{item.blocking ? '（需先解除）' : ''}</li>)}</ul></div> : <p className="dependency-clear">未发现依赖此技能的对象。</p>}<div className="confirm-actions"><Button onClick={() => setConfirmUninstall(undefined)}>取消</Button><Button tone="danger" className="danger solid" disabled={confirmUninstall.impact.dependents.some(item => item.blocking)} onClick={() => void uninstall()}>确认卸载</Button></div></div>}</Modal>
-    <Modal open={confirmBatchUninstall} label="确认批量卸载技能" className="confirm-dialog" onClose={() => setConfirmBatchUninstall(false)}><div><h2>卸载所选 {selectedNames.length} 个技能？</h2><p>每个成功卸载的技能会分别进入可恢复目录；失败项会保留选择并显示原因。</p><div className="confirm-actions"><Button onClick={() => setConfirmBatchUninstall(false)}>取消</Button><Button tone="danger" className="danger solid" onClick={() => void runBatch('uninstall')}>确认卸载</Button></div></div></Modal>
+    <TongyunConfirmModal
+      open={Boolean(confirmUninstall)}
+      label="确认卸载技能"
+      title={`卸载 ${confirmUninstall?.skill.name ?? '该技能'}？`}
+      subtitle="技能将移入回收目录，并从所有任务的可调用技能中移除。"
+      width={480}
+      onClose={() => setConfirmUninstall(undefined)}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => setConfirmUninstall(undefined) },
+        {
+          text: '确认卸载',
+          tone: 'danger',
+          disabled: Boolean(confirmUninstall?.impact.dependents.some(item => item.blocking)),
+          loading: busy,
+          onClick: () => void uninstall(),
+        },
+      ]}
+    >
+      {confirmUninstall ? (confirmUninstall.impact.dependents.length
+        ? <div className="dependency-impact"><strong>依赖影响</strong><ul>{confirmUninstall.impact.dependents.map(item => <li key={`${item.kind}-${item.id}`}>{item.label}{item.blocking ? '（需先解除）' : ''}</li>)}</ul></div>
+        : <p className="dependency-clear">未发现依赖此技能的对象。</p>) : null}
+    </TongyunConfirmModal>
+    <TongyunConfirmModal
+      open={confirmBatchUninstall}
+      label="确认批量卸载技能"
+      title={`卸载所选 ${selectedNames.length} 个技能？`}
+      subtitle="每个成功卸载的技能会分别进入可恢复目录；失败项会保留选择并显示原因。"
+      width={480}
+      onClose={() => setConfirmBatchUninstall(false)}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => setConfirmBatchUninstall(false) },
+        { text: '确认卸载', tone: 'danger', loading: busy, onClick: () => void runBatch('uninstall') },
+      ]}
+    />
     <Modal open={trashOpen} label="最近卸载的技能" className="trash-dialog" onClose={() => setTrashOpen(false)}><h2>最近卸载</h2>{trash.length ? <div className="trash-list">{trash.map(entry => <div key={entry.id}><div><strong>{entry.name}</strong><small>{new Date(entry.removedAt).toLocaleString()} · {entry.previousState === 'enabled' ? '原为启用' : '原为停用'}</small></div><Button disabled={busy} onClick={() => void restore(entry)}>恢复</Button></div>)}</div> : <p className="muted">没有可恢复的技能。</p>}{error && <p className="error" role="alert">{error}</p>}</Modal>
-    <Modal open={Boolean(ssoPromptUrl)} label="后台未接入提醒" className="confirm-dialog" onClose={() => setSsoPromptUrl(undefined)}><div><h2>无法自动登录后台</h2><p>当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。</p><div className="confirm-actions"><Button onClick={() => setSsoPromptUrl(undefined)}>取消</Button><Button variant="primary" onClick={() => { const url = ssoPromptUrl; setSsoPromptUrl(undefined); if (url) openAdminSso(url); }}>继续打开</Button></div></div></Modal>
+    <TongyunConfirmModal
+      open={Boolean(ssoPromptUrl)}
+      label="后台未接入提醒"
+      title="无法自动登录后台"
+      subtitle="当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。"
+      width={480}
+      onClose={() => setSsoPromptUrl(undefined)}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
+        {
+          text: '继续打开',
+          tone: 'primary',
+          onClick: () => {
+            const url = ssoPromptUrl;
+            setSsoPromptUrl(undefined);
+            if (url) openAdminSso(url);
+          },
+        },
+      ]}
+    />
     <SkillListingModal open={listingOpen} management={management} options={listingOptions} optionsError={listingOptionsError} onReloadOptions={() => void loadListingOptions()} onClose={() => setListingOpen(false)} onSubmitted={focusApplications} />
   </section>;
 }

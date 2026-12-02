@@ -1,6 +1,7 @@
-import { controlsCss, modalCss } from 'workdsh-ui';
+import { controlsCss, modalCss, tongyunConfirmModalCss } from 'workdsh-ui';
+const dialogCss = `${modalCss}\n${tongyunConfirmModalCss}`;
 
-export const expertsCss = `${modalCss}
+export const expertsCss = `${dialogCss}
 @layer workdsh-business {
 
 .wd-experts{overflow:auto;box-sizing:border-box}
@@ -210,31 +211,13 @@ export const expertsCss = `${modalCss}
 .expert-dialog .prose-block{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:16px 18px;color:var(--dsw-alias-label-primary);line-height:1.7}
 .expert-dialog .prose-block h4{margin:0 0 6px}
 .expert-dialog .prose-block h4{font-size:13px;color:var(--dsw-alias-label-tertiary);font-weight:600}
-.confirm-dialog{width:min(560px,calc(100vw - 40px))}
-.confirm-dialog{padding:24px}
-.confirm-dialog h2{margin:0 52px 14px 0}
-.confirm-dialog h2{font-size:21px}
-.confirm-dialog p{margin:0 0 14px}
-.confirm-dialog p{color:var(--dsw-alias-label-tertiary);line-height:1.7}
-.confirm-dialog button{cursor:pointer}
-.confirm-dialog button{min-height:40px;padding:8px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
-.confirm-dialog .confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
-.confirm-dialog .primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2);font-weight:600}
-.confirm-dialog .danger.solid{background:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-foreground)}
-.confirm-dialog .danger.solid:disabled{cursor:not-allowed}
-.confirm-dialog .danger.solid:disabled{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1));border-color:var(--dsw-alias-state-error-secondary);color:var(--dsw-alias-label-tertiary)}
-.confirm-dialog .digest{word-break:break-all}
-.confirm-dialog .digest{font:12px/18px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-tertiary)}
-.confirm-dialog .diff-list{margin:0}
-.confirm-dialog .diff-list{padding-left:20px;color:var(--dsw-alias-label-secondary);line-height:1.9}
-.wd-dialog.publish-dialog{width:min(760px,calc(100vw - 40px));display:flex;flex-direction:column;overflow:hidden}
-.wd-dialog.publish-dialog{max-height:min(820px,calc(100vh - 56px));padding:28px}
+
+.wd-confirm-dialog .digest{word-break:break-all}
+.wd-confirm-dialog .digest{font:12px/18px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-tertiary)}
+.wd-confirm-dialog .diff-list{margin:0}
+.wd-confirm-dialog .diff-list{padding-left:20px;color:var(--dsw-alias-label-secondary);line-height:1.9}
 .publish-dialog .publish-scroll{overflow:auto;overflow-wrap:anywhere}
 .publish-dialog .publish-scroll{min-height:0;padding-right:4px}
-.publish-dialog .confirm-actions{flex-shrink:0;border-top:1px solid var(--dsw-alias-border-l2)}
-.publish-dialog .confirm-actions{padding-top:16px}
-.publish-dialog .confirm-actions .primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2)}
-.publish-dialog .confirm-actions .primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
 .publish-dialog .usage-preview{font-size:14px;line-height:1.7}
 .publish-dialog .usage-preview header{display:flex;align-items:flex-start;gap:16px}
 .publish-dialog .usage-preview header>div{min-width:0}
@@ -261,7 +244,7 @@ export const expertsCss = `${modalCss}
 .publish-dialog .preview-settings,.publish-dialog .preview-digests{padding-top:12px}
 .publish-dialog summary{cursor:pointer}
 .publish-dialog summary{color:var(--dsw-alias-label-primary)}
-@media(max-width:640px){.wd-dialog.publish-dialog{width:calc(100vw - 24px)}.wd-dialog.publish-dialog{max-height:calc(100dvh - 24px);height:auto;padding:20px 16px}.publish-dialog h2{font-size:18px}.publish-dialog .confirm-actions button{min-height:44px}}
+
 
 .editor-dialog{width:min(760px,calc(100vw - 56px));display:flex;flex-direction:column;overflow:hidden}
 
@@ -380,8 +363,8 @@ export const expertsCss = `${modalCss}
 .import-dialog .import-actions .install{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2);font-weight:600}
 .import-dialog .error{margin:16px 0 0}
 .import-dialog .error{color:var(--dsw-alias-state-error-primary)}
-.wd-experts svg,.expert-dialog svg,.editor-dialog svg,.confirm-dialog svg,.import-dialog svg{width:20px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round}
-.wd-experts svg,.expert-dialog svg,.editor-dialog svg,.confirm-dialog svg,.import-dialog svg{height:20px}
+.wd-experts svg,.expert-dialog svg,.editor-dialog svg,.publish-dialog svg,.import-dialog svg{width:20px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round}
+.wd-experts svg,.expert-dialog svg,.editor-dialog svg,.publish-dialog svg,.import-dialog svg{height:20px}
 .wd-experts .error-text{color:var(--dsw-alias-state-error-primary)}
 @media(max-width:1400px){.wd-experts .grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1100px){.wd-experts .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

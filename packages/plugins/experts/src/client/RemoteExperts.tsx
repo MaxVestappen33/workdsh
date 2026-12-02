@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as React from 'react';
-import { applyStatusTone, Button, CardSkeleton, formatTagVersion, Modal, QueryOverlay, TongyunTagScrollRow, TongyunTagSingle } from 'workdsh-ui';
+import { applyStatusTone, Button, CardSkeleton, formatTagVersion, Modal, QueryOverlay, TongyunConfirmModal, TongyunTagScrollRow, TongyunTagSingle } from 'workdsh-ui';
 import type { ExpertDefinition, RemoteExpertApplyStatus, RemoteExpertScene, RemoteExpertSummary } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
 import { EXPERT_AUTH_SSO } from './management.js';
@@ -507,19 +507,31 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
       </div>
     </Modal>}
     {/* 卸载确认：与技能市场同一套 confirm-dialog 结构与文案口径。 */}
-    <Modal open={Boolean(confirmUninstall)} label="确认卸载专家" className="confirm-dialog" onClose={() => { if (!confirmUninstall || acting !== confirmUninstall.remoteId) setConfirmUninstall(undefined); }}>
-      {confirmUninstall && <div>
-        <h2>卸载 {confirmUninstall.name}？</h2>
-        <p>专家及其全部文件将从本机移除，相关会话将无法继续使用该专家。</p>
-        {confirmUninstall.installed && confirmUninstall.installed.boundSessions > 0
-          ? <p>该专家已被 {confirmUninstall.installed.boundSessions} 个会话使用，卸载后这些会话将无法继续使用。</p>
-          : null}
-        <div className="confirm-actions">
-          <Button onClick={() => setConfirmUninstall(undefined)} disabled={acting === confirmUninstall.remoteId}>取消</Button>
-          <Button tone="danger" className="danger solid" disabled={acting === confirmUninstall.remoteId}
-            onClick={() => void runUninstall(confirmUninstall)}>{acting === confirmUninstall.remoteId ? '卸载中…' : '确认卸载'}</Button>
-        </div>
-      </div>}
-    </Modal>
+    <TongyunConfirmModal
+      open={Boolean(confirmUninstall)}
+      label="确认卸载专家"
+      title={`卸载 ${confirmUninstall?.name ?? '该专家'}？`}
+      subtitle="专家及其全部文件将从本机移除，相关会话将无法继续使用该专家。"
+      width={560}
+      onClose={() => { if (!confirmUninstall || acting !== confirmUninstall.remoteId) setConfirmUninstall(undefined); }}
+      buttons={[
+        {
+          text: '取消',
+          tone: 'secondary',
+          disabled: Boolean(confirmUninstall) && acting === confirmUninstall?.remoteId,
+          onClick: () => setConfirmUninstall(undefined),
+        },
+        {
+          text: confirmUninstall && acting === confirmUninstall.remoteId ? '卸载中…' : '确认卸载',
+          tone: 'danger',
+          loading: Boolean(confirmUninstall) && acting === confirmUninstall?.remoteId,
+          onClick: () => { if (confirmUninstall) void runUninstall(confirmUninstall); },
+        },
+      ]}
+    >
+      {confirmUninstall?.installed && confirmUninstall.installed.boundSessions > 0
+        ? <p>该专家已被 {confirmUninstall.installed.boundSessions} 个会话使用，卸载后这些会话将无法继续使用。</p>
+        : null}
+    </TongyunConfirmModal>
   </>;
 }

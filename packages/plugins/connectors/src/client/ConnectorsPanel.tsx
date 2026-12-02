@@ -1,4 +1,4 @@
-import { Button, CardSkeleton, cardSkeletonCss, Icon, Input, Modal, QueryOverlay, queryOverlayCss, tongyunTagSingleCss } from 'workdsh-ui';
+import { Button, CardSkeleton, cardSkeletonCss, Icon, Input, QueryOverlay, queryOverlayCss, TongyunConfirmModal, tongyunTagSingleCss } from 'workdsh-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { ConnectorApplyStatus, MarketCategory, MarketIndexItem, MarketItem } from '../market.js';
@@ -992,65 +992,66 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
         }}
         onSubmit={() => void save()}
       />
-      <Modal
+      <TongyunConfirmModal
         open={Boolean(confirm)}
         label="卸载 MCP"
-        className="connector-confirm-dialog"
+        title={`卸载「${confirm?.row.title ?? '该 MCP'}」？`}
+        subtitle={confirm?.mode === 'uninstall'
+          ? '卸载后立即断开该服务，并从本机移除这个市场实例及其全部工具。'
+          : '该实例由本机添加，不在市场记录中：卸载后立即断开该服务，并从 AI 工具目录移除它的工具和资源。'}
+        width={480}
         onClose={() => setConfirm(undefined)}
-      >
-        {confirm ? (
-          <>
-            <h2>{`卸载「${confirm.row.title}」？`}</h2>
-            <p>{confirm.mode === 'uninstall'
-              ? '卸载后立即断开该服务，并从本机移除这个市场实例及其全部工具。'
-              : '该实例由本机添加，不在市场记录中：卸载后立即断开该服务，并从 AI 工具目录移除它的工具和资源。'}</p>
-            <div className="form-actions">
-              <Button className="secondary" onClick={() => setConfirm(undefined)}>取消</Button>
-              <Button tone="danger" className="danger" disabled={busy} onClick={() => void remove()}>卸载</Button>
-            </div>
-          </>
-        ) : null}
-      </Modal>
-      <Modal
+        buttons={[
+          { text: '取消', tone: 'secondary', disabled: busy, onClick: () => setConfirm(undefined) },
+          { text: '卸载', tone: 'danger', loading: busy, onClick: () => void remove() },
+        ]}
+      />
+      <TongyunConfirmModal
         open={batchConfirm}
         label="批量删除 MCP"
-        className="connector-confirm-dialog"
+        title={`删除所选 ${selected.length} 个 MCP？`}
+        subtitle={`将删除：${selectedTitles.join('、')}。删除后立即断开并移除全部工具。`}
+        width={480}
         onClose={() => setBatchConfirm(false)}
-      >
-        <h2>删除所选 {selected.length} 个 MCP？</h2>
-        <p>将删除：{selectedTitles.join('、')}。删除后立即断开并移除全部工具。</p>
-        <div className="form-actions">
-          <Button className="secondary" onClick={() => setBatchConfirm(false)}>取消</Button>
-          <Button tone="danger" className="danger" disabled={busy} onClick={() => void runBatchRemove()}>全部删除</Button>
-        </div>
-      </Modal>
+        buttons={[
+          { text: '取消', tone: 'secondary', disabled: busy, onClick: () => setBatchConfirm(false) },
+          { text: '全部删除', tone: 'danger', loading: busy, onClick: () => void runBatchRemove() },
+        ]}
+      />
       {/* 市场侧卸载：先在本机移除，成功后再上报后台，避免上报成功但本机卸载失败。 */}
-      <Modal
+      <TongyunConfirmModal
         open={Boolean(marketConfirm)}
         label="卸载 MCP"
-        className="connector-confirm-dialog"
+        title={`卸载「${marketConfirm?.title ?? '该 MCP'}」？`}
+        subtitle="卸载后立即断开该服务，并从本机移除这个市场实例及其全部工具；市场记录随后同步上报。"
+        width={480}
         onClose={() => setMarketConfirm(undefined)}
-      >
-        {marketConfirm ? (
-          <>
-            <h2>卸载「{marketConfirm.title}」？</h2>
-            <p>卸载后立即断开该服务，并从本机移除这个市场实例及其全部工具；市场记录随后同步上报。</p>
-            <div className="form-actions">
-              <Button className="secondary" onClick={() => setMarketConfirm(undefined)}>取消</Button>
-              <Button tone="danger" className="danger" disabled={busy} onClick={() => void removeMarketEntry()}>卸载</Button>
-            </div>
-          </>
-        ) : null}
-      </Modal>
+        buttons={[
+          { text: '取消', tone: 'secondary', disabled: busy, onClick: () => setMarketConfirm(undefined) },
+          { text: '卸载', tone: 'danger', loading: busy, onClick: () => void removeMarketEntry() },
+        ]}
+      />
       {/* 后台绑定不可用时的降级确认：只拿到纯登录地址，需用户确认后再打开。 */}
-      <Modal open={Boolean(ssoPromptUrl)} label="绑定后台管理系统" className="connector-confirm-dialog" onClose={() => setSsoPromptUrl(undefined)}>
-        <h2>无法自动完成登录授权</h2>
-        <p>当前环境没有绑定后台管理系统账号，打开后需要先登录，再手动完成申请。是否继续打开？</p>
-        <div className="form-actions">
-          <Button className="secondary" onClick={() => setSsoPromptUrl(undefined)}>取消</Button>
-          <Button className="primary" onClick={() => { const url = ssoPromptUrl; setSsoPromptUrl(undefined); if (url) openAdminSso(url); }}>继续打开</Button>
-        </div>
-      </Modal>
+      <TongyunConfirmModal
+        open={Boolean(ssoPromptUrl)}
+        label="绑定后台管理系统"
+        title="无法自动完成登录授权"
+        subtitle="当前环境没有绑定后台管理系统账号，打开后需要先登录，再手动完成申请。是否继续打开？"
+        width={480}
+        onClose={() => setSsoPromptUrl(undefined)}
+        buttons={[
+          { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
+          {
+            text: '继续打开',
+            tone: 'primary',
+            onClick: () => {
+              const url = ssoPromptUrl;
+              setSsoPromptUrl(undefined);
+              if (url) openAdminSso(url);
+            },
+          },
+        ]}
+      />
     </section>
   );
 }

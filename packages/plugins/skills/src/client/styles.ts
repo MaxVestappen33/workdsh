@@ -1,6 +1,7 @@
-import { controlsCss, modalCss } from 'workdsh-ui';
+import { controlsCss, modalCss, tongyunConfirmModalCss } from 'workdsh-ui';
+const dialogCss = `${modalCss}\n${tongyunConfirmModalCss}`;
 
-export const skillsCss = `${modalCss}
+export const skillsCss = `${dialogCss}
 @layer workdsh-business {
 
 
@@ -10,14 +11,14 @@ ${controlsCss}
 .wd-form-textarea.skill-editor{min-height:430px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 `;
 
-export const skillsActionsCss = `${modalCss}
+export const skillsActionsCss = `${dialogCss}
 @layer workdsh-business {
 
 .wd-skills .batch-toggle.active{background:var(--dsw-alias-interactive-bg-hover)}.wd-skills .batch-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0 0 16px}.wd-skills .batch-bar{padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}.wd-skills .batch-bar span{margin-right:auto}.wd-skills .batch-bar span{color:var(--dsw-alias-label-secondary)}.wd-skills .batch-check{display:grid;place-items:center;width:24px}.wd-skills .batch-check{min-height:24px;height:24px;padding:0;border-radius:6px;background:var(--dsw-alias-bg-layer-1)}.wd-skills .batch-check[aria-checked="true"]{background:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-state-success-primary);font-weight:700}
-.wd-skills .refresh{margin-left:auto}.wd-skills .card.disabled{opacity:.56}.wd-skills .card.invalid{border-color:var(--dsw-alias-state-warn-primary)}.wd-skills .diagnostic{display:block;margin-top:10px}.wd-skills .diagnostic{color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}.wd-skills .switch[aria-checked="false"]{background:var(--dsw-alias-interactive-bg-hover)}.wd-skills .switch[aria-checked="false"]::after{margin-left:0}.wd-skills .switch:disabled{opacity:.38}.wd-skills .danger,.skill-detail-dialog .danger{color:var(--dsw-alias-state-error-primary)}.skill-detail-dialog .validation-errors{margin:0 0 24px}.skill-detail-dialog .validation-errors{padding:18px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1))}.skill-detail-dialog .validation-errors h3{margin:0 0 8px}.skill-detail-dialog .validation-errors h3{color:var(--dsw-alias-state-error-primary)}.skill-detail-dialog .validation-errors ul{margin:0 0 14px}.skill-detail-dialog .validation-errors ul{padding-left:20px}.skill-detail-dialog .skill-document{margin:20px 0 0;border-top:1px solid var(--dsw-alias-border-l2);white-space:pre-wrap}.skill-detail-dialog .skill-document{padding:16px 0;font:13px/21px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-primary)}.skill-detail-dialog .editor-label{display:block;margin-bottom:10px}.skill-detail-dialog .editor-label{font-weight:600}.skill-detail-dialog .skill-editor{display:block;width:100%;resize:vertical}.skill-detail-dialog .skill-editor{min-height:430px;padding:18px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:13px/21px ui-monospace,SFMono-Regular,Menlo,monospace}.skill-detail-dialog .editor-actions,.confirm-dialog .confirm-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}.skill-detail-dialog .save{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}.confirm-dialog{width:min(480px,calc(100vw - 32px))}.confirm-dialog{padding:24px}.confirm-dialog h2{margin:0 52px 12px 0}.confirm-dialog p{color:var(--dsw-alias-label-tertiary);line-height:1.7}.confirm-dialog button{cursor:pointer}.confirm-dialog button{min-height:40px;padding:8px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}.confirm-dialog .danger.solid{background:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-label-primary-foreground)}
+.wd-skills .refresh{margin-left:auto}.wd-skills .card.disabled{opacity:.56}.wd-skills .card.invalid{border-color:var(--dsw-alias-state-warn-primary)}.wd-skills .diagnostic{display:block;margin-top:10px}.wd-skills .diagnostic{color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}.wd-skills .switch[aria-checked="false"]{background:var(--dsw-alias-interactive-bg-hover)}.wd-skills .switch[aria-checked="false"]::after{margin-left:0}.wd-skills .switch:disabled{opacity:.38}.wd-skills .danger,.skill-detail-dialog .danger{color:var(--dsw-alias-state-error-primary)}.skill-detail-dialog .validation-errors{margin:0 0 24px}.skill-detail-dialog .validation-errors{padding:18px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1))}.skill-detail-dialog .validation-errors h3{margin:0 0 8px}.skill-detail-dialog .validation-errors h3{color:var(--dsw-alias-state-error-primary)}.skill-detail-dialog .validation-errors ul{margin:0 0 14px}.skill-detail-dialog .validation-errors ul{padding-left:20px}.skill-detail-dialog .skill-document{margin:20px 0 0;border-top:1px solid var(--dsw-alias-border-l2);white-space:pre-wrap}.skill-detail-dialog .skill-document{padding:16px 0;font:13px/21px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-primary)}.skill-detail-dialog .editor-label{display:block;margin-bottom:10px}.skill-detail-dialog .editor-label{font-weight:600}.skill-detail-dialog .skill-editor{display:block;width:100%;resize:vertical}.skill-detail-dialog .skill-editor{min-height:430px;padding:18px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:13px/21px ui-monospace,SFMono-Regular,Menlo,monospace}.skill-detail-dialog .editor-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}.skill-detail-dialog .save{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted)}
 .wd-skills .card.menu-open{z-index:25}
-.confirm-dialog .dependency-impact{margin:18px 0}
-.confirm-dialog .dependency-impact{padding:14px 16px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1))}.confirm-dialog .dependency-impact ul{margin:8px 0 0}.confirm-dialog .dependency-impact ul{padding-left:20px}.confirm-dialog .dependency-clear{padding:12px 14px;border-radius:9px;background:var(--dsw-alias-bg-layer-2)}.confirm-dialog .danger.solid:disabled{cursor:not-allowed}.confirm-dialog .danger.solid:disabled{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1));border-color:var(--dsw-alias-state-error-secondary);color:var(--dsw-alias-label-tertiary)}
+.wd-confirm-dialog .dependency-impact{margin:18px 0}
+.wd-confirm-dialog .dependency-impact{padding:14px 16px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,var(--dsw-alias-bg-layer-1))}.wd-confirm-dialog .dependency-impact ul{margin:8px 0 0}.wd-confirm-dialog .dependency-impact ul{padding-left:20px}.wd-confirm-dialog .dependency-clear{padding:12px 14px;border-radius:9px;background:var(--dsw-alias-bg-layer-2)}
 .skill-detail-dialog .resource-section{margin:20px 0;border-top:1px solid var(--dsw-alias-border-l2)}
 .skill-detail-dialog .resource-section{padding:16px 0;border:0;border-radius:0}.skill-detail-dialog .resource-section h3{margin:0 0 12px}.skill-detail-dialog .resource-list{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}.skill-detail-dialog .resource-list button{text-align:left;white-space:normal;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.skill-detail-dialog .resource-list button{min-height:32px;padding:6px 10px;border:0;background:transparent;font-size:12px}.skill-detail-dialog .new-resource{display:flex;gap:8px;margin-top:14px}.skill-detail-dialog .new-resource :is(input,.wd-form-input){flex:1;min-width:0}.skill-detail-dialog .new-resource input{padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.skill-detail-dialog .resource-editor-head{display:flex;align-items:center;gap:14px;margin-bottom:20px}.skill-detail-dialog .resource-editor-head strong{overflow-wrap:anywhere}.trash-dialog{width:min(600px,calc(100vw - 32px))}.trash-dialog{padding:24px}.trash-dialog h2{margin:0 52px 20px 0}.trash-dialog .trash-list{display:grid;gap:10px}.trash-dialog .trash-list>div{display:flex;align-items:center;justify-content:space-between;gap:18px}.trash-dialog .trash-list>div{padding:14px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}.trash-dialog small{display:block;margin-top:4px}.trash-dialog small{color:var(--dsw-alias-label-tertiary)}.trash-dialog button{cursor:pointer}.trash-dialog button{min-height:36px;padding:6px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 /* Import dialog: one bounded content scroller, compact neutral visual hierarchy. */
@@ -99,7 +100,7 @@ export const skillsActionsCss = `${modalCss}
 ${controlsCss}
 `;
 
-export const skillsMarketCss = `${modalCss}
+export const skillsMarketCss = `${dialogCss}
 @layer workdsh-business {
 
 /* 二级页签（本地技能 / 技能市场）：与连接器页面同款，标题行下方紧跟一行带数量的页签。 */
@@ -235,7 +236,7 @@ export const skillsMarketCss = `${modalCss}
 .skill-detail-dialog .detail-title .slug{font:13px/20px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-tertiary)}
 /* 技能弹框沿用公共 Modal（.wd-dialog）外壳；用更高特异性只收窄技能相关弹框并紧凑化内部，不改公共默认值。 */
 .wd-dialog.skill-detail-dialog{width:min(820px,calc(100vw - 40px))}
-.wd-dialog.confirm-dialog{width:min(480px,calc(100vw - 40px))}
+
 .wd-dialog.trash-dialog{width:min(560px,calc(100vw - 40px))}
 /* 市场详情的「已安装」：与卡片上的已安装胶囊同色，和可点击的「安装」区分开。 */
 .skill-detail-dialog .installed-action{color:var(--dsw-alias-state-success-primary)}
@@ -255,7 +256,7 @@ ${controlsCss}
  * 技能上架申请：表单弹窗、「我的申请」页签的状态筛选与审批状态徽标。
  * 表单沿用技能详情弹窗的视觉语言（圆角卡片 + 紧凑字段），只新增结构类名。
  */
-export const skillsListingCss = `${modalCss}
+export const skillsListingCss = `${dialogCss}
 @layer workdsh-business {
 
 /* 弹窗外壳：固定头尾，只有内容区滚动（外壳规则与公共 Modal 冲突，必须放在 @layer 之外）。 */

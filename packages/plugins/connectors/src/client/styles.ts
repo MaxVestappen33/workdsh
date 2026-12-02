@@ -1,6 +1,7 @@
-import { controlsCss, modalCss } from 'workdsh-ui';
+import { controlsCss, modalCss, tongyunConfirmModalCss } from 'workdsh-ui';
+const dialogCss = `${modalCss}\n${tongyunConfirmModalCss}`;
 
-export const connectorCss = `${modalCss}
+export const connectorCss = `${dialogCss}
 @layer workdsh-business {
 
 /* ------------------------------------------------------------ 面板骨架 */
@@ -12,8 +13,8 @@ export const connectorCss = `${modalCss}
 .wd-connectors button:disabled{cursor:not-allowed}
 .wd-connectors button:disabled{opacity:.55}
 .wd-connectors .nav-toggle{display:none}
-.wd-connectors :focus-visible,.connector-detail-dialog :focus-visible,.connector-config-dialog :focus-visible,.connector-confirm-dialog :focus-visible{outline-offset:3px}
-.wd-connectors :focus-visible,.connector-detail-dialog :focus-visible,.connector-config-dialog :focus-visible,.connector-confirm-dialog :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}
+.wd-connectors :focus-visible,.connector-detail-dialog :focus-visible,.connector-config-dialog :focus-visible{outline-offset:3px}
+.wd-connectors :focus-visible,.connector-detail-dialog :focus-visible,.connector-config-dialog :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}
 
 /* --------------------------------------------------- 顶部操作区（能力中心 Tab） */
 .wd-connectors .cap-header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:26px}
@@ -212,9 +213,8 @@ export const connectorCss = `${modalCss}
 
 /* ------------------------------------------------------------ 表单与确认弹窗 */
 .wd-dialog.connector-config-dialog{width:min(680px,calc(100vw - 32px))}
-.wd-dialog.connector-confirm-dialog{width:min(480px,calc(100vw - 32px))}
-.connector-config-dialog,.connector-confirm-dialog{padding:24px}
-.connector-config-dialog h1,.connector-confirm-dialog h2{margin:0}
+.connector-config-dialog{padding:24px}
+.connector-config-dialog h1{margin:0}
 .connector-config-dialog h1{padding-right:44px;font-size:20px}
 .connector-config-dialog p{color:var(--dsw-alias-label-tertiary)}
 .connector-config-dialog .connector-form{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:20px}
@@ -227,9 +227,8 @@ export const connectorCss = `${modalCss}
 .connector-config-dialog textarea{min-height:88px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .connector-config-dialog .form-note{padding:11px 13px;border-radius:9px}
 .connector-config-dialog .form-note{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:12px}
-.connector-config-dialog .form-actions,.connector-confirm-dialog .form-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:20px}
+.connector-config-dialog .form-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:20px}
 .connector-config-dialog .form-actions.wide{margin-top:4px}
-.connector-confirm-dialog p{color:var(--dsw-alias-label-tertiary);line-height:1.7}
 
 /* ------------------------------------------------------------ 筛选栏与计数行（与技能市场一致） */
 .wd-connectors .skill-filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin:0 0 14px;min-width:0;max-width:100%}
