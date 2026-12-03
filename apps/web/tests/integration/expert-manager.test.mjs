@@ -170,7 +170,7 @@ async function boot(existingRoot, { profileAgents = false, connectors, seedDefau
     await ctx.plugin(Storage);
     await ctx.plugin(JsonStorage, { root: storageRoot });
     await ctx.plugin(StorageDomain, { backend: 'json' });
-    await ctx.plugin(AuditJournal);
+    await ctx.plugin(AuditJournal, { enabled: true });
     await ctx.plugin(AccessManager);
     await ctx.plugin(SkillRegistry);
     await ctx.plugin(filesystem, { dshHome, agentsHome, watch: false });

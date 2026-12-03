@@ -81,7 +81,7 @@ async function boot(root, fs = {}) {
   await ctx.plugin(Storage);
   await ctx.plugin(JsonStorage, { root });
   await ctx.plugin(StorageDomain, { backend: "json" });
-  await ctx.plugin(AuditJournal);
+  await ctx.plugin(AuditJournal, { enabled: true });
   await ctx.plugin(AccessManager);
   for (const p of ["a", "b", "c"])
     await ctx.workdshAccess.bindSession(actor(p), {

@@ -37,7 +37,7 @@ test('fixed-member connectors authorize native empty Sessions and deny foreign o
   });
   const reads=[];
   ctx.provide('sessionController',{async inspect(id){reads.push(id);if(!['a-session','new-session'].includes(id))throw Error('Session not found');return {meta:{id},events:[]};}});
-  await ctx.plugin(AuditJournal);await ctx.plugin(AccessManager);
+  await ctx.plugin(AuditJournal, { enabled: true });await ctx.plugin(AccessManager);
   await ctx.workdshAccess.bindSession({principalId:'b',organizationId:'org',requestId:'foreign-bind',resolvedBy:'test'},{sessionId:foreign.id});
   await ctx.plugin(SessionAccessBridge,{autoBindFixedMemberSessions:true});
   await ctx.plugin(ConnectorManager,{seedExample:false});

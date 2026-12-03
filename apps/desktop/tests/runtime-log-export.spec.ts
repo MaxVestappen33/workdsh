@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import AdmZip from 'adm-zip'
-import { buildRuntimeLogBundle, buildZip, planRuntimeLogs, runtimeLogReadme } from '../src/runtime-log-export.ts'
+import { buildRuntimeLogBundle, buildZip, countStorageTableRecords, planRuntimeLogs, runtimeLogReadme } from '../src/runtime-log-export.ts'
 
 function workspace(): { root: string, logs: string, userData: string, profile: string, crash: string } {
   const root = mkdtempSync(join(tmpdir(), 'workdsh-runtime-log-'))
@@ -85,4 +85,45 @@ it('explains where to look when the app cannot start at all', () => {
   const text = runtimeLogReadme(new Date('2026-11-25T00:00:00Z'), { files: [], skipped: [], totalBytes: 0 })
   expect(text).toContain('APPDATA')
   expect(text).toContain('DiagnosticReports')
+})
+
+it('records per-record table sizes in the manifest without reading file contents', () => {
+  const files = workspace()
+  try {
+    const home = join(files.root, 'dsh-home')
+    const audit = join(home, 'storages', 'workdsh_audit_202612_000', 'events')
+    const small = join(home, 'storages', 'session_projcache', 'sessions')
+    mkdirSync(audit, { recursive: true })
+    mkdirSync(small, { recursive: true })
+    for (let index = 0; index < 4; index += 1) writeFileSync(join(audit, `event-${index}.json`), '{"secret":"value"}')
+    writeFileSync(join(small, 'session-1.json'), '{}')
+    writeFileSync(join(audit, 'notes.txt'), 'not a record')
+
+    expect(countStorageTableRecords(home)).toEqual([
+      { table: 'workdsh_audit_202612_000/events', records: 4 },
+      { table: 'session_projcache/sessions', records: 1 },
+    ])
+    const bundle = buildRuntimeLogBundle({
+      logDirectory: files.logs,
+      userDataDirectory: files.userData,
+      profileDirectory: files.profile,
+      crashDumpDirectory: files.crash,
+      homeDirectory: home,
+      metadata: { app: { version: '1.0.0' } },
+    })
+    expect(bundle.manifest.storageTables).toEqual([
+      { table: 'workdsh_audit_202612_000/events', records: 4 },
+      { table: 'session_projcache/sessions', records: 1 },
+    ])
+    // 只记录数量，绝不把存储内容带进包。
+    expect(JSON.stringify(bundle.manifest)).not.toContain('"secret":"value"')
+  } finally { rmSync(files.root, { recursive: true, force: true }) }
+})
+
+it('omits storageTables when no home directory is supplied', () => {
+  const files = workspace()
+  try {
+    const bundle = buildRuntimeLogBundle({ logDirectory: files.logs, userDataDirectory: files.userData })
+    expect(bundle.manifest.storageTables).toBeUndefined()
+  } finally { rmSync(files.root, { recursive: true, force: true }) }
 })

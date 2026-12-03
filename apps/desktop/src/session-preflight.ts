@@ -20,8 +20,11 @@ import { basename, join } from 'node:path'
  *    （可重建的派生缓存），其余搬进域内子目录留档，官方读取不到即可。
  * 4. 只告警不改动：超过阈值的会话日志（`sessions/<工作区>/<会话>/session.*.jsonl.zstd`）
  *    原样保留并记一行现场，下次崩溃时能直接把“这台机器上有个几百 MB 的会话”对上号。
+ * 5. 删除旧版审计域（`workdsh_audit*` 旧格式）：本地审计写入已默认关闭、没有读取方，
+ *    历史文件既不会被加载也占磁盘，启动时直接清掉。只删旧格式域名，保留新分片域，
+ *    将来若重新打开审计写入也不会被误删。
  *
- * 所有动作都失败关闭：任何异常只记一行，绝不阻断启动，也绝不删除用户数据。
+ * 除审计域外的动作都失败关闭：任何异常只记一行，绝不阻断启动，绝不删除用户数据。
  */
 
 /** 投影缓存单条记录上限（超过这条记录一次折叠就会吃掉大量内存与栈）。 */
@@ -57,6 +60,33 @@ const TRIMMED_PREFIX = '.trimmed-'
 const INVALID_RECORD_BACKUP = /\.json\.bak\./u
 /** 单次预检最多枚举的目录项：异常目录不至于把启动拖住。 */
 const MAX_WALK_ENTRIES = 20_000
+/**
+ * 旧版审计域：无后缀单表域 `workdsh_audit`、按月域 `workdsh_audit_<YYYYMM>`、
+ * 旧月份索引 `workdsh_audit_months`。这些域是 11/20 之前及按月分域版本留下的，
+ * 记录数无上限、现场已达几十万条，且当前审计写入默认关闭、没有任何读取方。
+ *
+ * 只匹配旧格式：新分片域形如 `workdsh_audit_202612_000`（末尾还有三位序号），
+ * 新索引域为 `workdsh_audit_shards`，两者都不该被删，以便将来重新启用审计写入。
+ */
+const LEGACY_AUDIT_DOMAIN = /^workdsh_audit(?:_months|_\d{6})?$/u
+
+/**
+ * 删除旧版审计域目录。递归删除只发生在 `storages/` 内，且域名必须精确匹配旧格式；
+ * 单个删除失败只记一行，不影响其他域与启动流程。
+ */
+function removeLegacyAuditDomains(storages: string, result: { removedAuditDomains: string[], error?: string }): void {
+  let entries: Dirent[]
+  try { entries = readdirSync(storages, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !LEGACY_AUDIT_DOMAIN.test(entry.name)) continue
+    try {
+      rmSync(join(storages, entry.name), { recursive: true, force: true })
+      result.removedAuditDomains.push(entry.name)
+    } catch (error) {
+      result.error = `旧审计域删除失败：${entry.name}（${error instanceof Error ? error.message : String(error)}）`
+    }
+  }
+}
 
 export interface QuarantinedCache {
   /** 被搬开的位置（原路径）。 */
@@ -91,6 +121,8 @@ export interface StorageTableRecords {
 export interface SessionPreflightResult {
   /** 已搬开的投影缓存（缓存可重建，原文件被改名留档而不是删除）。 */
   readonly quarantined: readonly QuarantinedCache[]
+  /** 已删除的旧版审计域目录名（本地审计已默认关闭且无读取方，直接清掉释放磁盘）。 */
+  readonly removedAuditDomains: readonly string[]
   /** 投影缓存条数裁剪结果；未触发裁剪时不存在。 */
   readonly trimmed?: TrimmedProjectionRecords
   /** 超过阈值的会话日志，只作为现场线索上报。 */
@@ -293,10 +325,13 @@ function countStorageTables(home: string): StorageTableRecords[] {
 export function runSessionPreflight(home: string, options: SessionPreflightOptions = {}): SessionPreflightResult {
   const now = options.now ?? (() => new Date())
   const relocate = options.relocate ?? true
-  const result: { quarantined: QuarantinedCache[], trimmed?: TrimmedProjectionRecords, error?: string } = { quarantined: [] }
+  const result: { quarantined: QuarantinedCache[], removedAuditDomains: string[], trimmed?: TrimmedProjectionRecords, error?: string } = { quarantined: [], removedAuditDomains: [] }
   try {
     const storages = join(home, STORAGE_DIR)
     if (relocate) {
+      // 旧审计域里是几十万条 per-record 小文件，既不会被读取也占磁盘；先删掉再统计，
+      // 这样预检报告里的记录数就是清理后的真实规模。
+      removeLegacyAuditDomains(storages, result)
       const legacy = join(storages, LEGACY_PROJECTION_FILE)
       const legacyBytes = sizeOf(legacy)
       if (legacyBytes > (options.maxLegacyProjectionCacheBytes ?? MAX_LEGACY_PROJECTION_CACHE_BYTES)) quarantine(legacy, legacyBytes, now, result)
@@ -314,6 +349,7 @@ export function runSessionPreflight(home: string, options: SessionPreflightOptio
     const sessions = inspectSessionLogs(home, options.maxSessionLogBytes ?? MAX_SESSION_LOG_BYTES)
     return {
       quarantined: result.quarantined,
+      removedAuditDomains: result.removedAuditDomains,
       ...(result.trimmed === undefined ? {} : { trimmed: result.trimmed }),
       oversizedSessions: sessions.oversized,
       sessionCount: sessions.count,
@@ -323,6 +359,7 @@ export function runSessionPreflight(home: string, options: SessionPreflightOptio
   } catch (error) {
     return {
       quarantined: result.quarantined,
+      removedAuditDomains: result.removedAuditDomains,
       oversizedSessions: [],
       sessionCount: 0,
       storageTables: [],
@@ -343,6 +380,9 @@ export const STARTUP_TABLE_RECORD_BUDGET = 1800
 /** 一行现场摘要；没有需要说明的情况时返回 undefined，日常启动不产生噪声。 */
 export function sessionPreflightSummary(result: SessionPreflightResult): string | undefined {
   const parts: string[] = []
+  if (result.removedAuditDomains.length > 0) {
+    parts.push(`已删除 ${result.removedAuditDomains.length} 个旧审计域（${result.removedAuditDomains.join('、')}）：本地审计写入默认关闭、无读取方，历史记录不再占用磁盘`)
+  }
   for (const item of result.quarantined) parts.push(`投影缓存已搬开留档 ${item.path}（${mib(item.bytes)} → ${item.backupPath}）`)
   const trimmed = result.trimmed
   if (trimmed !== undefined && trimmed.removed > 0) {
@@ -367,7 +407,7 @@ export function sessionPreflightSummary(result: SessionPreflightResult): string 
   // 句柄压力是所有启动期整表加载的「总和」，单表没超线时总量也可能超线。
   const totalTableRecords = result.storageTables.reduce((total, table) => total + table.records, 0)
   if (totalTableRecords >= STARTUP_TABLE_RECORD_BUDGET) {
-    parts.push(`启动整表加载的存储记录共 ${totalTableRecords} 条（超过 ${STARTUP_TABLE_RECORD_BUDGET} 的安全预算，Windows 上有句柄耗尽风险，建议清理不再需要的会话）`)
+    parts.push(`启动整表加载的存储记录共 ${totalTableRecords} 条（超过 ${STARTUP_TABLE_RECORD_BUDGET} 的安全预算，Windows 上有句柄耗尽风险，重点检查体积最大的 per-record 存储表；会话日志本身不占句柄）`)
   }
   if (result.error !== undefined) parts.push(`会话预检未完成：${result.error}`)
   return parts.length === 0 ? undefined : parts.join('；')

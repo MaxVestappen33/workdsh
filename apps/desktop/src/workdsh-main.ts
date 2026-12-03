@@ -26,6 +26,7 @@ import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatc
 import { manageCommand } from './command-management.ts'
 import { ACCOUNT_ONLY } from './carrier-policy.ts'
 import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName, startupTimeoutDetail, startupTimeoutLog } from './runtime-diagnostics.ts'
+import { hostDiagnosticsNodeOptions, prepareHostDiagnostics } from './host-diagnostics.ts'
 import { cleanOwnedProcessTree, reclaimOrphanedToolProcesses, stopOwnedProcess, terminateOwnedProcessImmediately, trackOwnedProcess } from './owned-process.ts'
 import { prepareRuntimePort, runtimePortConflict } from './runtime-port.ts'
 import { hostNodeArguments, runSessionPreflight, sessionPreflightEnabled, sessionPreflightSummary } from './session-preflight.ts'
@@ -60,6 +61,8 @@ let quitting = false
 let switching = false
 let quitRequested = false
 let returnRequested = false
+/** 切换中收到的“退回登录”请求是否要保留登录态（运行中崩溃等非登出场景）。 */
+let returnKeepSession = false
 let installer: ChildProcess | undefined
 const enterpriseWindows = new Set<BrowserWindow>()
 let enterprisePortal = process.env.WORKDSH_ENTERPRISE_PORTAL ?? ''
@@ -221,6 +224,7 @@ async function exportRuntimeLogs(): Promise<void> {
       userDataDirectory: userData,
       profileDirectory: existsSync(profileDirectory) ? profileDirectory : undefined,
       crashDumpDirectory: crashDumps !== undefined && existsSync(crashDumps) ? crashDumps : undefined,
+      homeDirectory: runtimeHome(),
       metadata: {
         app: {
           name: app.getName(),
@@ -1567,13 +1571,13 @@ function openWindow(url: string, connection: DesktopConnection = { mode: 'person
 const FOREIGN_NODE_PRELOAD = /sandbox-center-runtime-kit|node-language-shim|brokered-fs-shim|codebuddy/iu
 
 /** 宿主可用的 NODE_OPTIONS：保留证书信任等常规开关，剔除上面那类外部预加载。 */
-function hostNodeOptions(): string {
+function hostNodeOptions(preload: string | undefined): string {
   const inherited = (process.env.NODE_OPTIONS ?? '').split(/\s+/).filter(Boolean)
   const kept = inherited.filter(token => !FOREIGN_NODE_PRELOAD.test(token))
   if (kept.length !== inherited.length) {
     process.stderr.write('[startup] 已剔除宿主 NODE_OPTIONS 中的外部 Node 预加载钩子\n')
   }
-  return ['--use-system-ca', ...kept].join(' ')
+  return ['--use-system-ca', ...hostDiagnosticsNodeOptions(preload), ...kept].join(' ')
 }
 
 /**
@@ -1634,7 +1638,7 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
     // 环境对 GitHub 系域名做 TLS 拦截，Node 默认只信内置 CA 导致安装插件时
     // fetch 报 UNABLE_TO_VERIFY_LEAF_SIGNATURE（前端只见 "fetch failed"）。
     // 其余继承选项原样保留，但外部预加载钩子会被剔除（见 hostNodeOptions）。
-    NODE_OPTIONS: hostNodeOptions(),
+    NODE_OPTIONS: hostNodeOptions(prepareHostDiagnostics(debugLogDirectory())),
   }
 }
 
@@ -1884,10 +1888,10 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
       return
     }
     if (runtime !== child) return
-    void cleanOwnedProcessTree(child).then(() => {
+    const handleExit = (cleanupFailed: boolean): void => {
       if (runtime === child) { runtime = undefined; runtimeStarting = false }
       if (quitting || switching || updaterInstalling || updaterStoppedRuntimes.has(child)) return
-      const report = (cleanupFailed = false): void => {
+      const report = (): void => {
         if (attempt > 0) process.stderr.write(`[startup] 句柄耗尽重试仍失败（第 ${attempt + 1} 次）；两次失败记录已分别保存\n`)
         dialog.showErrorBox('本机运行已停止', failureDetail(code, cleanupFailed))
         void returnToLogin()
@@ -1910,7 +1914,8 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
         if (decision === 'give-up') {
           process.stderr.write(`[runtime] 自动重启已达上限（${runtimeRestarts} 次），交回用户处理\n`)
           dialog.showErrorBox('本机运行已停止', runtimeCrashDetail(code, diagnosticOutput, crashLogPath))
-          void returnToLogin()
+          // 本机崩溃不是用户退出登录：保留加密登录态，避免一次异常把用户踢成必须重新输密码。
+          void returnToLogin({ keepSession: true })
           return
         }
         runtimeRestarts = decision.restart
@@ -1921,7 +1926,7 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
             process.stderr.write(`[runtime] 自动重启无法拉起 Host：${error instanceof Error ? error.message : String(error)}\n`)
             if (quitting || switching || updaterInstalling) return
             dialog.showErrorBox('本机运行已停止', runtimeCrashDetail(code, diagnosticOutput, crashLogPath))
-            void returnToLogin()
+            void returnToLogin({ keepSession: true })
           })
         }, decision.delayMs)
         return
@@ -1932,15 +1937,19 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
         process.stderr.write(`[startup] 重试启动无法拉起 Host：${error instanceof Error ? error.message : String(error)}\n`)
         if (!quitting && !switching) report()
       }), { log: line => process.stderr.write(`${line}\n`) }).then(outcome => { if (outcome === 'stop' && !quitting && !switching) report() })
-    }).catch(error => {
-      // 回收未确认不能让应用停在“启动中”：记录原因、提示一次后照常回到登录页，用户仍可重试或退出。
-      recordCleanupFailure('startup-exit', error)
-      runtime = undefined
-      runtimeStarting = false
-      if (quitting || switching || updaterInstalling || updaterStoppedRuntimes.has(child)) return
-      dialog.showErrorBox('本机运行已停止', failureDetail(code, true))
-      void returnToLogin()
-    })
+    }
+    void cleanOwnedProcessTree(child).then(
+      () => handleExit(false),
+      error => {
+        // 进程树回收失败（低配现场常见 PowerShell 快照查询超时）不能改变退出性质：
+        // 先记录原因并立即强杀，再走与回收成功时相同的处理。
+        // 旧实现落到这里就直接弹阻塞弹窗并退回登录页，于是「运行中崩溃」被当成「启动失败」，
+        // 既没有崩溃记录也不会自动重启——现场表现为软件整晚停在错误弹窗上。
+        recordCleanupFailure(ready ? 'runtime-exit' : 'startup-exit', error)
+        terminateOwnedProcessImmediately(child)
+        handleExit(true)
+      },
+    )
   })
   const readyTimeout = setTimeout(() => {
     if (ready || startupIncomplete || runtime !== child) return
@@ -2080,15 +2089,15 @@ async function stopAccountForQuit(): Promise<void> {
  * 回到登录页：先离开当前工作区（企业或个人账号），再展示登录页。
  * 「选择使用方式」入口页已下线——启动、异常、退出登录一律落到登录页，任何时候都不再出现该页面。
  */
-async function returnToLogin(): Promise<void> {
+async function returnToLogin(options: { keepSession?: boolean } = {}): Promise<void> {
   if (quitting) return
-  if (switching) { returnRequested = true; return }
+  if (switching) { returnRequested = true; returnKeepSession ||= options.keepSession === true; return }
   switching = true
   // 退出耗时打点：终点取登录页真正加载完成（窗口可见），与 leaveAccountWorkspace 的分段合计对照。
   const returnStartedAt = Date.now()
   try {
     if (enterprise) await leaveWorkspace()
-    else await leaveAccountWorkspace()
+    else await leaveAccountWorkspace(options.keepSession === true ? { keepSession: true } : {})
     recordCarrier('exit-timing', `开始显示登录页（距离收到返回登录请求 ${Date.now() - returnStartedAt}ms）`)
     showAccountLogin()
     const loginPage = window
@@ -2103,7 +2112,12 @@ async function returnToLogin(): Promise<void> {
 function endSwitch(): void {
   switching = false
   if (quitRequested) app.quit()
-  else if (returnRequested) { returnRequested = false; void returnToLogin() }
+  else if (returnRequested) {
+    returnRequested = false
+    const keepSession = returnKeepSession
+    returnKeepSession = false
+    void returnToLogin({ keepSession })
+  }
 }
 
 function savedBackendFile(): string { return join(app.getPath('userData'), 'enterprise-backend.json') }
@@ -2317,8 +2331,9 @@ function startAccountProbe(page: BrowserWindow): () => void {
   let failures = 0
   let confirmed = false
   const readAccount = "fetch('/api/auth/me', { cache: 'no-store', credentials: 'same-origin' })"
-    + '.then(response => response.ok ? response.json() : null)'
-    + ".then(body => body && typeof body.displayName === 'string' && body.displayName ? body.displayName : null)"
+    + '.then(response => response.ok'
+    + "  ? response.json().then(body => ({ name: body && typeof body.displayName === 'string' ? body.displayName : null }))"
+    + '  : { status: response.status })'
     + '.catch(() => null)'
   const stillLoading = "(() => { const body = document.body; return body ? body.innerText.includes('Loading plugins') : true })()"
   const schedule = (): void => {
@@ -2331,15 +2346,25 @@ function startAccountProbe(page: BrowserWindow): () => void {
       stopped = true
       return
     }
+    // Host 正在重启（崩溃自愈）时页面暂时读不到账号是预期内的，不能据此退回登录页；
+    // 否则自动重启会和账号探针互相打断，软件仍会停在登录页。
+    if (runtime === undefined || runtimeStarting) { schedule(); return }
     // 仍在官方「Loading plugins…」过场时插件尚未注册，不能算失败。
     let loading = false
     try { loading = (await page.webContents.executeJavaScript(stillLoading, true)) === true } catch { loading = false }
     if (stopped) return
     if (loading) { schedule(); return }
-    let name: unknown = null
-    try { name = await page.webContents.executeJavaScript(readAccount, true) } catch { name = null }
+    let result: unknown = null
+    try { result = await page.webContents.executeJavaScript(readAccount, true) } catch { result = null }
     if (stopped) return
+    const name = (result as { name?: unknown } | null)?.name
     if (typeof name === 'string' && name.length > 0) { failures = 0; confirmed = true; schedule(); return }
+    const status = (result as { status?: unknown } | null)?.status
+    // 只有「明确的账号/身份问题」（401/403）或身份插件缺失（404）才累计失败；
+    // 5xx/网关错误/请求本身失败属于本机服务瞬时异常，按可恢复处理。
+    if (typeof status === 'number') {
+      if (status !== 401 && status !== 403 && status !== 404) { schedule(); return }
+    } else if (name !== null) { schedule(); return }
     failures += 1
     if (failures < ACCOUNT_PROBE_MAX_FAILURES) { schedule(); return }
     stopped = true

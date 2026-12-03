@@ -1,7 +1,7 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
 import type { IdentityResolutionContext, IdentityService } from 'workdsh-contracts';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { AccountIdentity } from './identity.js';
+import { AccountIdentity, isDefinitiveIdentityFailure } from './identity.js';
 import { DesktopAuthority, type AccountDesktopConfig } from './desktop-authority.js';
 export type { AccountDesktopConfig } from './desktop-authority.js';
 
@@ -28,7 +28,15 @@ export default class AccountDesktopIdentity extends Service implements IdentityS
         await this.resolve(undefined, request.signal);
         const account = await this.authority.account(request.signal);
         return Response.json({ ...account, desktop: true }, { headers: { 'cache-control': 'no-store' } });
-      } catch { this.identity?.revoke(); return denied(); }
+      } catch (error) {
+        // 瞬时失败（请求被取消、超时、回环桥短暂不可用）不撤销身份，也不返回 401：
+        // 否则一次抖动会被放大成整场会话永久 401，账号探针连续读不到后强制退回登录页。
+        if (!isDefinitiveIdentityFailure(error)) {
+          return Response.json({ local: true, error: '账号校验暂时不可用，请稍后重试。' }, { status: 503, headers: { 'cache-control': 'no-store' } });
+        }
+        this.identity?.revoke();
+        return denied();
+      }
     });
     register('/api/auth/logout', ['POST'], async request => {
       try {

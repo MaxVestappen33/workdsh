@@ -36,14 +36,14 @@ const actor = (principalId, organizationId = 'organization-a') => ({
   resolvedBy: 'test-identity',
 });
 
-async function boot(root) {
+async function boot(root, auditConfig = { enabled: true }) {
   const ctx = new Context();
   try {
     ctx.provide('workdshIdentity', identity);
     await ctx.plugin(Storage);
     await ctx.plugin(JsonStorage, { root });
     await ctx.plugin(StorageDomain, { backend: 'json' });
-    await ctx.plugin(AuditJournal);
+    await ctx.plugin(AuditJournal, auditConfig);
     await ctx.plugin(AccessManager);
     return ctx;
   } catch (error) {
@@ -153,8 +153,9 @@ test('audit partitions events by month and prunes expired months', async () => {
   });
   const currentIso = new Date().toISOString();
   const oldIso = monthsAgoIso(8);
-  const oldDir = join(root, `workdsh_audit_${monthOf(oldIso)}`, 'events');
-  const currentDir = join(root, `workdsh_audit_${monthOf(currentIso)}`, 'events');
+  // 分片域名是 `workdsh_audit_<YYYYMM>_<NNN>`，每月从 000 开始。
+  const oldDir = join(root, `workdsh_audit_${monthOf(oldIso)}_000`, 'events');
+  const currentDir = join(root, `workdsh_audit_${monthOf(currentIso)}_000`, 'events');
   try {
     first = await boot(root);
     await first.workdshAudit.append(event('audit-old', oldIso));
@@ -196,6 +197,68 @@ test('audit rejects duplicate IDs and sensitive references', async () => {
       ctx.workdshAudit.append({ ...event, id: 'audit-sensitive', references: { accessToken: 'forbidden' } }),
       { code: 'audit/sensitive-reference' },
     );
+  } finally {
+    if (ctx) await ctx.fiber.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const auditEventAt = (id, iso = new Date().toISOString()) => ({
+  id, occurredAt: iso, requestId: `request-${id}`, principalId: 'owner-a', organizationId: 'organization-a',
+  action: 'test.audit', outcome: 'succeeded', code: 'test/succeeded',
+});
+
+/** 列出 root 下的事件分片域（`workdsh_audit_<YYYYMM>_<NNN>`）。 */
+async function shardNames(root) {
+  return (await readdir(root)).filter((name) => /^workdsh_audit_\d{6}_\d{3}$/u.test(name)).sort();
+}
+
+test('audit writing is off by default and creates no domain at all', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'workdsh-audit-off-'));
+  let ctx;
+  try {
+    ctx = await boot(root, {}); // 未显式开启：产品默认配置
+    await ctx.workdshAudit.append(auditEventAt('off-1'));
+    await ctx.workdshAudit.flush();
+    assert.deepEqual(ctx.workdshAudit.snapshot(), []);
+    assert.deepEqual((await readdir(root)).filter((name) => name.startsWith('workdsh_audit')), []);
+  } finally {
+    if (ctx) await ctx.fiber.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('audit shards at the per-shard limit so no single domain grows unbounded', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'workdsh-audit-shard-'));
+  let ctx;
+  try {
+    ctx = await boot(root, { enabled: true, maxShardRecords: 3, maxTotalRecords: 100 });
+    for (let index = 0; index < 7; index += 1) await ctx.workdshAudit.append(auditEventAt(`shard-${index}`));
+    await ctx.workdshAudit.flush();
+    const names = await shardNames(root);
+    assert.equal(names.length, 3, '7 条按每片 3 条应分成 3 片');
+    const counts = await Promise.all(names.map(async (name) => (await readdir(join(root, name, 'events'))).length));
+    assert.deepEqual(counts, [3, 3, 1]);
+  } finally {
+    if (ctx) await ctx.fiber.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('audit enforces the total record ceiling by dropping the oldest shards', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'workdsh-audit-total-'));
+  let ctx;
+  try {
+    ctx = await boot(root, { enabled: true, maxShardRecords: 2, maxTotalRecords: 4 });
+    for (let index = 0; index < 9; index += 1) await ctx.workdshAudit.append(auditEventAt(`total-${index}`));
+    await ctx.workdshAudit.flush();
+    const names = await shardNames(root);
+    const counts = await Promise.all(names.map(async (name) => (await readdir(join(root, name, 'events'))).length));
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    assert.ok(total <= 4, `累计记录 ${total} 条应不超过上限 4 条`);
+    assert.ok(total >= 1, '最近写入的记录仍应保留');
+    // 保留的是最新分片：最后一条事件必须还在。
+    assert.ok(ctx.workdshAudit.snapshot().some((event) => event.id === 'total-8'));
   } finally {
     if (ctx) await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });

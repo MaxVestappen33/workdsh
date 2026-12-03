@@ -89,7 +89,7 @@ async function boot(root, selectedBySession, config = {}) {
     await ctx.plugin(JsonStorage, { root });
     await ctx.plugin(StorageDomain, { backend: 'json' });
     await ctx.plugin(Tools);
-    await ctx.plugin(AuditJournal);
+    await ctx.plugin(AuditJournal, { enabled: true });
     await ctx.plugin(AccessManager);
     await ctx.plugin(ToolAccessBridge, { runtimeId: 'test-runtime', ...config });
     return ctx;

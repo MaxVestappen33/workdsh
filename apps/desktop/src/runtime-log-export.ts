@@ -24,6 +24,11 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024
 export const MAX_TOTAL_BYTES = 256 * 1024 * 1024
 /** 崩溃转储最多收集的文件数（按修改时间从新到旧）。 */
 const MAX_CRASH_FILES = 40
+/**
+ * 审计/投影等 per-record 域的目录：`storages/<域>/<表>/<key>.json`。
+ * 官方打开域时会并发读整张表，记录数就是句柄风险；只数文件名、不读内容，秒级完成。
+ */
+const STORAGE_DIR = 'storages'
 /** 优先按二进制处理的扩展名；其余按 UTF-8 文本脱敏。 */
 const BINARY_EXT = /\.(?:dmp|dat|bin|gz|zip|png|jpe?g|webp|ico|pdf|db|sqlite|node)$/iu
 
@@ -59,7 +64,37 @@ export interface RuntimeLogSources {
   profileDirectory?: string | undefined
   /** Electron 的 crashDumps 目录，可选。 */
   crashDumpDirectory?: string | undefined
+  /** `dsh-home` 目录，可选；用于统计 per-record 存储表的记录数。 */
+  homeDirectory?: string | undefined
   maxTotalBytes?: number | undefined
+}
+
+export interface StorageTableRecords {
+  /** `<域>/<表>`，例如 `workdsh_audit_202612_000/events`。 */
+  readonly table: string
+  readonly records: number
+}
+
+/** 只枚举目录里的 `.json` 文件名，统计各 per-record 表的记录数；不读文件内容。 */
+export function countStorageTableRecords(homeDirectory: string): StorageTableRecords[] {
+  const storages = join(homeDirectory, STORAGE_DIR)
+  let domains: Dirent[]
+  try { domains = readdirSync(storages, { withFileTypes: true }) } catch { return [] }
+  const tables: StorageTableRecords[] = []
+  for (const domain of domains) {
+    if (!domain.isDirectory()) continue
+    const domainDir = join(storages, domain.name)
+    let entries: Dirent[]
+    try { entries = readdirSync(domainDir, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      let names: string[]
+      try { names = readdirSync(join(domainDir, entry.name)) } catch { continue }
+      const records = names.filter(name => name.endsWith('.json')).length
+      if (records > 0) tables.push({ table: `${domain.name}/${entry.name}`, records })
+    }
+  }
+  return tables.sort((left, right) => right.records - left.records)
 }
 
 const sizeOf = (path: string): number => {
@@ -243,11 +278,14 @@ export function buildRuntimeLogBundle(
       missing.push(file.source)
     }
   }
+  const storageTables = input.homeDirectory === undefined ? undefined : countStorageTableRecords(input.homeDirectory)
   const manifest: Record<string, unknown> = {
     generatedAt: now.toISOString(),
     product: 'PoliceAssistant',
     purpose: '软件整体运行日志（与单个会话的诊断包区分）',
     ...(input.metadata ?? {}),
+    // 现场判断存储膨胀的直接证据：各 per-record 表的记录数，无内容、无凭据。
+    ...(storageTables === undefined ? {} : { storageTables }),
     files: plan.files.map(file => ({ path: file.archivePath, bytes: file.bytes, binary: file.binary })),
     skipped: plan.skipped,
     missing,

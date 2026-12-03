@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -214,7 +214,7 @@ it('reports the total table records even when every single table is under its ow
   expect(result.storageTables.every(entry => entry.records < LARGE_TABLE_RECORDS)).toBe(true)
   const summary = sessionPreflightSummary(result) ?? ''
   expect(summary).toContain('启动整表加载的存储记录共 2100 条')
-  expect(summary).toContain('建议清理不再需要的会话')
+  expect(summary).toContain('重点检查体积最大的 per-record 存储表')
   // 单表未超线时不报「存储记录较多」。
   expect(summary).not.toContain('存储记录较多')
 })
@@ -233,4 +233,32 @@ it('keeps the session preflight opt-out and the host stack headroom explicit', (
 
   // 栈参数必须在启动脚本之前：否则会被 launcher 当成自己的参数。
   expect(hostNodeArguments('/home/.workdsh-host.mjs', ['--no-open'], {})).toEqual([`--stack-size=${HOST_STACK_SIZE_KB}`, '/home/.workdsh-host.mjs', '--no-open'])
+})
+
+it('deletes legacy audit domains on startup but keeps new shard domains', () => {
+  const root = home()
+  const storages = join(root, 'storages')
+  const legacy = ['workdsh_audit', 'workdsh_audit_202611', 'workdsh_audit_202612', 'workdsh_audit_months']
+  const kept = ['workdsh_audit_202612_000', 'workdsh_audit_shards', 'session_projcache']
+  for (const name of [...legacy, ...kept]) {
+    mkdirSync(join(storages, name, 'events'), { recursive: true })
+    writeFileSync(join(storages, name, 'events', 'a.json'), '{}')
+  }
+
+  const result = runSessionPreflight(root, { now: fixedNow })
+  expect([...result.removedAuditDomains].sort()).toEqual([...legacy].sort())
+  for (const name of legacy) expect(existsSync(join(storages, name))).toBe(false)
+  for (const name of kept) expect(existsSync(join(storages, name, 'events', 'a.json'))).toBe(true)
+  expect(sessionPreflightSummary(result)).toContain('已删除 4 个旧审计域')
+})
+
+it('never deletes audit domains when relocation is disabled', () => {
+  const root = home()
+  const storages = join(root, 'storages')
+  mkdirSync(join(storages, 'workdsh_audit_202612', 'events'), { recursive: true })
+  writeFileSync(join(storages, 'workdsh_audit_202612', 'events', 'a.json'), '{}')
+
+  const result = runSessionPreflight(root, { now: fixedNow, relocate: false })
+  expect(result.removedAuditDomains).toEqual([])
+  expect(existsSync(join(storages, 'workdsh_audit_202612', 'events', 'a.json'))).toBe(true)
 })

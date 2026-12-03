@@ -163,7 +163,7 @@ export class AccessManager extends Service implements AccessService, RuntimeBind
       });
       const target = sessionResource(request.sessionId);
       const operationId = randomUUID();
-      await this.audit(actor, 'access.session-bind', target, 'unknown', 'access/session-bind-started', { operationId });
+      // 只记终态：不再额外写一条 `started/unknown` 中间态，一次操作一条审计即可。
       await sessions.put(request.sessionId, binding);
       await this.audit(actor, 'access.session-bind', target, 'succeeded', 'access/session-bind-succeeded', {
         operationId,
@@ -274,7 +274,7 @@ export class AccessManager extends Service implements AccessService, RuntimeBind
         throw new GovernanceContractError('access/revision-conflict', 'Grant revision does not match the current record.');
       }
       const operationId = randomUUID();
-      await this.audit(actor, 'access.grant', grant.resource, 'unknown', 'access/grant-started', { operationId, grantId: grant.id });
+      // 只记终态：去掉 `access/grant-started`，失败时由调用方与终态审计覆盖。
       await grants.put(grant.id, Object.freeze({ ...grant, actions: Object.freeze([...grant.actions]) }));
       await this.audit(actor, 'access.grant', grant.resource, 'succeeded', 'access/grant-succeeded', { operationId, grantId: grant.id });
     });
@@ -301,7 +301,7 @@ export class AccessManager extends Service implements AccessService, RuntimeBind
         throw new GovernanceContractError('access/revision-conflict', 'Grant revision does not match the current record.');
       }
       const operationId = randomUUID();
-      await this.audit(actor, 'access.revoke', current.resource, 'unknown', 'access/revoke-started', { operationId, grantId });
+      // 只记终态：去掉 `access/revoke-started`。
       const deleted = await grants.delete(grantId);
       await this.audit(actor, 'access.revoke', current.resource, 'succeeded', 'access/revoke-succeeded', { operationId, grantId });
       return deleted;
