@@ -7,6 +7,7 @@ import type {
   DraftHandoff,
   ExpertAvailability,
   ExpertDefinition,
+  ExpertDependencyPlan,
   ExpertDetail,
   ExpertSkillOption,
   ExpertDraft,
@@ -199,7 +200,11 @@ export function createExpertManagementClient(ctx: Context, lifetime?: AbortSigna
     remoteList: (query: RemoteExpertListQuery = {}, signal?: AbortSignal) =>
       invoke<RemoteExpertListResult>('remote-list', query, signal, 60_000),
     installRemote: (request: RemoteInstallRequest, operationId: string, signal?: AbortSignal) =>
-      invoke<InstallReceipt>('install', { ...request, operationId }, signal, 180_000),
+      // 级联安装技能和连接器会比单包安装耗时更长，超时与技能市场安装保持一致。
+      invoke<InstallReceipt>('install', { ...request, operationId }, signal, 300_000),
+    /** 安装前读取专家的技能与连接器依赖计划；只读，不写本地状态。 */
+    dependencyPlan: (request: { expertType: 'agent'; remoteId: string }, signal?: AbortSignal) =>
+      invoke<ExpertDependencyPlan>('dependency-plan', request, signal, 60_000),
     uninstallRemote: (remoteKey: string, operationId: string, signal?: AbortSignal) =>
       invoke<UninstallReceipt>('uninstall', { remoteKey, operationId }, signal, 60_000),
     installations: (signal?: AbortSignal) => invoke<readonly ExpertInstallation[]>('installations', {}, signal),

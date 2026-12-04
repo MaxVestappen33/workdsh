@@ -222,6 +222,9 @@ function toSummary(row: Record<string, unknown>, expertType: RemoteExpertType): 
     ...(count(row.downloadCount) === undefined ? {} : { downloadCount: count(row.downloadCount) }),
     ...(count(row.rating) === undefined ? {} : { rating: count(row.rating) }),
     memberIds: splitList(row.memberIds),
+    // 专家关联资产：技能与直接连接器的主键列表，安装时用于级联处理。
+    skillIds: splitList(row.skill_ids ?? row.skillIds),
+    mcpIds: splitList(row.mcp_ids ?? row.mcpIds),
     scenes: scenesOf(row),
     ...(str(row.updateTime) ? { updatedAt: str(row.updateTime) } : {}),
     ...(pkg === undefined ? {} : { package: pkg }),

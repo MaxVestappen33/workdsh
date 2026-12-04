@@ -18,6 +18,7 @@ import { MyApplications } from './MyApplications.js';
 import { CategoryBar } from './components/CategoryBar.js';
 import { EXPERT_APPLY_LABEL, EXPERT_APPLY_VALUE, EXPERT_BUILTIN_OPTIONS } from './market-list.js';
 import { expertsCss, expertsMarketCss } from './styles.js';
+import { expertDependencyDialogCss } from './ExpertDependencyDialog.js';
 
 type ExpertsPanelInjected = {
   toggleNavigation: () => void;
@@ -441,7 +442,7 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
   };
 
   return <section className="wd-experts" data-testid="workdsh-experts">
-    <style>{expertsCss + expertsMarketCss + cardSkeletonCss + tongyunTagScrollCss + tongyunTagSingleCss + queryOverlayCss}</style>
+    <style>{expertsCss + expertsMarketCss + cardSkeletonCss + tongyunTagScrollCss + tongyunTagSingleCss + queryOverlayCss + expertDependencyDialogCss}</style>
     <header className="cap-header">
       <button className="nav-toggle" onClick={toggleNavigation} aria-label="切换导航">导航</button>
       {capabilityTabs.map(([key, label]) => {

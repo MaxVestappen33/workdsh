@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as React from 'react';
 import { applyStatusTone, Button, CardSkeleton, formatTagVersion, Modal, QueryOverlay, TongyunConfirmModal, TongyunTagScrollRow, TongyunTagSingle } from 'workdsh-ui';
-import type { ExpertDefinition, RemoteExpertApplyStatus, RemoteExpertScene, RemoteExpertSummary } from '../shared.js';
+import type { ExpertDefinition, ExpertDependencyPlan, InstallReceipt, RemoteExpertApplyStatus, RemoteExpertScene, RemoteExpertSummary } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
 import { EXPERT_AUTH_SSO } from './management.js';
+import { ExpertDependencyDialog } from './ExpertDependencyDialog.js';
 import { ExpertWorkSummary } from './ExpertWorkSummary.js';
 import { CategoryBar } from './components/CategoryBar.js';
 import {
@@ -121,6 +122,13 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
   const [ssoBusy, setSsoBusy] = useState(false);
   /** 卸载确认弹窗：与技能市场一致，先弹确认再执行，不再用原生 confirm。 */
   const [confirmUninstall, setConfirmUninstall] = useState<RemoteExpertSummary>();
+  /** 安装前依赖检查：计划查询中禁用该条目的安装按钮，避免重复触发。 */
+  const [planningId, setPlanningId] = useState<string>();
+  /** 专家安装依赖确认弹窗：专家本体 + 关联技能 + 连接器。 */
+  const [dependencyDialog, setDependencyDialog] = useState<{ item: RemoteExpertSummary; plan: ExpertDependencyPlan }>();
+  const [dependencyInstalling, setDependencyInstalling] = useState(false);
+  const [dependencyResult, setDependencyResult] = useState<InstallReceipt>();
+  const [dependencyError, setDependencyError] = useState('');
   const sequence = useRef(0);
   const kindLabel = kind === 'team' ? '专家团' : '专家';
   /** 场景 options 的同步快照：发请求时立即读取，避免等待 state 更新。 */
@@ -244,7 +252,11 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
     return () => observer.disconnect();
   }, []);
 
-  const install = async (item: RemoteExpertSummary) => {
+  /**
+   * 真正执行安装。`includeDependencies` 为真时由服务端按专家 `skill_ids` / `mcp_ids`
+   * 依次安装关联技能、连接器，再安装专家本体。
+   */
+  const executeInstall = async (item: RemoteExpertSummary, includeDependencies: boolean, fromDialog = false) => {
     setActing(item.remoteId); setError(''); setNotice(undefined);
     // 清除该条上一次的失败：再次点击安装即重试，不在列表级留错误。
     setInstallFailures(current => {
@@ -253,10 +265,12 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
     });
     try {
       const receipt = await management.installRemote(
-        { expertType: item.expertType, remoteId: item.remoteId, version: item.version },
+        { expertType: item.expertType, remoteId: item.remoteId, version: item.version, includeDependencies },
         management.newOperationId('install'),
       );
-      if (receipt.published) setNotice(`已安装「${item.name}」，现在可以召唤使用。`);
+      if (fromDialog) {
+        setDependencyResult(receipt);
+      } else if (receipt.published) setNotice(`已安装「${item.name}」，现在可以召唤使用。`);
       else {
         const detailText = receipt.issues.map(issue => issue.message).slice(0, 2).join('；');
         setNotice(`已安装「${item.name}」，但缺少依赖，暂不能召唤。${detailText ? `（${detailText}）` : ''}`);
@@ -264,14 +278,39 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
       await load();
       onChanged();
     } catch (cause) {
-      const code = codeOf(cause);
-      setInstallFailures(current => ({
-        ...current,
-        [item.remoteId]: code === 'experts/install-package-missing'
-          ? `「${item.name}」暂不能安装：${messageOf(cause)}`
-          : messageOf(cause),
-      }));
-    } finally { setActing(undefined); }
+      if (fromDialog) setDependencyError(messageOf(cause));
+      else {
+        const code = codeOf(cause);
+        setInstallFailures(current => ({
+          ...current,
+          [item.remoteId]: code === 'experts/install-package-missing'
+            ? `「${item.name}」暂不能安装：${messageOf(cause)}`
+            : messageOf(cause),
+        }));
+      }
+    } finally { setActing(undefined); setDependencyInstalling(false); }
+  };
+
+  /**
+   * 安装入口：专家（agent）先查依赖计划，有关联技能或连接器时弹确认清单；
+   * 无依赖或计划查询失败时保持原有的一键安装。
+   */
+  const install = async (item: RemoteExpertSummary) => {
+    if (item.expertType !== 'agent') return executeInstall(item, false);
+    setPlanningId(item.remoteId);
+    try {
+      const plan = await management.dependencyPlan({ expertType: 'agent', remoteId: item.remoteId });
+      if (plan.skills.length || plan.connectors.length) {
+        setDependencyResult(undefined);
+        setDependencyError('');
+        setDependencyDialog({ item, plan });
+        return;
+      }
+      await executeInstall(item, false);
+    } catch {
+      // 计划查询失败不阻断安装：服务端安装时会再次尝试依赖编排，并把结果回传。
+      await executeInstall(item, true);
+    } finally { setPlanningId(undefined); }
   };
 
   /** 点「卸载」先打开确认弹窗（对齐技能市场的二次确认）。 */
@@ -388,7 +427,7 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
     </div> : null}
     {entries.length ? <div className="grid">{entries.map(item => {
         const installed = item.installed;
-        const working = acting === item.remoteId;
+        const working = acting === item.remoteId || planningId === item.remoteId;
         const sceneText = item.scenes.map(scene => scene.label).join(' · ');
         const sourceText = item.sourceNodeList.join(' · ');
         const publicText = item.isPublic === undefined ? '' : item.isPublic ? '公开' : '非公开';
@@ -506,6 +545,29 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
         </div>}
       </div>
     </Modal>}
+    {/* 专家安装依赖确认：关联技能、技能带入的连接器与专家直接连接器。 */}
+    {dependencyDialog ? <ExpertDependencyDialog
+      plan={dependencyDialog.plan}
+      installing={dependencyInstalling}
+      result={dependencyResult}
+      error={dependencyError}
+      onClose={() => {
+        if (dependencyInstalling) return;
+        setDependencyDialog(undefined);
+        setDependencyResult(undefined);
+        setDependencyError('');
+      }}
+      onConfirm={() => {
+        setDependencyInstalling(true);
+        setDependencyError('');
+        void executeInstall(dependencyDialog.item, true, true);
+      }}
+      onRetry={() => {
+        setDependencyInstalling(true);
+        setDependencyError('');
+        void executeInstall(dependencyDialog.item, true, true);
+      }}
+    /> : null}
     {/* 卸载确认：与技能市场同一套 confirm-dialog 结构与文案口径。 */}
     <TongyunConfirmModal
       open={Boolean(confirmUninstall)}

@@ -63,6 +63,7 @@ import type {
   RemoteExpertListQuery,
   RemoteExpertListResult,
   RemoteExpertSummary,
+  RemoteExpertType,
   RemoteInstallRequest,
   ResourceOwner,
   SkillRevisionRef,
@@ -2666,6 +2667,17 @@ export class ExpertsManager extends Service implements ExpertsService {
    * A missing Skill dependency never blocks the install: the expert is kept
    * unpublished so readiness reports `missing-dependency` and Summon is refused.
    */
+  /**
+   * 读取后台专家行（含 `skill_ids` / `mcp_ids`），供安装前生成依赖计划。
+   * 只读，不写本地状态；不存在或已下架时抛出明确错误。
+   */
+  async remoteDetail(expertType: RemoteExpertType, remoteId: string, signal?: AbortSignal): Promise<RemoteExpertSummary> {
+    signal?.throwIfAborted();
+    const remote = await this.remote.find(expertType, remoteId, signal);
+    if (!remote) throw new ExpertsError('experts/not-found', '后台目录中不存在该专家，或该专家已下架。');
+    return remote;
+  }
+
   async installRemote(actor: ActorContext, request: RemoteInstallRequest, context: MutationContext, signal?: AbortSignal): Promise<InstallReceipt> {
     signal?.throwIfAborted();
     assertActorContext(actor);

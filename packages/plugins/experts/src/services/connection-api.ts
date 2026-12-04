@@ -2,12 +2,18 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ConnectionRpcResult, HostConnectionHandle } from '@deepseek-ai/dsh-client-connection';
 import type {
   ActorContext,
+  ExpertConnectorDependency,
   ExpertDefinition,
+  ExpertDependencyInstallResult,
+  ExpertDependencyPlan,
+  ExpertDependencyState,
   ExpertExample,
   ExpertListQuery,
+  ExpertSkillDependency,
   FutureRequirement,
   ModelSelectionRequest,
   MutationContext,
+  RemoteExpertType,
   SkillRequirement,
 } from 'workdsh-contracts';
 import { ExpertsError } from '../domain/values.js';
@@ -37,7 +43,7 @@ type Endpoint =
   | 'set-availability' | 'set-preference' | 'prepare-execution' | 'create-execution'
   | 'consume-handoff' | 'prepare-handoff' | 'create-handoff' | 'preview-import'
   | 'commit-import' | 'export' | 'operation' | 'verify-binding' | 'switch-expert' | 'clear-expert'
-  | 'remote-list' | 'install' | 'uninstall' | 'installations'
+  | 'remote-list' | 'install' | 'dependency-plan' | 'uninstall' | 'installations'
   | 'listing-options' | 'submit-listing' | 'delete-expert' | 'my-listings' | 'withdraw-listing' | 'admin-sso';
 
 const ok = <T>(value: T): ConnectionRpcResult<T> => ({ ok: true, value });
@@ -209,6 +215,248 @@ async function requireAsset(ctx: Context, assetType: GateAssetType, assetId: str
   throw new AssetGateDenied(retried.reason, REFRESHABLE_GATE_REASONS.has(retried.reason)
     ? '授权尚未生效，请稍后再试。'
     : retried.message);
+}
+
+/**
+ * 技能/连接器市场的最小结构契约。
+ *
+ * 专家插件只依赖这两个已公开的能力，不在编译期引用技能或连接器插件的内部类型，
+ * 避免三个插件的实现互相绑定。
+ */
+interface DependencySkillEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly slug: string;
+  readonly version?: string;
+  readonly mcpIds: readonly string[];
+  readonly installed?: boolean;
+  readonly authorized: boolean;
+}
+interface DependencySkillMarket {
+  list(input: { ids: readonly string[] }, signal?: AbortSignal): Promise<{ items: readonly DependencySkillEntry[] }>;
+  install(id: string, signal?: AbortSignal): Promise<unknown>;
+}
+interface DependencyConnector {
+  readonly originId: string;
+  readonly title: string;
+  readonly serverName?: string;
+  readonly description?: string;
+  readonly state: Exclude<ExpertDependencyState, 'installed'>;
+  readonly message?: string;
+  readonly code?: string;
+}
+interface DependencyConnectorMarket {
+  dependencyPlan(ids: readonly string[], signal?: AbortSignal): Promise<readonly DependencyConnector[]>;
+  install(id: string, signal?: AbortSignal): Promise<unknown>;
+}
+
+const skillMarketOf = (ctx: Context): DependencySkillMarket | undefined =>
+  ctx.reflect.get('workdshSkillMarket') as DependencySkillMarket | undefined;
+const connectorMarketOf = (ctx: Context): DependencyConnectorMarket | undefined =>
+  ctx.reflect.get('workdshConnectorMarket') as DependencyConnectorMarket | undefined;
+
+const uniqueIds = (values: readonly (string | undefined)[]): string[] => {
+  const result: string[] = [];
+  for (const value of values) {
+    const id = value?.trim();
+    if (id && !result.includes(id)) result.push(id);
+  }
+  return result;
+};
+
+function failureState(error: unknown): { state: ExpertDependencyState; message: string; code?: string } {
+  if (error instanceof AssetGateDenied) {
+    return { state: 'unauthorized', message: error.message, code: error.code };
+  }
+  return {
+    state: 'failed',
+    message: error instanceof Error ? error.message : '安装失败，请稍后重试。',
+    ...(errorCodeOf(error) ? { code: errorCodeOf(error) } : {}),
+  };
+}
+
+/**
+ * 生成专家安装依赖计划：后台 `skill_ids` → 技能市场；再合并专家 `mcp_ids`
+ * 与各技能自己的 `mcp_ids`，按连接器主键去重后一次解析状态。
+ *
+ * 只读：不安装、不写本地状态。任一侧市场不可用时降级为 `unresolved` 并返回 warning，
+ * 让界面仍可只安装专家本体。
+ */
+export async function buildExpertDependencyPlan(
+  ctx: Context,
+  manager: ExpertsManager,
+  expertType: RemoteExpertType,
+  remoteId: string,
+  signal?: AbortSignal,
+): Promise<ExpertDependencyPlan> {
+  const remote = await manager.remoteDetail(expertType, remoteId, signal);
+  const warnings: string[] = [];
+  const skillIds = uniqueIds(remote.skillIds);
+
+  // skillId → 依赖它的技能标题，用于回填连接器来源。
+  const viaSkillIds = new Map<string, string[]>();
+  const entries = new Map<string, DependencySkillEntry>();
+  if (skillIds.length) {
+    const market = skillMarketOf(ctx);
+    if (!market) {
+      warnings.push('技能市场暂不可用，关联技能和其连接器未解析。');
+    } else {
+      try {
+        const page = await market.list({ ids: skillIds }, signal);
+        for (const item of page.items) entries.set(item.id, item);
+      } catch {
+        warnings.push('关联技能暂时无法读取，可稍后重试或先安装专家本体。');
+      }
+    }
+  }
+
+  const skills: ExpertSkillDependency[] = skillIds.map(skillId => {
+    const entry = entries.get(skillId);
+    if (!entry) {
+      return {
+        skillId,
+        title: skillId,
+        state: 'unresolved',
+        message: '技能市场中未找到该技能，可能已下架或当前账号不可见。',
+        connectors: [],
+      };
+    }
+    for (const connectorId of uniqueIds(entry.mcpIds)) {
+      const list = viaSkillIds.get(connectorId) ?? [];
+      if (!list.includes(entry.title)) list.push(entry.title);
+      viaSkillIds.set(connectorId, list);
+    }
+    return {
+      skillId,
+      title: entry.title,
+      slug: entry.slug,
+      ...(entry.version === undefined ? {} : { version: entry.version }),
+      state: entry.installed ? 'existing' : entry.authorized ? 'new' : 'unauthorized',
+      ...(entry.installed || entry.authorized ? {} : { message: '当前账号未获得该技能授权。' }),
+      connectors: [],
+    };
+  });
+
+  const directIds = new Set(uniqueIds(remote.mcpIds));
+  const connectorIds = uniqueIds([...directIds, ...viaSkillIds.keys()]);
+
+  const resolved = new Map<string, DependencyConnector>();
+  if (connectorIds.length) {
+    const market = connectorMarketOf(ctx);
+    if (!market) {
+      warnings.push('连接器市场暂不可用，关联连接器未解析。');
+    } else {
+      try {
+        for (const item of await market.dependencyPlan(connectorIds, signal)) resolved.set(item.originId, item);
+      } catch {
+        warnings.push('关联连接器暂时无法读取，可稍后重试或先安装专家本体。');
+      }
+    }
+  }
+
+  const connectors: ExpertConnectorDependency[] = connectorIds.map(originId => {
+    const item = resolved.get(originId);
+    const viaSkills = viaSkillIds.get(originId) ?? [];
+    if (!item) {
+      return {
+        originId,
+        title: originId,
+        state: 'unresolved',
+        message: '连接器市场中未找到该连接器，可能已下架或当前账号不可见。',
+        direct: directIds.has(originId),
+        viaSkills,
+      };
+    }
+    return {
+      originId,
+      title: item.title,
+      ...(item.serverName === undefined ? {} : { serverName: item.serverName }),
+      ...(item.description === undefined ? {} : { description: item.description }),
+      state: item.state,
+      ...(item.message === undefined ? {} : { message: item.message }),
+      ...(item.code === undefined ? {} : { code: item.code }),
+      direct: directIds.has(originId),
+      viaSkills,
+    };
+  });
+
+  // 技能内嵌它自己带入的连接器（已去重），供界面分组展示。
+  const skillsWithConnectors = skills.map(skill => {
+    const entry = entries.get(skill.skillId);
+    if (!entry) return skill;
+    const ids = new Set(uniqueIds(entry.mcpIds));
+    return { ...skill, connectors: connectors.filter(item => ids.has(item.originId)) };
+  });
+
+  return {
+    expert: {
+      remoteId,
+      title: remote.name,
+      ...(remote.version === undefined ? {} : { version: remote.version }),
+      expertType,
+    },
+    skills: skillsWithConnectors,
+    connectors,
+    ...(warnings.length ? { warning: warnings.join(' ') } : {}),
+  };
+}
+
+/**
+ * 安装专家依赖：技能先装（专家发布校验需要它们已存在），连接器再去重统一装。
+ *
+ * 单项失败只记录结果、不中断其他项，也不阻断之后的专家包安装。
+ */
+export async function installExpertDependencies(
+  ctx: Context,
+  plan: ExpertDependencyPlan,
+  signal?: AbortSignal,
+): Promise<ExpertDependencyInstallResult> {
+  const skills: ExpertSkillDependency[] = [];
+  for (const skill of plan.skills) {
+    if (skill.state !== 'new') {
+      skills.push(skill.state === 'existing' ? { ...skill, state: 'existing' } : skill);
+      continue;
+    }
+    try {
+      await auditedWrite(ctx, { action: 'install', assetType: 'skill', assetId: skill.skillId, assetName: skill.title }, async () => {
+        await requireAsset(ctx, 'skill', skill.skillId);
+        const market = skillMarketOf(ctx);
+        if (!market) throw new ExpertsError('experts/dependency-unavailable', '技能市场暂不可用，无法安装关联技能。');
+        await market.install(skill.skillId, signal);
+      });
+      skills.push({ ...skill, state: 'installed' });
+    } catch (error) {
+      skills.push({ ...skill, ...failureState(error) });
+    }
+  }
+
+  const connectors: ExpertConnectorDependency[] = [];
+  for (const connector of plan.connectors) {
+    // existing / installing / unauthorized / unresolved 都不再尝试安装。
+    if (connector.state !== 'new') {
+      connectors.push(connector);
+      continue;
+    }
+    try {
+      await auditedWrite(ctx, { action: 'install', assetType: 'mcp', assetId: connector.originId, assetName: connector.title }, async () => {
+        await requireAsset(ctx, 'mcp', connector.originId);
+        const market = connectorMarketOf(ctx);
+        if (!market) throw new ExpertsError('experts/dependency-unavailable', '连接器市场暂不可用，无法安装关联连接器。');
+        await market.install(connector.originId, signal);
+      });
+      connectors.push({ ...connector, state: 'installed' });
+    } catch (error) {
+      connectors.push({ ...connector, ...failureState(error) });
+    }
+  }
+
+  // 技能内嵌的连接器改用安装后的状态，避免结果页仍显示“将安装”。
+  const byOriginId = new Map(connectors.map(item => [item.originId, item]));
+  const skillsWithConnectors = skills.map(skill => ({
+    ...skill,
+    connectors: skill.connectors.map(item => byOriginId.get(item.originId) ?? item),
+  }));
+  return { skills: skillsWithConnectors, connectors };
 }
 
 /** Boundary sanitizer: keep only well-typed definition fields so the domain layer validates instead of crashing. */
@@ -515,10 +763,24 @@ async function dispatch(ctx: Context, manager: ExpertsManager, actor: ActorConte
         if (!expertType || !remoteId || !context) return fail('experts/invalid-request', '安装请求缺少专家类型、后台标识或幂等操作标识。');
         const version = str(input?.version);
         const assetType = expertType === 'agent' ? 'expert' : 'expert_group';
+        const includeDependencies = input?.includeDependencies === true && expertType === 'agent';
         return ok(await auditedWrite(ctx, { action: 'install', assetType, assetId: remoteId }, async () => {
           await requireAsset(ctx, assetType, remoteId);
-          return manager.installRemote(actor, { expertType, remoteId, ...(version === undefined ? {} : { version }) }, context, signal);
+          if (!includeDependencies) {
+            return manager.installRemote(actor, { expertType, remoteId, ...(version === undefined ? {} : { version }) }, context, signal);
+          }
+          // 技能先装，专家发布校验才能直接通过；连接器再去重统一装；最后安装专家包。
+          const plan = await buildExpertDependencyPlan(ctx, manager, expertType, remoteId, signal);
+          const dependencies = await installExpertDependencies(ctx, plan, signal);
+          const receipt = await manager.installRemote(actor, { expertType, remoteId, ...(version === undefined ? {} : { version }) }, context, signal);
+          return { ...receipt, dependencies };
         }));
+      }
+      case 'dependency-plan': {
+        const expertType = oneOf(input?.expertType, ['agent'] as const);
+        const remoteId = str(input?.remoteId);
+        if (!expertType || !remoteId) return fail('experts/invalid-request', '依赖计划请求缺少专家类型或后台标识。');
+        return ok(await buildExpertDependencyPlan(ctx, manager, expertType, remoteId, signal));
       }
       case 'uninstall': {
         const remoteKey = str(input?.remoteKey);

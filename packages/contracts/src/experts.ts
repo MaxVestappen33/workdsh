@@ -494,6 +494,10 @@ export interface RemoteExpertSummary {
   readonly downloadCount?: number;
   readonly rating?: number;
   readonly memberIds: readonly string[];
+  /** 后台关联的技能主键（`skill_ids`，英文逗号分隔）；安装专家时一并处理。 */
+  readonly skillIds: readonly string[];
+  /** 后台直接关联的 MCP 连接器主键（`mcp_ids`，英文逗号分隔）；安装专家时一并处理。 */
+  readonly mcpIds: readonly string[];
   readonly scenes: readonly RemoteExpertScene[];
   readonly updatedAt?: string;
   readonly package?: RemoteExpertPackage;
@@ -580,6 +584,8 @@ export interface RemoteInstallRequest {
   readonly expertType: RemoteExpertType;
   readonly remoteId: string;
   readonly version?: string;
+  /** 是否连同专家关联的技能与连接器一起安装；缺省为 false（保持旧行为）。 */
+  readonly includeDependencies?: boolean;
 }
 
 export interface InstallReceipt {
@@ -588,6 +594,59 @@ export interface InstallReceipt {
   /** false when a Skill dependency is missing, so the expert cannot be summoned yet. */
   readonly published: boolean;
   readonly issues: readonly DomainIssue[];
+  /** 级联安装结果：仅在带依赖安装时返回；无依赖或旧后端缺省。 */
+  readonly dependencies?: ExpertDependencyInstallResult;
+}
+
+/** 专家关联资产的安装状态：与技能安装计划保持同一口径。 */
+export type ExpertDependencyState = 'new' | 'existing' | 'installed' | 'installing' | 'unauthorized' | 'unresolved' | 'failed';
+
+/** 专家直接关联、或经技能带入的一个 MCP 连接器。 */
+export interface ExpertConnectorDependency {
+  readonly originId: string;
+  readonly title: string;
+  readonly serverName?: string;
+  readonly description?: string;
+  readonly state: ExpertDependencyState;
+  readonly message?: string;
+  readonly code?: string;
+  /** 是否由专家自身 `mcp_ids` 直接声明。 */
+  readonly direct: boolean;
+  /** 通过哪些技能（技能标题）带入；与 `direct` 可同时成立，安装时只处理一次。 */
+  readonly viaSkills: readonly string[];
+}
+
+/** 专家关联的一个技能，以及该技能自己关联的连接器。 */
+export interface ExpertSkillDependency {
+  readonly skillId: string;
+  readonly title: string;
+  readonly slug?: string;
+  readonly version?: string;
+  readonly state: ExpertDependencyState;
+  readonly message?: string;
+  readonly code?: string;
+  readonly connectors: readonly ExpertConnectorDependency[];
+}
+
+/** 安装前依赖计划：专家本体 + 技能 + 去重后的连接器。 */
+export interface ExpertDependencyPlan {
+  readonly expert: {
+    readonly remoteId: string;
+    readonly title: string;
+    readonly slug?: string;
+    readonly version?: string;
+    readonly expertType: RemoteExpertType;
+  };
+  readonly skills: readonly ExpertSkillDependency[];
+  readonly connectors: readonly ExpertConnectorDependency[];
+  /** 计划整体降级的说明（例如技能市场不可用），不影响继续安装专家。 */
+  readonly warning?: string;
+}
+
+/** 安装完成后逐项回执。 */
+export interface ExpertDependencyInstallResult {
+  readonly skills: readonly ExpertSkillDependency[];
+  readonly connectors: readonly ExpertConnectorDependency[];
 }
 
 export interface UninstallReceipt {
