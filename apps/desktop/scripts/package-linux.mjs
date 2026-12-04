@@ -15,7 +15,9 @@ const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const builderCli = require.resolve('electron-builder/cli.js')
 const manifest = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8'))
-const arch = process.env.WORKDSH_LINUX_ARCH ?? 'arm64'
+const arch = process.env.WORKDSH_LINUX_ARCH ?? process.env.WORKDSH_TARGET_ARCH ?? 'arm64'
+/** electron-builder 的 deb 产物使用 Debian 架构名：x64 → amd64。 */
+const debArch = arch === 'x64' ? 'amd64' : arch
 const outputDir = join(desktopRoot, 'dist', 'linux', arch)
 
 function run(command, args, cwd, env) {
@@ -81,7 +83,7 @@ function packageLinuxDeb() {
       CSC_IDENTITY_AUTO_DISCOVERY: 'false',
     }),
   )
-  verifyDeb(join(outputDir, `PoliceAssistant-${manifest.version}-${arch}.deb`))
+  verifyDeb(join(outputDir, `PoliceAssistant-${manifest.version}-${debArch}.deb`))
 }
 
 const invokedPath = process.argv[1]

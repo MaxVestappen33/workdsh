@@ -1,4 +1,4 @@
-/** Assemble the linux-arm64 primary runtime from locked official upstream builds.
+/** Assemble the linux primary runtime (arm64/x64) from locked official upstream builds.
  *
  * 官方没有发布 linux 桌面产物，因此这里按 upstream.json 的 derivedRuntimes 锁，
  * 用 nodejs.org / python-build-standalone 的官方构建加上官方 macOS 运行时里的
@@ -13,13 +13,18 @@ import { derivedRuntimeLock, verifyDerivedRuntimeProvenance, writeDerivedRuntime
 import { prepareOfficialRelease } from './official-desktop-release.mjs'
 
 const PROVENANCE_FILE = '.workdsh-source-artifact.json'
-const PYTHON_PLATFORMS = [
-  '--platform', 'manylinux_2_28_aarch64',
-  '--platform', 'manylinux2014_aarch64',
-  '--python-version', '3.12',
-  '--implementation', 'cp',
-  '--abi', 'cp312',
-]
+
+/** 目标架构对应的 Python wheel 平台标签（linux-arm64 → aarch64，linux-x64 → x86_64）。 */
+function pythonPlatforms(target) {
+  const arch = target === 'linux-x64' ? 'x86_64' : 'aarch64'
+  return [
+    '--platform', `manylinux_2_28_${arch}`,
+    '--platform', `manylinux2014_${arch}`,
+    '--python-version', '3.12',
+    '--implementation', 'cp',
+    '--abi', 'cp312',
+  ]
+}
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { cwd, stdio: 'inherit' })
@@ -79,9 +84,9 @@ export function payloadDigest(root) {
   return digest.digest('hex')
 }
 
-/** Prepare the locked python wheels for aarch64 and confirm the exact locked set. */
-function prepareWheels(derived, python, cache, pythonPackages) {
-  const directory = join(cache, 'wheels')
+/** Prepare the locked python wheels for the target architecture and confirm the exact locked set. */
+function prepareWheels(derived, python, cache, pythonPackages, target) {
+  const directory = join(cache, 'wheels-' + target)
   mkdirSync(directory, { recursive: true })
   const expected = derived.wheelNames
   const present = readdirSync(directory).filter(name => name.endsWith('.whl'))
@@ -92,7 +97,7 @@ function prepareWheels(derived, python, cache, pythonPackages) {
   if (!verified) {
     rmSync(directory, { recursive: true, force: true })
     mkdirSync(directory, { recursive: true })
-    run(python, ['-m', 'pip', 'download', '--only-binary=:all:', ...PYTHON_PLATFORMS,
+    run(python, ['-m', 'pip', 'download', '--only-binary=:all:', ...pythonPlatforms(target),
       '-d', directory, ...Object.entries(pythonPackages).map(([name, version]) => `${name}==${String(version)}`)], cache)
   }
   const actual = readdirSync(directory).filter(name => name.endsWith('.whl')).sort()
@@ -126,8 +131,9 @@ export async function prepareDerivedRuntime(desktopRoot, target) {
   const officialRuntime = join(official, 'runtime', 'primary-runtime')
   const officialMetadata = JSON.parse(readFileSync(join(officialRuntime, 'runtime.json'), 'utf8'))
 
-  const nodeArchive = await downloadLocked(derived.node.url, derived.node.sha256, join(cache, 'node-' + derived.node.version + '-linux-arm64.tar.xz'))
-  const pythonArchive = await downloadLocked(derived.python.url, derived.python.sha256, join(cache, 'cpython-' + derived.python.version + '-aarch64-linux-gnu.tar.gz'))
+  const nodeArchive = await downloadLocked(derived.node.url, derived.node.sha256, join(cache, 'node-' + derived.node.version + '-' + target + '.tar.xz'))
+  const pythonArchTag = target === 'linux-x64' ? 'x86_64' : 'aarch64'
+  const pythonArchive = await downloadLocked(derived.python.url, derived.python.sha256, join(cache, 'cpython-' + derived.python.version + '-' + pythonArchTag + '-linux-gnu.tar.gz'))
   const extracted = join(cache, 'extract-' + String(Date.now()))
   mkdirSync(extracted, { recursive: true })
   try {
@@ -156,10 +162,10 @@ export async function prepareDerivedRuntime(desktopRoot, target) {
 
     const python = join(officialRuntime, 'dependencies', 'python', 'bin', 'python3')
     if (!existsSync(python)) throw new Error('The official macOS runtime python is required to resolve the locked linux wheels')
-    const wheels = prepareWheels(derived, python, cache, officialMetadata.pythonPackages ?? {})
+    const wheels = prepareWheels(derived, python, cache, officialMetadata.pythonPackages ?? {}, target)
     const sitePackages = join(dependencies, 'python', 'lib', 'python3.12', 'site-packages')
     mkdirSync(sitePackages, { recursive: true })
-    run(python, ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, '--target', sitePackages, '--only-binary=:all:', ...PYTHON_PLATFORMS, '--no-deps', '--no-compile',
+    run(python, ['-m', 'pip', 'install', '--no-index', '--find-links', wheels, '--target', sitePackages, '--only-binary=:all:', ...pythonPlatforms(target), '--no-deps', '--no-compile',
       ...Object.entries(officialMetadata.pythonPackages ?? {}).map(([name, version]) => `${name}==${String(version)}`)], cache)
 
     writeFileSync(join(primary, 'runtime.json'), JSON.stringify({
