@@ -14,7 +14,8 @@ it('writes the host preload into the log directory and enables a large stack', (
   const source = readFileSync(file!, 'utf8')
   expect(source).toContain('uncaughtExceptionMonitor')
   expect(source).toContain('reflect.set-recursion')
-  expect(hostDiagnosticsNodeOptions(file)).toEqual(['--stack-trace-limit=100000', '--require', `"${file}"`])
+  // NODE_OPTIONS 会吞掉反斜杠，Windows 路径以正斜杠传给 Node。
+  expect(hostDiagnosticsNodeOptions(file)).toEqual(['--stack-trace-limit=100000', '--require', `"${file!.replace(/\\/gu, '/')}"`])
 })
 
 it('records the property and caller when Reflect.set recurses before the stack overflows', () => {

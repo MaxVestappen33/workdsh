@@ -129,5 +129,7 @@ export function prepareHostDiagnostics(directory: string): string | undefined {
 
 /** 宿主 NODE_OPTIONS 里的诊断参数；路径带空格时 Node 依赖这层引号。 */
 export function hostDiagnosticsNodeOptions(preload: string | undefined): string[] {
-  return ['--stack-trace-limit=' + HOST_STACK_TRACE_LIMIT, ...(preload ? ['--require', `"${preload}"`] : [])]
+  // NODE_OPTIONS 会按转义规则处理反斜杠，Windows 路径需改用正斜杠才能被解析。
+  const normalized = preload?.replace(/\\/gu, '/')
+  return ['--stack-trace-limit=' + HOST_STACK_TRACE_LIMIT, ...(normalized ? ['--require', `"${normalized}"`] : [])]
 }
