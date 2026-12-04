@@ -6,6 +6,7 @@ import {
   HOST_STACK_SIZE_KB,
   LARGE_TABLE_RECORDS,
   MAX_PROJECTION_RECORDS,
+  awaitTrashCleanup,
   hostNodeArguments,
   hostStackSizeKb,
   runSessionPreflight,
@@ -235,7 +236,7 @@ it('keeps the session preflight opt-out and the host stack headroom explicit', (
   expect(hostNodeArguments('/home/.workdsh-host.mjs', ['--no-open'], {})).toEqual([`--stack-size=${HOST_STACK_SIZE_KB}`, '/home/.workdsh-host.mjs', '--no-open'])
 })
 
-it('deletes legacy audit domains on startup but keeps new shard domains', () => {
+it('moves legacy audit domains into the trash on startup but keeps new shard domains', async () => {
   const root = home()
   const storages = join(root, 'storages')
   const legacy = ['workdsh_audit', 'workdsh_audit_202611', 'workdsh_audit_202612', 'workdsh_audit_months']
@@ -247,9 +248,28 @@ it('deletes legacy audit domains on startup but keeps new shard domains', () => 
 
   const result = runSessionPreflight(root, { now: fixedNow })
   expect([...result.removedAuditDomains].sort()).toEqual([...legacy].sort())
+  // 启动路径只做目录改名，原路径立刻消失；几十万个小文件的删除在后台进行。
   for (const name of legacy) expect(existsSync(join(storages, name))).toBe(false)
   for (const name of kept) expect(existsSync(join(storages, name, 'events', 'a.json'))).toBe(true)
-  expect(sessionPreflightSummary(result)).toContain('已删除 4 个旧审计域')
+  const trash = join(root, '.workdsh-trash')
+  expect(readdirSync(trash).sort()).toEqual(legacy.map(name => `${name}-2026-11-16T00-00-00-000Z`).sort())
+  expect(sessionPreflightSummary(result)).toContain('已移出 4 个旧审计域')
+  // 后台删除完成后回收站被整体清掉。
+  await awaitTrashCleanup()
+  expect(existsSync(trash)).toBe(false)
+})
+
+it('resumes deleting the trash left by a previous startup', async () => {
+  const root = home()
+  const leftover = join(root, '.workdsh-trash', 'workdsh_audit_202611-2026-11-15T00-00-00-000Z', 'events')
+  mkdirSync(leftover, { recursive: true })
+  writeFileSync(join(leftover, 'a.json'), '{}')
+
+  const result = runSessionPreflight(root, { now: fixedNow })
+  expect(result.removedAuditDomains).toEqual([])
+  // 本次没有新的旧审计域，但上一次没删完的残留仍会在后台继续删除。
+  await awaitTrashCleanup()
+  expect(existsSync(join(root, '.workdsh-trash'))).toBe(false)
 })
 
 it('never deletes audit domains when relocation is disabled', () => {

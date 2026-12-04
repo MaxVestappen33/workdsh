@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, type Dirent } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
 /**
@@ -20,8 +21,10 @@ import { basename, join } from 'node:path'
  *    （可重建的派生缓存），其余搬进域内子目录留档，官方读取不到即可。
  * 4. 只告警不改动：超过阈值的会话日志（`sessions/<工作区>/<会话>/session.*.jsonl.zstd`）
  *    原样保留并记一行现场，下次崩溃时能直接把“这台机器上有个几百 MB 的会话”对上号。
- * 5. 删除旧版审计域（`workdsh_audit*` 旧格式）：本地审计写入已默认关闭、没有读取方，
- *    历史文件既不会被加载也占磁盘，启动时直接清掉。只删旧格式域名，保留新分片域，
+ * 5. 清理旧版审计域（`workdsh_audit*` 旧格式）：本地审计写入已默认关闭、没有读取方，
+ *    历史文件既不会被加载也占磁盘。这些目录动辄几十万个小文件，同步递归删除会把主进程
+ *    堵死（窗口“未响应”、Host 推迟拉起），所以启动时只做一次目录改名搬进回收站，
+ *    真正的删除在后台异步执行，下次启动继续处理残留。只清理旧格式域名，保留新分片域，
  *    将来若重新打开审计写入也不会被误删。
  *
  * 除审计域外的动作都失败关闭：任何异常只记一行，绝不阻断启动，绝不删除用户数据。
@@ -69,23 +72,73 @@ const MAX_WALK_ENTRIES = 20_000
  * 新索引域为 `workdsh_audit_shards`，两者都不该被删，以便将来重新启用审计写入。
  */
 const LEGACY_AUDIT_DOMAIN = /^workdsh_audit(?:_months|_\d{6})?$/u
+/**
+ * 旧审计域回收站（`home/.workdsh-trash`）。
+ *
+ * 改名只是元数据操作，几十万个文件也是毫秒级；放到 `storages/` 之外，
+ * 官方存储层枚举域时也不会看到这批待删目录。
+ */
+const TRASH_DIR = '.workdsh-trash'
 
 /**
- * 删除旧版审计域目录。递归删除只发生在 `storages/` 内，且域名必须精确匹配旧格式；
- * 单个删除失败只记一行，不影响其他域与启动流程。
+ * 把旧版审计域改名搬进回收站。
+ *
+ * 递归删除几十万个小文件是同步逐项遍历，放在启动路径上会把 Electron 主进程堵死：
+ * 窗口收不到系统消息（显示“未响应”），Host 也被推迟拉起。这里只做目录改名，
+ * 真正的删除交给 `scheduleTrashCleanup` 在后台异步执行；改名失败（被占用等）
+ * 只记一行，下次启动再试，绝不退回同步递归删除。
  */
-function removeLegacyAuditDomains(storages: string, result: { removedAuditDomains: string[], error?: string }): void {
+function moveLegacyAuditDomains(
+  home: string,
+  storages: string,
+  now: () => Date,
+  result: { removedAuditDomains: string[], error?: string },
+): void {
   let entries: Dirent[]
   try { entries = readdirSync(storages, { withFileTypes: true }) } catch { return }
+  const trash = join(home, TRASH_DIR)
+  let trashReady = false
   for (const entry of entries) {
     if (!entry.isDirectory() || !LEGACY_AUDIT_DOMAIN.test(entry.name)) continue
     try {
-      rmSync(join(storages, entry.name), { recursive: true, force: true })
+      if (!trashReady) { mkdirSync(trash, { recursive: true }); trashReady = true }
+      renameSync(join(storages, entry.name), join(trash, `${entry.name}-${stamp(now)}`))
       result.removedAuditDomains.push(entry.name)
     } catch (error) {
-      result.error = `旧审计域删除失败：${entry.name}（${error instanceof Error ? error.message : String(error)}）`
+      result.error = `旧审计域搬移失败：${entry.name}（${error instanceof Error ? error.message : String(error)}）`
     }
   }
+}
+
+/** 后台回收站清理任务：同一时刻只保留一轮，避免启动重试时并发删除同一批目录。 */
+let trashCleanup: Promise<void> | undefined
+
+/**
+ * 后台删除回收站里的旧审计域。删除走异步 I/O，不阻塞事件循环，启动路径从不等待；
+ * 最多两轮覆盖本轮开始前后搬入的子项，删不掉的留到下次启动继续。
+ */
+function scheduleTrashCleanup(home: string): void {
+  if (trashCleanup !== undefined) return
+  const trash = join(home, TRASH_DIR)
+  let exists = true
+  try { readdirSync(trash) } catch { exists = false }
+  if (!exists) return
+  trashCleanup = (async () => {
+    for (let pass = 0; pass < 2; pass += 1) {
+      let names: string[]
+      try { names = readdirSync(trash) } catch { return }
+      if (names.length === 0) break
+      for (const name of names) {
+        try { await rm(join(trash, name), { recursive: true, force: true, maxRetries: 1, retryDelay: 200 }) } catch { /* 被占用就留到下次启动 */ }
+      }
+    }
+    try { if (readdirSync(trash).length === 0) rmSync(trash, { recursive: true, force: true }) } catch { /* 空目录清理失败无影响 */ }
+  })().catch(() => undefined).finally(() => { trashCleanup = undefined })
+}
+
+/** 等待后台回收站清理结束（测试与退出前可用；生产启动路径从不等待）。 */
+export function awaitTrashCleanup(): Promise<void> {
+  return trashCleanup ?? Promise.resolve()
 }
 
 export interface QuarantinedCache {
@@ -121,7 +174,7 @@ export interface StorageTableRecords {
 export interface SessionPreflightResult {
   /** 已搬开的投影缓存（缓存可重建，原文件被改名留档而不是删除）。 */
   readonly quarantined: readonly QuarantinedCache[]
-  /** 已删除的旧版审计域目录名（本地审计已默认关闭且无读取方，直接清掉释放磁盘）。 */
+  /** 已移入回收站、等待后台删除的旧版审计域目录名（本地审计已默认关闭且无读取方）。 */
   readonly removedAuditDomains: readonly string[]
   /** 投影缓存条数裁剪结果；未触发裁剪时不存在。 */
   readonly trimmed?: TrimmedProjectionRecords
@@ -329,9 +382,11 @@ export function runSessionPreflight(home: string, options: SessionPreflightOptio
   try {
     const storages = join(home, STORAGE_DIR)
     if (relocate) {
-      // 旧审计域里是几十万条 per-record 小文件，既不会被读取也占磁盘；先删掉再统计，
-      // 这样预检报告里的记录数就是清理后的真实规模。
-      removeLegacyAuditDomains(storages, result)
+      // 旧审计域里是几十万条 per-record 小文件，既不会被读取也占磁盘；先改名搬进
+      // 回收站（毫秒级、不同步递归删除），再统计，这样预检报告里的记录数就是清理后的真实规模。
+      // 回收站由后台异步删除，启动路径不等待。
+      moveLegacyAuditDomains(home, storages, now, result)
+      scheduleTrashCleanup(home)
       const legacy = join(storages, LEGACY_PROJECTION_FILE)
       const legacyBytes = sizeOf(legacy)
       if (legacyBytes > (options.maxLegacyProjectionCacheBytes ?? MAX_LEGACY_PROJECTION_CACHE_BYTES)) quarantine(legacy, legacyBytes, now, result)
@@ -381,7 +436,7 @@ export const STARTUP_TABLE_RECORD_BUDGET = 1800
 export function sessionPreflightSummary(result: SessionPreflightResult): string | undefined {
   const parts: string[] = []
   if (result.removedAuditDomains.length > 0) {
-    parts.push(`已删除 ${result.removedAuditDomains.length} 个旧审计域（${result.removedAuditDomains.join('、')}）：本地审计写入默认关闭、无读取方，历史记录不再占用磁盘`)
+    parts.push(`已移出 ${result.removedAuditDomains.length} 个旧审计域（${result.removedAuditDomains.join('、')}）：本地审计写入默认关闭、无读取方，已转入后台删除以释放磁盘`)
   }
   for (const item of result.quarantined) parts.push(`投影缓存已搬开留档 ${item.path}（${mib(item.bytes)} → ${item.backupPath}）`)
   const trimmed = result.trimmed
