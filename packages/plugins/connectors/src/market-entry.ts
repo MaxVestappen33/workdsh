@@ -9,6 +9,8 @@ import {
 import { ConnectorMarketClient, MarketRequestError, type MarketCategory, type MarketIndexItem, type MarketItem, type MarketPage, type MarketPaths, type MarketQuery } from './market.js';
 import { installNodePackage, removeNodePackage, type ConnectorInstallOptions } from './install-package.js';
 import type { ConnectorInstallState, ConnectorInstallTask, ConnectorSummary, MarketInstallResult } from './shared.js';
+import { requireAsset } from './asset-access.js';
+
 
 /**
  * 市场接口路径缺省值：与 Desktop 随包 workdsh-app.json 的 server 段保持一致。
@@ -88,6 +90,17 @@ export interface ConnectorMarketUninstallResult {
   readonly reported: boolean;
 }
 
+/** 技能安装确认页使用的 MCP 依赖状态；与 skills 插件的展示契约保持结构兼容。 */
+export interface ConnectorMarketDependency {
+  readonly originId: string;
+  readonly title: string;
+  readonly serverName?: string;
+  readonly description?: string;
+  readonly state: 'new' | 'existing' | 'installing' | 'unauthorized' | 'unresolved' | 'failed';
+  readonly code?: string;
+  readonly message?: string;
+}
+
 export interface ConnectorMarket {
   /** 市场是否可用：通用后台通道缺失或没有绑定时为 false，界面据此隐藏市场入口。 */
   available(): Promise<boolean>;
@@ -99,6 +112,8 @@ export interface ConnectorMarket {
   adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<ConnectorAdminSsoTarget>;
   /** 安装市场条目：直接执行的条目同步建连；需要下载依赖的条目返回 installing 并转入后台任务。 */
   install(originId: string, signal?: AbortSignal): Promise<MarketInstallResult>;
+  /** 解析技能 mcp_ids 对应的条目、本机安装状态与安装任务；单个 ID 无法解析不影响其他项。 */
+  dependencyPlan(originIds: readonly string[], signal?: AbortSignal): Promise<readonly ConnectorMarketDependency[]>;
   /** 查询某条目的本机安装任务；没有任务（未安装过或已清理）时返回 null。 */
   installStatus(originId: string): Promise<ConnectorInstallTask | null>;
   uninstall(target: ConnectorMarketUninstall, signal?: AbortSignal): Promise<ConnectorMarketUninstallResult>;
@@ -215,6 +230,83 @@ export class ConnectorMarketService extends Service implements ConnectorMarket {
     this.record(item, 'installing');
     void this.installPackage(item, serverName, eventId);
     return { originId: item.originId, title: item.title, state: 'installing' };
+  }
+
+  /**
+   * 解析技能声明的 mcp_ids。已有实例和进行中的安装优先；
+   * 其余 ID 按 ids 一次性查后台（不读列表缓存），未命中按 unresolved 处理，
+   * 并通过与实际安装一致的授权判定区分 new / unauthorized。
+   */
+  async dependencyPlan(originIds: readonly string[], signal?: AbortSignal): Promise<readonly ConnectorMarketDependency[]> {
+    const ids = [...new Set(originIds.map(id => id.trim()).filter(Boolean))];
+    if (!ids.length) return [];
+    const locals = await this.ctx.workdshConnectors.list(signal);
+    const localByOrigin = new Map(locals.flatMap(row => row.originId ? [[row.originId, row] as const] : []));
+    // 本机已安装与正在安装的条目不需要再查后台；其余 ID 一次性按 ids 查后台，避免缓存过期导致状态偏差。
+    const pendingIds = ids.filter(id => !localByOrigin.has(id) && this.tasks.get(id)?.state !== 'installing');
+    const remoteByOrigin = new Map<string, MarketItem>();
+    let remoteError: string | undefined;
+    if (pendingIds.length) {
+      try {
+        const listed = await (await this.client_()).list({ ids: pendingIds }, signal);
+        // list() 会把条目写入 catalog，后续安装直接复用同一份参数，无需再次请求。
+        for (const item of listed.items) remoteByOrigin.set(item.originId, item);
+      } catch (cause) {
+        if (signal?.aborted) throw cause;
+        remoteError = cause instanceof Error && cause.message ? cause.message : 'MCP 市场暂时不可用，无法解析该依赖。';
+      }
+    }
+
+    const rows: ConnectorMarketDependency[] = [];
+    for (const originId of ids) {
+      const local = localByOrigin.get(originId);
+      const task = this.tasks.get(originId);
+      const item = remoteByOrigin.get(originId);
+      if (local) {
+        rows.push({
+          originId, title: local.title || item?.title || originId,
+          ...(local.serverName ? { serverName: local.serverName } : {}),
+          ...(local.description ? { description: local.description } : {}),
+          state: 'existing',
+        });
+        continue;
+      }
+      if (task?.state === 'installing') {
+        rows.push({
+          originId, title: task.title || item?.title || originId,
+          ...(task.serverName ? { serverName: task.serverName } : {}),
+          state: 'installing', message: '正在后台安装依赖包，请稍后在连接器页面查看。',
+        });
+        continue;
+      }
+      if (!item) {
+        rows.push({
+          originId, title: `MCP ${originId}`, state: 'unresolved',
+          message: remoteError ?? '未找到该 MCP 市场条目，可能已下架或当前账号不可见。',
+        });
+        continue;
+      }
+      const base = {
+        originId, title: item.title, serverName: item.serverName, description: item.description,
+      };
+      if (task?.state === 'failed') {
+        rows.push({ ...base, state: 'failed', message: task.message ?? '上次安装失败，确认后可重试。' });
+        continue;
+      }
+      try {
+        await requireAsset(this.ctx, originId);
+        rows.push({ ...base, state: 'new' });
+      } catch (cause) {
+        const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : '';
+        rows.push({
+          ...base,
+          state: code.startsWith('gate/') ? 'unauthorized' : 'failed',
+          ...(code ? { code } : {}),
+          message: cause instanceof Error && cause.message ? cause.message : '暂时无法校验该连接器的安装权限。',
+        });
+      }
+    }
+    return rows;
   }
 
   async installStatus(originId: string): Promise<ConnectorInstallTask | null> {

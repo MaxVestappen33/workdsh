@@ -42,6 +42,59 @@ export interface SkillMarketDocument {
 export interface SkillMarketInstallResult {
   readonly name: string;
   readonly state: 'installed' | 'existing';
+  /** 关联 MCP 的逐项处理结果；没有依赖时为空数组，兼容旧调用方。 */
+  readonly dependencies?: readonly SkillMcpInstallResult[];
+}
+
+/** 安装前依赖状态：new 待安装，existing 已安装，installing 后台装包中，unauthorized 未授权，unresolved 无法定位市场条目。 */
+export type SkillMcpDependencyState = 'new' | 'existing' | 'installing' | 'unauthorized' | 'unresolved' | 'failed';
+
+/** 技能依赖的 MCP 连接器：由技能条目的 mcp_ids 与 MCP 市场、本机连接器状态共同解析。 */
+export interface SkillMcpDependency {
+  /** 后台 MCP 资产主键，同时也是市场安装后的 originId。 */
+  readonly originId: string;
+  readonly title: string;
+  readonly serverName?: string;
+  readonly description?: string;
+  readonly state: SkillMcpDependencyState;
+  /** 稳定错误码（如 gate/denied-not-entitled），用于区分未授权与普通安装失败。 */
+  readonly code?: string;
+  /** 未授权、无法解析或上次安装失败时的展示原因。 */
+  readonly message?: string;
+}
+
+/** 安装前确认清单：技能本体 + 去重后的 MCP 依赖。 */
+export interface SkillDependencyPlan {
+  readonly skill: {
+    readonly id: string;
+    readonly title: string;
+    readonly slug: string;
+    readonly version?: string;
+  };
+  readonly dependencies: readonly SkillMcpDependency[];
+}
+
+/** 单个 MCP 的最终处理结果；失败不会回滚技能或其他连接器。 */
+export interface SkillMcpInstallResult {
+  readonly originId: string;
+  readonly title: string;
+  readonly serverName?: string;
+  readonly state: 'installed' | 'existing' | 'installing' | 'failed' | 'unresolved';
+  readonly code?: string;
+  readonly message?: string;
+}
+
+/**
+ * 技能插件需要的连接器市场最小结构。由 connectors 插件通过 Cordis 提供；
+ * 这里使用结构化类型，避免 skills 在构建期依赖另一个业务插件。
+ */
+export interface SkillMcpMarket {
+  dependencyPlan(originIds: readonly string[], signal?: AbortSignal): Promise<readonly SkillMcpDependency[]>;
+  install(originId: string, signal?: AbortSignal): Promise<{
+    readonly originId: string;
+    readonly title: string;
+    readonly state: 'ready' | 'installing' | 'existing';
+  }>;
 }
 
 /** 市场条目归一化后的结构。 */
@@ -77,6 +130,8 @@ export interface SkillMarketItem {
   readonly clientBuiltin?: boolean;
   /** 技能附件（fjxxList 的第一条）：为空表示后台没有上传说明文件，不能安装。 */
   readonly file?: SkillMarketFile;
+  /** 关联 MCP 工具 ID（后台 mcp_ids，逗号分隔）；安装技能时按此级联安装连接器。 */
+  readonly mcpIds: readonly string[];
   /**
    * 本机安装状态，由宿主在返回列表时补充（后台不下发这两个字段）：
    * `installed` 为真表示本机已有该条目对应的技能，`installedName` 是本机技能标识（卸载按它定位）。
@@ -235,6 +290,20 @@ const scenesOf = (value: unknown): readonly string[] => {
   return [...new Set(raw.split(',').map(part => part.trim()).filter(Boolean))];
 };
 /**
+ * 关联 ID 字段兼容逗号分隔字符串、字符串数组与数字主键。
+ * mcp_ids 是后台资产主键；只接受标量，避免把对象等异常数据当成 ID 发起安装。
+ */
+export const relationIdsOf = (value: unknown): readonly string[] => {
+  const values = Array.isArray(value) ? value : [value];
+  const ids = values.flatMap(part => {
+    // 兼容 ["1,2"] 这类“数组元素仍是逗号串”的后台返回。
+    if (typeof part === 'string') return part.split(',').map(id => id.trim()).filter(Boolean);
+    if (typeof part === 'number' && Number.isFinite(part)) return [String(part)];
+    return [];
+  });
+  return [...new Set(ids)];
+};
+/**
  * bizSceneList：后台按 biz_scene 逐项展开后的业务场景对象数组（DictModel 形态：value / text / label / title）。
  * 只取名称字段作为展示文案（text 优先，其次 label / title），去空、去重并保持后台顺序；
  * 不拿 value 兜底，避免把编码当成名称显示给用户。
@@ -282,6 +351,7 @@ const itemOf = (value: unknown): SkillMarketItem | undefined => {
     ...(version ? { version } : {}),
     scenes: scenesOf(row.bizScene), sceneLabels: sceneLabelsOf(row.bizSceneList),
     ...(icon ? { icon } : {}), ...(color ? { color } : {}), ...(file ? { file } : {}),
+    mcpIds: relationIdsOf(row.mcp_ids ?? row.mcpIds),
     ...(builtin === undefined ? {} : { builtin }),
     ...(clientBuiltin === undefined ? {} : { clientBuiltin }),
     authorized: authorizedOf(row.isAuthorized),

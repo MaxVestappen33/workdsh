@@ -3,7 +3,7 @@ import { Icon, Modal, Select, TongyunConfirmModal, type IconName } from 'workdsh
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
-import type { SkillApplyStatus, SkillMarketAuthorized, SkillMarketDocument, SkillMarketItem, SkillScene } from '../market.js';
+import type { SkillApplyStatus, SkillDependencyPlan, SkillMarketAuthorized, SkillMarketDocument, SkillMarketInstallResult, SkillMarketItem, SkillScene } from '../market.js';
 import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillDependencyImpact, SkillListingItem, SkillListingOptions, TrashedSkillSummary } from '../shared.js';
 import type { SkillTaskKind } from './drafts.js';
 import { SKILL_AUTH_SSO, type SkillManagementClient } from './management.js';
@@ -12,6 +12,7 @@ import { SkillListingModal } from './SkillListingModal.js';
 import { appendSkillListingList, emptySkillListingList, startSkillListingList, SKILL_LISTING_PAGE_SIZE, type SkillListingListState } from './listing-list.js';
 import { appendSkillMarketList, emptySkillMarketList, marketItemsByInstall, skillMarketQuery, skillMarketSceneText, SKILL_MARKET_PAGE_SIZE, startSkillMarketList, type SkillMarketFilter, type SkillMarketListState } from './market-list.js';
 import { skillsActionsCss, skillsCss, skillsListingCss, skillsMarketCss } from './styles.js';
+import { SkillDependencyDialog, skillDependencyDialogCss } from './SkillDependencyDialog.js';
 
 type SkillsPanelInjected = {
   toggleNavigation: () => void;
@@ -146,8 +147,18 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [marketDocError, setMarketDocError] = useState('');
   /** 正在安装的市场条目 id：安装按钮进入加载态，卡片显示进度条。 */
   const [marketInstalling, setMarketInstalling] = useState<string>();
+  /** 正在预读依赖的条目：无依赖时保持原来的一键安装，不额外弹确认。 */
+  const [marketPreparing, setMarketPreparing] = useState<string>();
   /** 各条目上一次安装失败的原因：就地显示在卡片/详情上，重试时清除。 */
   const [marketFailures, setMarketFailures] = useState<Record<string, string>>({});
+  /** 依赖确认弹窗：entry 始终指向当前市场条目，plan 为空时表示依赖查询失败后的降级安装。 */
+  const [dependencyInstall, setDependencyInstall] = useState<{
+    entry: SkillMarketItem;
+    plan?: SkillDependencyPlan;
+    preparing: boolean;
+    result?: SkillMarketInstallResult;
+    error?: string;
+  }>();
   const [selected, setSelected] = useState<ManagedSkillDetail>();
   const [editing, setEditing] = useState(false);
   const [skillDocument, setSkillDocument] = useState('');
@@ -555,28 +566,73 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
    * 期间卡片显示加载态与进度条；成功后刷新本地列表与市场列表（条目转为「已安装」），
    * 失败把原因留在该条目上（卡片可就地重试），不打断整个列表。
    */
+  const finishMarketInstall = useCallback(async (entry: SkillMarketItem, result: SkillMarketInstallResult) => {
+    // 就地更新这一条：安装后重拉整页会把列表闪成空白，安装过程的反馈也就白做了。
+    setMarket(current => ({
+      ...current,
+      items: current.items.map(item => item.id === entry.id ? { ...item, installed: true, installedName: result.name } : item),
+    }));
+    // 本地列表仍要刷新（新技能要出现在「本地技能」里），但它不影响正在展示的市场页签。
+    await refresh(true);
+    const failed = result.dependencies?.filter(item => item.state === 'failed' || item.state === 'unresolved').length ?? 0;
+    const installing = result.dependencies?.filter(item => item.state === 'installing').length ?? 0;
+    setNotice(result.state === 'existing'
+      ? `本机已有该技能（${result.name}），已标记为「已安装」。${failed ? `另有 ${failed} 个关联连接器未完成。` : ''}`
+      : `已从市场安装「${result.name}」。${failed ? ` ${failed} 个关联连接器未完成，请在安装结果中查看。` : installing ? ` ${installing} 个关联连接器正在后台安装。` : ''}`);
+  }, [refresh]);
+
+  /** 点击安装先取依赖计划；查询失败不阻断原安装，确认弹窗会明确提示无法预演依赖。 */
   const installFromMarket = async (entry: SkillMarketItem) => {
-    setError(''); setNotice(''); setMarketInstalling(entry.id);
+    if (marketInstalling || marketPreparing) return;
+    setError(''); setNotice('');
     setMarketFailures(current => {
       if (!(entry.id in current)) return current;
       const next = { ...current }; delete next[entry.id]; return next;
     });
+    setMarketPreparing(entry.id);
+    try {
+      const plan = await management.marketDependencyPlan(entry.id);
+      if (!plan.dependencies.length) {
+        // 没有关联 MCP：不增加确认步骤，直接走原有安装与提示。
+        await runMarketInstall(entry);
+        return;
+      }
+      setDependencyInstall({ entry, plan, preparing: false });
+    } catch (cause) {
+      // 旧宿主/市场索引暂时不可用时仍允许安装；让用户在降级确认后继续，正式安装再由宿主解析。
+      const message = `暂时无法预读关联连接器：${messageOf(cause)}。仍可继续安装技能。`;
+      setDependencyInstall({
+        entry, preparing: false, error: message,
+        plan: { skill: { id: entry.id, title: entry.title, slug: entry.slug, ...(entry.version ? { version: entry.version } : {}) }, dependencies: [] },
+      });
+    } finally { setMarketPreparing(undefined); }
+  };
+
+  /** 真正执行市场安装；无依赖直装与弹窗确认共用。 */
+  const runMarketInstall = async (entry: SkillMarketItem) => {
+    setMarketInstalling(entry.id);
     try {
       const result = await management.marketInstall(entry.id);
+      await finishMarketInstall(entry, result);
+      if (result.dependencies?.length) {
+        setDependencyInstall(current => current?.entry.id === entry.id
+          ? { ...current, result, error: undefined }
+          : { entry, plan: current?.plan, preparing: false, result });
+      }
       setMarketDetailId(undefined);
-      // 就地更新这一条：安装后重拉整页会把列表闪成空白，安装过程的反馈也就白做了。
-      setMarket(current => ({
-        ...current,
-        items: current.items.map(item => item.id === entry.id ? { ...item, installed: true, installedName: result.name } : item),
-      }));
-      // 本地列表仍要刷新（新技能要出现在「本地技能」里），但它不影响正在展示的市场页签。
-      await refresh();
-      setNotice(result.state === 'existing'
-        ? `本机已有该技能（${result.name}），已标记为「已安装」。`
-        : `已从市场安装「${result.name}」，可在「本地技能」中查看。`);
     } catch (cause) {
-      setMarketFailures(current => ({ ...current, [entry.id]: messageOf(cause) }));
+      const message = messageOf(cause);
+      setMarketFailures(all => ({ ...all, [entry.id]: message }));
+      setDependencyInstall(latest => latest?.entry.id === entry.id ? { ...latest, error: message, result: undefined } : latest);
     } finally { setMarketInstalling(undefined); }
+  };
+
+  /** 用户确认后才真正下载技能；主技能失败保留原卡片错误，依赖失败则在结果弹窗逐项展示。 */
+  const confirmMarketInstall = async () => {
+    const current = dependencyInstall;
+    if (!current || current.preparing || marketInstalling) return;
+    setDependencyInstall({ ...current, error: undefined, result: undefined });
+    await runMarketInstall(current.entry);
   };
   /**
    * 卸载市场安装的技能：直接复用本地技能卸载流程（依赖影响确认 → 移入回收目录），
@@ -935,6 +991,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const renderMarketCard = (entry: SkillMarketItem) => {
     const sceneText = skillMarketSceneText(entry, marketDict);
     const installing = marketInstalling === entry.id;
+    const preparing = marketPreparing === entry.id;
     const failure = marketFailures[entry.id];
     const installed = isInstalled(entry);
     const authorized = authorizedOf(entry);
@@ -959,9 +1016,9 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         </div>
         <div className="market-card-actions">
           {!installed && authorized
-            ? installing
-              ? <span className="plus installing" role="status" aria-label={`正在安装 ${entry.title}`}><i className="spinner" /></span>
-              : <button type="button" className="install" aria-label={`安装技能 ${entry.title}`} title="安装到本机" disabled={Boolean(marketInstalling)} onClick={() => void installFromMarket(entry)}>安装</button>
+            ? installing || preparing
+              ? <span className="plus installing" role="status" aria-label={preparing ? `正在检查 ${entry.title} 的关联依赖` : `正在安装 ${entry.title}`}><i className="spinner" /></span>
+              : <button type="button" className="install" aria-label={`安装技能 ${entry.title}`} title="安装到本机" disabled={Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(entry)}>安装</button>
             : null}
           {cancelable ? <button type="button" className="install" aria-label={`取消申请 ${entry.title}`} disabled={ssoBusy} onClick={() => void openAuthSso('cancel', entry)}>取消申请</button> : null}
           {applicable ? <button type="button" className="install" aria-label={`申请技能 ${entry.title}`} disabled={ssoBusy} onClick={() => void openAuthSso('apply', entry)}>申请</button> : null}
@@ -991,7 +1048,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     </article>;
   };
   return <section className="wd-skills" data-testid="workdsh-skills">
-    <style>{skillsCss + skillsActionsCss + skillsMarketCss + skillsListingCss + cardSkeletonCss + tongyunTagSingleCss + queryOverlayCss}</style>
+    <style>{skillsCss + skillsActionsCss + skillsMarketCss + skillsListingCss + cardSkeletonCss + tongyunTagSingleCss + queryOverlayCss + skillDependencyDialogCss}</style>
     {/* 面板内容整体滚动；查询覆盖层作为同级绝对定位层，才能始终罩满可视区并居中。 */}
     <div className="skill-panel-scroll" onScroll={event => {
       const node = event.currentTarget;
@@ -1068,7 +1125,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     {overlayVisible ? <QueryOverlay /> : null}
 
     <Modal open={Boolean(marketEntry)} label={marketEntry ? `${marketEntry.title} 技能详情` : '技能详情'} className="skill-detail-dialog" onClose={() => { setMarketDetailId(undefined); setMarketDoc(undefined); setMarketDocError(''); }}>
-      {marketEntry && <article data-testid="skill-market-detail"><div className="detail-hero"><SkillMark large name={marketEntry.slug} title={marketEntry.title} iconUrl={marketEntry.icon} /><div className="detail-title"><h1>{marketEntry.title}</h1><p className="slug">{marketEntry.slug}</p><div className="detail-actions">{isInstalled(marketEntry) ? <><Button className="installed-action" disabled>已安装</Button>{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : null}{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus !== 'pending' ? <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button> : null}{marketEntry.clientBuiltin !== true && <Button tone="danger" className="danger" onClick={() => void uninstallFromMarket(marketEntry)}>卸载</Button>}</> : authorizedOf(marketEntry) ? <Button variant="primary" className="try" disabled={Boolean(marketInstalling)} onClick={() => void installFromMarket(marketEntry)}>{marketInstalling === marketEntry.id ? '正在安装…' : marketFailures[marketEntry.id] ? '重试安装' : '安装'}</Button> : marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button>}</div></div></div>
+      {marketEntry && <article data-testid="skill-market-detail"><div className="detail-hero"><SkillMark large name={marketEntry.slug} title={marketEntry.title} iconUrl={marketEntry.icon} /><div className="detail-title"><h1>{marketEntry.title}</h1><p className="slug">{marketEntry.slug}</p><div className="detail-actions">{isInstalled(marketEntry) ? <><Button className="installed-action" disabled>已安装</Button>{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : null}{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus !== 'pending' ? <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button> : null}{marketEntry.clientBuiltin !== true && <Button tone="danger" className="danger" onClick={() => void uninstallFromMarket(marketEntry)}>卸载</Button>}</> : authorizedOf(marketEntry) ? <Button variant="primary" className="try" disabled={Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntry)}>{marketInstalling === marketEntry.id ? '正在安装…' : marketPreparing === marketEntry.id ? '检查依赖…' : marketFailures[marketEntry.id] ? '重试安装' : '安装'}</Button> : marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button>}</div></div></div>
         <p className="detail-summary">{marketEntry.description}</p>
         {marketInstalling === marketEntry.id ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${marketEntry.title}`}><i className="install-bar-fill" /></div> : null}
         {marketFailures[marketEntry.id] && !isInstalled(marketEntry) && marketInstalling !== marketEntry.id ? <p className="error" role="alert">{marketFailures[marketEntry.id]}</p> : null}
@@ -1099,6 +1156,21 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>Skill 类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd><dt>审批意见</dt><dd>{applicationEntry.comments ?? '暂无'}</dd><dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
       </article>}
     </Modal>
+    {dependencyInstall ? <SkillDependencyDialog
+      plan={dependencyInstall.plan}
+      fallbackSkill={{ id: dependencyInstall.entry.id, title: dependencyInstall.entry.title, slug: dependencyInstall.entry.slug, ...(dependencyInstall.entry.version ? { version: dependencyInstall.entry.version } : {}) }}
+      installing={marketInstalling === dependencyInstall.entry.id}
+      preparing={dependencyInstall.preparing}
+      result={dependencyInstall.result}
+      error={dependencyInstall.error}
+      onClose={() => setDependencyInstall(undefined)}
+      onConfirm={() => void confirmMarketInstall()}
+      onRetry={() => void confirmMarketInstall()}
+      onOpenConnectors={hasCapability('workdsh-connectors') ? () => {
+        setDependencyInstall(undefined);
+        openCapability('workdsh-connectors');
+      } : undefined}
+    /> : null}
     <TongyunConfirmModal
       open={Boolean(confirmUninstall)}
       label="确认卸载技能"

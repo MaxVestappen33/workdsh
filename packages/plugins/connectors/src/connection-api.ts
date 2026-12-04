@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ConnectionRpcResult, HostConnectionHandle } from '@deepseek-ai/dsh-client-connection';
 import { MarketRequestError, type ConnectorApplyStatus } from './market.js';
 import type { ConnectorMarket, ConnectorMarketUninstall } from './market-entry.js';
+import { AssetGateDenied, requireAsset as requireMcpAsset } from './asset-access.js';
 
 const APPLY_STATUSES: readonly ConnectorApplyStatus[] = ['none', 'pending', 'approved', 'rejected'];
 
@@ -59,13 +60,6 @@ interface AssetGateLike {
   }): void;
 }
 const assetGate = (ctx: Context): AssetGateLike | undefined => ctx.reflect.get('workdshAssetGate') as AssetGateLike | undefined;
-
-class AssetGateDenied extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-    this.name = 'AssetGateDenied';
-  }
-}
 
 /** 写操作审计的共同元数据。 */
 interface WriteAuditMeta {
@@ -127,6 +121,8 @@ const REFRESHABLE_GATE_REASONS = new Set<string>([
  * 消掉（与技能市场同一策略）；刷新失败或刷新后仍无授权时给出区分文案，不把后台同步延迟说成「没有授权」。
  */
 async function requireAsset(ctx: Context, assetType: GateAssetType, assetId: string): Promise<void> {
+  // MCP 与技能安装确认共用同一份授权判定，避免「计划可安装、实际被拒绝」的口径漂移。
+  if (assetType === 'mcp') return requireMcpAsset(ctx, assetId);
   const gate = assetGate(ctx);
   if (!gate?.enabled(assetType)) return;
   const request = { assetType, assetId, usage: 'write' as const };

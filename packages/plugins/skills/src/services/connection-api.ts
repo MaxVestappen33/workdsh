@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ConnectionRpcResult, HostConnectionHandle } from '@deepseek-ai/dsh-client-connection';
 import { ASSET_SIGNATURE_REASONS, assetSignatureMessage } from 'workdsh-asset-signature';
-import { SkillMarketRequestError, type SkillApplyStatus } from '../market.js';
+import { SkillMarketRequestError, type SkillApplyStatus, type SkillMcpDependency, type SkillMcpInstallResult } from '../market.js';
 import type { SkillMarket } from './market-entry.js';
 import { SkillListingRequestError, type SkillListing } from './listing-entry.js';
 import type { SkillBatchItemResult, SkillInstallScope, SkillManagementEndpoint, SkillManagementService } from '../shared.js';
@@ -305,6 +305,79 @@ const optionalText = (value: unknown): string | undefined | null => value === un
 /** 申请状态的合法取值：与后台 applyStatus 同口径。 */
 const APPLY_STATUSES: readonly SkillApplyStatus[] = ['none', 'pending', 'approved', 'rejected'];
 
+/**
+ * 按技能条目的 mcp_ids 逐个安装 MCP。这里重新取计划而不是信任前端传入的 ID：
+ * 每项独立授权、审计和捕获错误，任何依赖失败都不会回滚已安装的技能或其他连接器。
+ */
+/** @internal 供 market-install 与无下载链路的单元测试复用。 */
+export async function installSkillMcpDependencies(ctx: Context, market: () => SkillMarket, skillId: string, signal: AbortSignal): Promise<readonly SkillMcpInstallResult[]> {
+  let dependencies: readonly SkillMcpDependency[];
+  try {
+    dependencies = (await market().dependencyPlan(skillId, signal)).dependencies;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    // 技能本体已经安装成功：依赖计划整体失败只能作为一条依赖警告返回，不能把主安装改判失败。
+    return [{
+      originId: 'dependency-plan', title: '关联 MCP 连接器', state: 'unresolved',
+      code: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'connector/plan-failed',
+      message: error instanceof Error && error.message ? error.message : '关联连接器解析失败，可稍后重试安装技能以补装。',
+    }];
+  }
+  const results: SkillMcpInstallResult[] = [];
+  const seen = new Set<string>();
+  for (const dependency of dependencies) {
+    const originId = dependency.originId.trim();
+    if (!originId || seen.has(originId)) continue;
+    seen.add(originId);
+    const base = {
+      originId, title: dependency.title,
+      ...(dependency.serverName ? { serverName: dependency.serverName } : {}),
+    };
+    if (dependency.state === 'existing') {
+      results.push({ ...base, state: 'existing' });
+      continue;
+    }
+    if (dependency.state === 'installing') {
+      results.push({ ...base, state: 'installing', message: dependency.message });
+      continue;
+    }
+    if (dependency.state === 'unresolved') {
+      results.push({ ...base, state: 'unresolved', code: dependency.code ?? 'connector/market-unresolved', message: dependency.message });
+      continue;
+    }
+    const meta = { action: 'install', assetType: 'mcp', assetId: originId, assetName: dependency.title } as const;
+    try {
+      const installed = await auditedWrite(ctx, meta, async () => {
+        await requireAsset(ctx, 'mcp', originId);
+        const connectorMarket = ctx.reflect.get('workdshConnectorMarket') as {
+          install(id: string, signal?: AbortSignal): Promise<{
+            readonly originId: string;
+            readonly title: string;
+            readonly state: 'ready' | 'installing' | 'existing';
+          }>;
+        } | undefined;
+        if (!connectorMarket) throw new SkillMarketRequestError('connector/market-unavailable', '当前环境未接入连接器市场。');
+        return connectorMarket.install(originId, signal);
+      });
+      results.push({
+        ...base,
+        title: installed.title || dependency.title,
+        state: installed.state === 'ready' ? 'installed' : installed.state,
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const code = error instanceof AssetGateDenied ? error.code
+        : error instanceof SkillMarketRequestError ? error.code
+          : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'connector/install-failed';
+      results.push({
+        ...base, state: 'failed', code,
+        message: error instanceof Error && error.message ? error.message : '连接器安装失败，请稍后重试。',
+      });
+    }
+  }
+  return results;
+}
+
 async function dispatch(ctx: Context, manager: SkillManagementService, marketService: () => SkillMarket | undefined, listingService: () => SkillListing | undefined, rawEndpoint: unknown, payload: unknown, signal: AbortSignal): Promise<ConnectionRpcResult<unknown>> {
   if (typeof rawEndpoint !== 'string') return fail('skill/invalid-request', '技能管理操作无效。');
   const endpoint = rawEndpoint as SkillManagementEndpoint;
@@ -479,12 +552,19 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
       if (refresh !== undefined && typeof refresh !== 'boolean') return fail('skill/invalid-request', '技能市场索引请求参数无效。');
       return ok(await market().index(signal, refresh === true));
     }
+    if (endpoint === 'market-dependency-plan' && typeof record(payload)?.id === 'string' && (record(payload)?.id as string).trim()) {
+      return ok(await market().dependencyPlan(record(payload)?.id as string, signal));
+    }
     if (endpoint === 'market-install' && typeof record(payload)?.id === 'string' && (record(payload)?.id as string).trim()) {
       const id = record(payload)?.id as string;
       const meta = { action: 'install', assetType: 'skill', assetId: id.trim() } as const;
       return ok(await auditedWrite(ctx, meta, async () => {
         await requireAsset(ctx, 'skill', id.trim());
         return market().install(id, signal);
+      }).then(async result => {
+        // MCP 是独立资产：其失败只进入 dependencies，不能把已成功的技能审计改记为失败。
+        const dependencies = await installSkillMcpDependencies(ctx, market, id, signal);
+        return dependencies.length ? { ...result, dependencies } : result;
       }));
     }
     // 详情页说明：宿主下载附件并取出 SKILL.md 正文（md 直读，zip 解包）。

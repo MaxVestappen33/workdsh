@@ -7,6 +7,7 @@ import {
   SkillMarketClient, SkillMarketRequestError, clientBuiltinSlugs, readSkillFile, skillDocumentText, stagedNameOf, streamSkillFile,
   type SkillMarketAuthorized, type SkillMarketBackend, type SkillMarketDocument, type SkillMarketInstallResult,
   type SkillMarketItem, type SkillMarketPage, type SkillMarketPaths, type SkillMarketQuery, type SkillScene,
+  type SkillDependencyPlan, type SkillMcpDependency, type SkillMcpMarket,
 } from '../market.js';
 import type { SkillInstallScope } from '../shared.js';
 import { ASSET_SIGNATURE_REASONS, verifyAssetSignature, type AssetSignatureEnvelope } from 'workdsh-asset-signature';
@@ -96,6 +97,8 @@ export interface SkillMarket {
    * 返回技能包内声明的技能名与实际落地状态。
    */
   install(id: string, signal?: AbortSignal): Promise<SkillMarketInstallResult>;
+  /** 安装前确认清单：解析技能 mcp_ids 对应的 MCP 与本机状态，不执行写操作。 */
+  dependencyPlan(id: string, signal?: AbortSignal): Promise<SkillDependencyPlan>;
   /** 卸载上报：本机卸载完成后调用，上报失败不阻断卸载，结果通过 reported 暴露。 */
   uninstall(target: SkillMarketUninstall, signal?: AbortSignal): Promise<SkillMarketUninstallResult>;
   /** 详情页展示用的附件信息与正文（md 全文，zip 解出其中的 SKILL.md）。 */
@@ -224,7 +227,7 @@ export class SkillMarketService extends Service implements SkillMarket {
   }
 
   /**
-   * 安装到本机：
+   * 安装技能本体：
    * 1）取条目附件（fjxxList 第一条）并下载到暂存区，缺少附件时按约定拒绝安装；
    * 2）验签开关开启时取后台资产签名，用服务端 files 重建载荷，与暂存区逐文件比对并做
    *    Ed25519 验签；任一步失败都拒绝安装并上报审计，磁盘上不会留下资产。开关关闭时
@@ -235,6 +238,63 @@ export class SkillMarketService extends Service implements SkillMarket {
    * 5）安装清单写完后上报「资产操作记录」：成功与失败复用同一个 eventId，上报失败只记日志。
    *    本机已有同名技能时按已安装处理（不覆盖其清单），也不上报 install，避免后台重复计数。
    */
+  /** 读取市场条目；确认弹窗与正式安装都以宿主缓存中的同一份 mcpIds 为准。 */
+  private requiredItem(id: string): SkillMarketItem {
+    const key = id.trim();
+    if (!key) throw new SkillMarketRequestError('skill/market-rejected', '缺少技能标识，无法安装。');
+    const item = this.client?.item(key);
+    if (!item) throw new SkillMarketRequestError('skill/market-item-unknown', '市场条目信息已失效，请刷新技能市场后重试。');
+    return item;
+  }
+
+  /** 可选连接器市场：插件未安装或旧版本不支持依赖查询时返回 undefined。 */
+  private mcpMarket(): SkillMcpMarket | undefined {
+    try {
+      const service = this.ctx.reflect.get('workdshConnectorMarket') as SkillMcpMarket | undefined;
+      return service && typeof service.dependencyPlan === 'function' && typeof service.install === 'function' ? service : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async dependencyPlan(id: string, signal?: AbortSignal): Promise<SkillDependencyPlan> {
+    let item: SkillMarketItem;
+    try {
+      item = this.requiredItem(id);
+    } catch (cause) {
+      // 宿主重启或当前筛选页未缓存该条目时，拉一次授权索引回填完整条目。
+      await this.index(signal, true);
+      item = this.requiredItem(id);
+    }
+    const dependencies = await this.resolveMcpDependencies(item.mcpIds, signal);
+    return {
+      skill: {
+        id: item.id, title: item.title, slug: item.slug,
+        ...(item.version ? { version: item.version } : {}),
+      },
+      dependencies,
+    };
+  }
+
+  /** 依赖查询失败不能让技能本体无法安装：无法逐项解析的 ID 显示为 unresolved。 */
+  private async resolveMcpDependencies(ids: readonly string[], signal?: AbortSignal): Promise<readonly SkillMcpDependency[]> {
+    const originIds = [...new Set(ids.map(id => id.trim()).filter(Boolean))];
+    if (!originIds.length) return [];
+    const market = this.mcpMarket();
+    if (!market) {
+      return originIds.map(originId => ({
+        originId, title: `MCP ${originId}`, state: 'unresolved' as const,
+        code: 'connector/market-unavailable', message: '当前环境未接入连接器市场，无法自动安装该依赖。',
+      }));
+    }
+    try {
+      return await market.dependencyPlan(originIds, signal);
+    } catch (cause) {
+      const message = cause instanceof Error && cause.message ? cause.message : '连接器依赖解析失败。';
+      return originIds.map(originId => ({ originId, title: `MCP ${originId}`, state: 'unresolved' as const, message }));
+    }
+  }
+
   async install(id: string, signal?: AbortSignal): Promise<SkillMarketInstallResult> {
     const key = id.trim();
     if (!key) throw new SkillMarketRequestError('skill/market-rejected', '缺少技能标识，无法安装。');

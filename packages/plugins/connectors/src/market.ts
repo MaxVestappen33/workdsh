@@ -104,6 +104,11 @@ export interface MarketQuery {
   readonly scene?: string;
   /** 关键词：下发为列表接口的 `keyword` 参数；为空表示不筛选。 */
   readonly keyword?: string;
+  /**
+   * 按市场条目主键批量查询：下发为 `ids`（英文逗号连接），后台按 IN 精确匹配。
+   * 用于解析技能关联连接器，避免翻页拉全量；缺省表示不按 ID 筛选。
+   */
+  readonly ids?: readonly string[];
   /** 授权状态：下发为 `authStatus`（Y 已授权、N 未授权）；缺省表示不筛选。 */
   readonly authStatus?: 'Y' | 'N';
   /** 授权申请状态：下发为 `applyStatus`；缺省表示不筛选。 */
@@ -353,12 +358,18 @@ export class ConnectorMarketClient {
     // 因此分类下发 bizScene（分类字典的 value），关键词下发 keyword；两者为空时不下发，
     // 避免与「全部 / 未输入」混淆。分页是服务端能力，pageNo/pageSize 逐页取数。
     // 排序参数（column/order）按要求不再下发，顺序由后台决定；_t 仅用于防缓存。
-    const page = input.page && input.page > 0 ? Math.trunc(input.page) : 1;
+    // 按 ID 批量查询时固定第一页，并把每页条数设为 ID 数量，避免后台默认分页截断结果。
+    const idList = [...new Set((input.ids ?? []).map(id => id.trim()).filter(Boolean))];
+    const page = idList.length ? 1 : input.page && input.page > 0 ? Math.trunc(input.page) : 1;
+    const pageSize = idList.length
+      ? idList.length
+      : input.pageSize && input.pageSize > 0 ? Math.trunc(input.pageSize) : MARKET_LIST_PAGE_SIZE;
     const query = new URLSearchParams({
       pageNo: String(page),
-      pageSize: String(input.pageSize && input.pageSize > 0 ? Math.trunc(input.pageSize) : MARKET_LIST_PAGE_SIZE),
+      pageSize: String(pageSize),
       _t: String(Date.now()),
     });
+    if (idList.length) query.set('ids', idList.join(','));
     const scene = text(input.scene);
     if (scene) query.set('bizScene', scene);
     const keyword = text(input.keyword);

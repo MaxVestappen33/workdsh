@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection/client';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-api-session-controller/client';
-import type { SkillMarketAuthorized, SkillMarketDocument, SkillMarketInstallResult, SkillMarketPage, SkillMarketQuery, SkillScene } from '../market.js';
+import type { SkillDependencyPlan, SkillMarketAuthorized, SkillMarketDocument, SkillMarketInstallResult, SkillMarketPage, SkillMarketQuery, SkillScene } from '../market.js';
 import type { AssetGateClientState } from 'workdsh-contracts';
 import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillBatchAction, SkillBatchResult, SkillCatalogSummary, SkillDependencyImpact, SkillInstallScope, SkillListingOptions, SkillListingPage, SkillListingQuery, SkillListingRequest, SkillMutationReceipt, SkillResourceWriteRequest, SkillWriteRequest, StagedSkillImport, TrashedSkillSummary } from '../shared.js';
 
@@ -68,7 +68,7 @@ async function call<T>(ctx: Context, endpoint: string, payload: unknown, signal?
 function timeoutOf(endpoint: string): number {
   if (endpoint === 'listing-submit') return 180_000;
   if (endpoint === 'market-install' || endpoint === 'market-document' || endpoint === 'commit-import') return 120_000;
-  if (endpoint === 'market-list' || endpoint === 'install-catalog') return 60_000;
+  if (endpoint === 'market-list' || endpoint === 'install-catalog' || endpoint === 'market-dependency-plan') return 60_000;
   return 30_000;
 }
 
@@ -110,7 +110,9 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     marketCategories: () => invoke<readonly SkillScene[]>('market-categories', {}),
     /** 全量授权技能索引：本地技能的业务场景标签与内置属性按标识匹配这份数据；refresh 跳过宿主缓存。 */
     marketIndex: (refresh?: boolean) => invoke<readonly SkillMarketAuthorized[]>('market-index', refresh === undefined ? {} : { refresh }),
-    /** 安装到本机：宿主下载市场附件后走官方导入链路（共享范围），返回技能名与落地状态。 */
+    /** 安装前依赖清单：只查询，不写本机；失败时调用方降级为原一键安装。 */
+    marketDependencyPlan: (id: string) => invoke<SkillDependencyPlan>('market-dependency-plan', { id }),
+    /** 安装到本机：宿主下载市场附件后走官方导入链路（共享范围），并逐个级联安装关联 MCP。 */
     marketInstall: (id: string) => invoke<SkillMarketInstallResult>('market-install', { id }),
     /** 详情页说明：附件信息与 SKILL.md 正文（zip 附件由宿主解包）。 */
     marketDocument: (id: string) => invoke<SkillMarketDocument>('market-document', { id }),
