@@ -53,6 +53,15 @@ export class CloudConnectionError extends CloudRequestError {
 /** 列表/配额要尽快给出连接状态，避免后台挂起时界面长时间停在加载中。 */
 const LIST_TIMEOUT_MS = 15_000;
 const ACTION_TIMEOUT_MS = 20_000;
+/** 预览要下载完整文件，大文件给足超时。 */
+const PREVIEW_TIMEOUT_MS = 120_000;
+
+const decodeBase64 = (value: string): Uint8Array => {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+};
 
 const invoke = async <T>(action: string, payload: object, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> => {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -135,6 +144,12 @@ export function createCloudLibraryClient(lifetime?: AbortSignal) {
     /** 批量软删除；接口未升级时抛 `cloud/endpoint-missing`。 */
     deleteFiles: (fileIds: readonly string[]) => call<CloudResourceBatchDeleteValue>('resource-batch-delete', { fileIds }),
     downloadUrl: async (fileId: string) => (await call<{ url: string }>('resource-download', { fileId })).url,
+    /** 预览：Host 下载云端文件并返回字节；超过预览上限时抛 `cloud/preview-too-large`。 */
+    readOriginal: async (fileId: string, signal?: AbortSignal) =>
+      decodeBase64((await call<{ base64: string }>('resource-original', { fileId }, signal, PREVIEW_TIMEOUT_MS)).base64),
+    /** 检索文本预览：Host 下载并转换 docx/pptx/xlsx，不依赖 Office 插件。 */
+    readText: (fileId: string, name: string, signal?: AbortSignal) =>
+      call<{ markdown: string; warnings: readonly string[] }>('resource-text', { fileId, name }, signal, PREVIEW_TIMEOUT_MS),
     /** 手动上传本地文件到资料库（source=library），逐个文件调用。 */
     uploadFile: (file: File, options: CloudUploadOptions = {}) => uploadWithProgress(file, mergeSignal(lifetime, options.signal), options),
   };

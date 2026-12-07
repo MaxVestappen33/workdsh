@@ -1,17 +1,54 @@
 /** 资料库左侧「云端资料库」视图：表格列表、搜索、来源筛选、排序、分页、下载、重命名、删除、手动上传与配额。 */
 import { useEffect, useRef, useState } from 'react';
-import { Button, Select, TongyunConfirmModal, TongyunDatePicker } from 'workdsh-ui';
+import { Button, Select, TongyunConfirmModal, TongyunDatePicker, TongyunTagSingle } from 'workdsh-ui';
+import type { LibraryAssetKind, LibraryOriginalPreviewRegistry } from 'workdsh-contracts/library';
 import type {
   CloudResourceFile, CloudResourceListValue, CloudResourceQuotaValue, CloudResourceSortField, CloudResourceSourceFilter,
 } from '../cloud/contract.js';
-import { CLOUD_LIBRARY_LIMITS } from '../cloud/limits.js';
+import { CLOUD_LIBRARY_LIMITS, CLOUD_PREVIEW_BYTES, cloudMediaType } from '../cloud/limits.js';
 import { CloudConnectionError, type CloudLibraryClient } from './cloud-client.js';
+import { MarkdownDocument } from './markdown.js';
 import { SearchField } from './SearchField.js';
 
 const PAGE_SIZE = 20;
 
 /** 单文件上限与 Host/后台保持一致。 */
 const SINGLE_FILE_LIMIT = CLOUD_LIBRARY_LIMITS.singleFileBytes;
+
+/** 纯文本预览最多渲染这么多字符，超出后提示下载查看，避免超大日志拖垮界面。 */
+const PREVIEW_TEXT_LIMIT = 2_000_000;
+
+/** 可直接按文本预览的扩展名；HTML、Markdown、图片与 Office 另有专门分支。 */
+const TEXT_EXTENSIONS = new Set([
+  'txt', 'csv', 'tsv', 'json', 'log', 'xml', 'yml', 'yaml', 'ini', 'conf', 'sql',
+  'ts', 'tsx', 'js', 'jsx', 'css', 'py', 'java', 'go', 'rs', 'sh', 'md', 'markdown', 'html', 'htm',
+]);
+
+type PreviewKind = 'markdown' | 'text' | 'html' | 'pdf' | 'image' | 'office' | 'converted' | 'none';
+
+const IMAGE_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', svg: 'image/svg+xml',
+};
+
+/** 预览分流：本地资料库能预览的类型之外，云端额外支持图片，压缩包/音视频统一提示下载。 */
+function previewKindOf(file: CloudResourceFile, canOpen: (kind: LibraryAssetKind) => boolean): PreviewKind {
+  const extension = extensionOf(file.name);
+  const mimeType = file.mimeType.toLowerCase();
+  if (extension === 'md' || extension === 'markdown' || mimeType === 'text/markdown') return 'markdown';
+  if (extension === 'html' || extension === 'htm' || mimeType === 'text/html') return 'html';
+  if (extension === 'pdf' || mimeType === 'application/pdf') return 'pdf';
+  if ((extension === 'docx' || extension === 'pptx' || extension === 'xlsx') && canOpen(extension as LibraryAssetKind)) return 'office';
+  if (extension === 'docx' || extension === 'pptx' || extension === 'xlsx') return 'converted';
+  if (mimeType.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(extension)) return 'image';
+  if (TEXT_EXTENSIONS.has(extension) || mimeType.startsWith('text/')) return 'text';
+  return 'none';
+}
+
+/** HTML 预览必须在隔离 iframe 中运行：禁止联网、禁止嵌入其他页面。 */
+function isolatedHtml(source: string) {
+  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; media-src data: blob:; font-src data:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; connect-src \'none\'; frame-src \'none\';">';
+  return /<head(?:\s[^>]*)?>/i.test(source) ? source.replace(/<head(?:\s[^>]*)?>/i, match => `${match}${policy}`) : `${policy}${source}`;
+}
 
 /** datetime-local 的 `YYYY-MM-DDTHH:mm[:ss]` 转后台要求的 `yyyy-MM-dd HH:mm:ss`。 */
 const backendTime = (value: string): string => {
@@ -76,9 +113,15 @@ function tileLabel(file: CloudResourceFile): string {
 }
 
 const messageOf = (cause: unknown, fallback: string) => cause instanceof Error && cause.message ? cause.message : fallback;
+/** 附件读取阶段的错误文案：预览上限在这里转换成“无法添加到对话”。 */
+const attachmentErrorText = (cause: unknown): string => {
+  const raw = cause instanceof Error ? cause.message : '';
+  if (raw === 'cloud/preview-too-large') return '文件超过 50MB，无法添加到对话，请下载后查看。';
+  return messageOf(cause, '读取失败，请稍后重试。');
+};
 
 /** 云端资料库整块视图；未登录账号或后台不可达时整块置灰并给出明确提示。 */
-export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
+export function CloudResourcesView({ cloud, previewRegistry, startConversationWithUploads }: { cloud: CloudLibraryClient; previewRegistry: LibraryOriginalPreviewRegistry; startConversationWithUploads: (files: File[]) => Promise<void> }) {
   const [state, setState] = useState<CloudResourceListValue>();
   const [quota, setQuota] = useState<CloudResourceQuotaValue>();
   const [loading, setLoading] = useState(true);
@@ -90,7 +133,6 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
   const [fileType, setFileType] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
-  const [selectMode, setSelectMode] = useState(false);
   const [page, setPage] = useState(1);
   const [sortKey, setSortKey] = useState<SortKey>('uploadedAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
@@ -109,6 +151,18 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
   const selectAllRef = useRef<HTMLInputElement>(null);
   const pickedFiles = useRef(new Map<string, File>());
   const taskSeq = useRef(0);
+  const [preview, setPreview] = useState<{ file: CloudResourceFile; kind: PreviewKind }>();
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [previewText, setPreviewText] = useState('');
+  const [previewWarnings, setPreviewWarnings] = useState<readonly string[]>([]);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewOffice, setPreviewOffice] = useState<{ file: CloudResourceFile; kind: 'docx' | 'pptx' | 'xlsx'; bytes: Uint8Array }>();
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const previewRequest = useRef<AbortController | undefined>(undefined);
+  const importRequest = useRef<AbortController | undefined>(undefined);
+  const officeHost = useRef<HTMLDivElement>(null);
 
   /** 排序、筛选、分页全部交给后台，界面按返回结果直接渲染。 */
   const load = async (
@@ -144,6 +198,21 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
   };
 
   useEffect(() => { void load(1, '', 'all', 'uploadedAt', 'desc'); }, []);
+  useEffect(() => () => { previewRequest.current?.abort(); importRequest.current?.abort(); }, []);
+  useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
+  useEffect(() => {
+    if (!previewOffice || !officeHost.current) return;
+    let dispose = () => {};
+    let active = true;
+    void previewRegistry.mount(officeHost.current, {
+      name: previewOffice.file.name,
+      kind: previewOffice.kind,
+      bytes: previewOffice.bytes,
+    }).then(next => { if (active) dispose = next; else next(); }).catch(() => {
+      if (active) setPreviewError('系统文件预览暂时不可用，请下载后查看。');
+    });
+    return () => { active = false; dispose(); };
+  }, [previewOffice, previewRegistry]);
 
   const search = (nextSource = source) => {
     setQuery(input); setSource(nextSource);
@@ -159,11 +228,6 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
     setStartTime(from); setEndTime(to);
     void load(1, query, source, sortKey, sortDirection, fileType, from, to);
   };
-  const toggleSelectMode = () => {
-    if (selectMode) setSelected(new Set());
-    setSelectMode(!selectMode);
-  };
-
   /** 切换排序：换了列默认降序，同列再点则升降切换；页码回到第 1 页并重新请求后台。 */
   const changeSort = (key: SortKey) => {
     const direction: SortDirection = key === sortKey ? (sortDirection === 'asc' ? 'desc' : 'asc') : 'desc';
@@ -186,6 +250,66 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
       setError(messageOf(cause, '获取下载地址失败。'));
     } finally {
       setDownloading('');
+    }
+  };
+
+  const closePreview = () => {
+    previewRequest.current?.abort();
+    previewRequest.current = undefined;
+    setPreviewExpanded(false);
+    setPreview(undefined);
+    setPreviewLoading(false);
+    setPreviewError('');
+    setPreviewText('');
+    setPreviewWarnings([]);
+    setPreviewUrl('');
+    setPreviewOffice(undefined);
+  };
+
+  /** 右侧预览：按扩展名分流；字节经 Host 读取，超过 50MB 或不可预览时给出明确提示。 */
+  const openPreview = async (file: CloudResourceFile) => {
+    previewRequest.current?.abort();
+    const kind = previewKindOf(file, value => previewRegistry.canOpen(value));
+    setPreview({ file, kind });
+    setPreviewLoading(false);
+    setPreviewError('');
+    setPreviewText('');
+    setPreviewWarnings([]);
+    setPreviewUrl('');
+    setPreviewOffice(undefined);
+    if (kind === 'none') return;
+    if (file.size > CLOUD_PREVIEW_BYTES) {
+      setPreviewError('文件超过 50MB，暂不支持在线预览，请下载后查看。');
+      return;
+    }
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    setPreviewLoading(true);
+    try {
+      if (kind === 'converted') {
+        const converted = await cloud.readText(file.fileId, file.name, controller.signal);
+        if (controller.signal.aborted) return;
+        setPreviewWarnings(converted.warnings);
+        setPreviewText(converted.markdown.length > PREVIEW_TEXT_LIMIT ? `${converted.markdown.slice(0, PREVIEW_TEXT_LIMIT)}\n\n[内容过长，已截断；请下载后查看完整文件。]` : converted.markdown);
+        return;
+      }
+      const bytes = await cloud.readOriginal(file.fileId, controller.signal);
+      if (controller.signal.aborted) return;
+      if (kind === 'pdf') {
+        setPreviewUrl(URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' })));
+      } else if (kind === 'image') {
+        const mimeType = IMAGE_MIME[extensionOf(file.name)] ?? (file.mimeType.startsWith('image/') ? file.mimeType : 'application/octet-stream');
+        setPreviewUrl(URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType })));
+      } else if (kind === 'office') {
+        setPreviewOffice({ file, kind: extensionOf(file.name) as 'docx' | 'pptx' | 'xlsx', bytes });
+      } else {
+        const decoded = new TextDecoder().decode(bytes);
+        setPreviewText(decoded.length > PREVIEW_TEXT_LIMIT ? `${decoded.slice(0, PREVIEW_TEXT_LIMIT)}\n\n[内容过长，已截断；请下载后查看完整文件。]` : decoded);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setPreviewError(messageOf(cause, '读取云端文件失败，请稍后重试。'));
+    } finally {
+      if (!controller.signal.aborted) setPreviewLoading(false);
     }
   };
 
@@ -244,6 +368,64 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
     return next;
   });
   const openBatchDelete = () => { setDeleteError(''); setDeleteResult(undefined); setConfirmDelete(true); };
+
+  /** 把云端文件读成浏览器文件后直接挂到新会话输入框，不做格式校验。 */
+  const addFilesToConversation = async (files: CloudResourceFile[]): Promise<boolean> => {
+    if (!files.length || importing) return false;
+    importRequest.current?.abort();
+    const controller = new AbortController();
+    importRequest.current = controller;
+    setError('');
+    setImporting(true);
+    try {
+      const uploads: File[] = [];
+      const failed: Array<{ fileId: string; name: string; message: string }> = [];
+      for (const file of files) {
+        try {
+          const bytes = await cloud.readOriginal(file.fileId, controller.signal);
+          const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          uploads.push(new File([buffer], file.name, { type: file.mimeType || cloudMediaType(file.name) || 'application/octet-stream' }));
+        } catch (cause) {
+          if (controller.signal.aborted) return false;
+          failed.push({ fileId: file.fileId, name: file.name, message: attachmentErrorText(cause) });
+        }
+      }
+      if (controller.signal.aborted) return false;
+      if (uploads.length) await startConversationWithUploads(uploads);
+      if (failed.length) {
+        setSelected(new Set(failed.map(row => row.fileId)));
+        const detail = failed.slice(0, 3).map(row => `${row.name}：${row.message}`).join('；');
+        setError(`已添加 ${uploads.length} 个，${failed.length} 个未添加${detail ? `（${detail}${failed.length > 3 ? ' 等' : ''}）` : ''}。`);
+        return false;
+      }
+      setSelected(new Set());
+      return true;
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(messageOf(cause, '添加到对话失败，请稍后重试。'));
+      return false;
+    } finally {
+      if (!controller.signal.aborted) setImporting(false);
+    }
+  };
+
+  const addSelectedToConversation = () => addFilesToConversation(selectedItems);
+
+  /** 预览弹窗内添加失败时关闭弹窗，让顶部错误提示可见。 */
+  const addPreviewToConversation = async () => {
+    if (!preview || importing) return;
+    if (!await addFilesToConversation([preview.file])) closePreview();
+  };
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      if (previewExpanded) setPreviewExpanded(false); else closePreview();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [preview, previewExpanded]);
   const submitBatchDelete = async () => {
     if (deleting || selectedItems.length === 0) return;
     const ids = selectedItems.map(file => file.fileId);
@@ -252,7 +434,6 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
       const result = await cloud.deleteFiles(ids);
       setDeleteResult(result);
       setSelected(new Set());
-      setSelectMode(false);
       await load(1, query, source, sortKey, sortDirection);
     } catch (cause) {
       setDeleteError(messageOf(cause, '批量删除失败。'));
@@ -377,10 +558,13 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
           <button type="button" className="wd-cloud-action-btn" disabled={uploading} onClick={() => fileInput.current?.click()}>
             {uploading ? '上传中…' : '上传文件'}
           </button>
-          <button type="button" className="wd-cloud-action-btn" disabled={uploading || loading} onClick={toggleSelectMode}>
-            {selectMode ? '退出选择' : '批量删除'}
-          </button>
-          {selectMode && selected.size > 0 ? <button type="button" className="wd-cloud-action-btn" disabled={deleting} onClick={openBatchDelete}>删除选中 ({selected.size})</button> : null}
+          {/* 禁用按钮不触发原生 title，改用包裹层的 CSS 提示。 */}
+          <span className="wd-cloud-action-wrap" data-tip={selected.size === 0 ? '请先选择文件' : undefined}>
+            <button type="button" className="wd-cloud-action-btn" disabled={selected.size === 0 || importing || deleting || uploading} onClick={() => void addSelectedToConversation()}>{importing ? '正在添加…' : `添加到新对话 (${selected.size})`}</button>
+          </span>
+          <span className="wd-cloud-action-wrap" data-tip={selected.size === 0 ? '请先选择文件' : undefined}>
+            <button type="button" className="wd-cloud-action-btn" disabled={selected.size === 0 || deleting || importing} onClick={openBatchDelete}>删除选中 ({selected.size})</button>
+          </span>
         </div>
         <div className="wd-library-filters">
           <label className="wd-cloud-field">
@@ -429,7 +613,7 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
             <table className="wd-cloud-table" data-workdsh-cloud-table>
               <thead>
                 <tr>
-                  {selectMode ? <th className="col-check">
+                  <th className="col-check">
                     <input
                       ref={selectAllRef}
                       type="checkbox"
@@ -439,7 +623,7 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
                       aria-label="全选云端文件"
                       onChange={event => toggleAll(event.currentTarget.checked)}
                     />
-                  </th> : null}
+                  </th>
                   <th className="col-no">序号</th>
                   <th className="col-name">文件名</th>
                   <th className="col-type">类型</th>
@@ -455,7 +639,7 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
               </thead>
               <tbody>
                 {items.map((file, index) => <tr key={file.fileId} data-workdsh-cloud-file data-source={file.source}>
-                  {selectMode ? <td className="col-check">
+                  <td className="col-check">
                     <input
                       type="checkbox"
                       className="wd-cloud-check"
@@ -464,7 +648,7 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
                       aria-label={`选择 ${file.name}`}
                       onChange={event => toggleOne(file.fileId, event.currentTarget.checked)}
                     />
-                  </td> : null}
+                  </td>
                   <td className="col-no">{(page - 1) * PAGE_SIZE + index + 1}</td>
                   <td className="col-name">
                     <div className="wd-cloud-name">
@@ -498,6 +682,7 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
                         <button type="button" disabled={busy} onClick={() => setRenaming(undefined)}>取消</button>
                       </div>
                       : <div className="wd-cloud-row-actions">
+                        <button type="button" onClick={() => void openPreview(file)}>预览</button>
                         <button type="button" disabled={downloading === file.fileId} onClick={() => void download(file)}>{downloading === file.fileId ? '准备中…' : '下载'}</button>
                         <button type="button" onClick={() => beginRename(file)}>重命名</button>
                         <button type="button" className="danger" onClick={() => setRemoving(file)}>删除</button>
@@ -522,6 +707,45 @@ export function CloudResourcesView({ cloud }: { cloud: CloudLibraryClient }) {
           </div>
         </div> : null}
       </>}
+    {preview ? <div className="wd-cloud-preview-overlay" onClick={event => { if (event.target === event.currentTarget) closePreview(); }}>
+      <div className={`wd-cloud-preview${previewExpanded ? ' fullscreen' : ''}`} role="dialog" aria-modal="true" aria-label="云端文件预览" data-workdsh-cloud-preview>
+      <header className="wd-cloud-preview-head">
+        <div className="wd-cloud-preview-crumbs">
+          <span>云端资料库</span><b>/</b><strong title={preview.file.name}>{preview.file.name}</strong>
+        </div>
+        <div className="wd-cloud-preview-actions">
+          <button type="button" className="wd-cloud-tag-btn" onClick={() => setPreviewExpanded(value => !value)}>
+            <TongyunTagSingle tone="blue">{previewExpanded ? '退出全屏' : '全屏'}</TongyunTagSingle>
+          </button>
+          <button type="button" className="wd-cloud-tag-btn" disabled={downloading === preview.file.fileId} onClick={() => void download(preview.file)}>
+            <TongyunTagSingle tone="cyan">{downloading === preview.file.fileId ? '准备中…' : '下载'}</TongyunTagSingle>
+          </button>
+          <button type="button" className="wd-cloud-tag-btn" disabled={importing} onClick={() => void addPreviewToConversation()}>
+            <TongyunTagSingle tone="green">{importing ? '添加中…' : '添加到新会话'}</TongyunTagSingle>
+          </button>
+          <button type="button" className="wd-cloud-preview-close" aria-label="关闭预览" onClick={closePreview}>✕</button>
+        </div>
+      </header>
+      <div className="wd-cloud-preview-meta">
+        <span>{fileTypeLabel(preview.file)}</span>
+        <span>{formatBytes(preview.file.size)}</span>
+        <span>{formatTime(preview.file.uploadedAt)}</span>
+      </div>
+      <div className="wd-cloud-preview-body" data-kind={preview.kind}>
+        {previewLoading ? <div className="wd-cloud-preview-state">正在读取云端文件…</div>
+          : previewError ? <div className="wd-cloud-preview-state error">{previewError}</div>
+          : preview.kind === 'none' ? <div className="wd-cloud-preview-state">该类型暂不支持在线预览，请下载后查看。</div>
+          : preview.kind === 'pdf' && previewUrl ? <iframe className="wd-cloud-preview-frame" title={preview.file.name} src={previewUrl} />
+          : preview.kind === 'image' && previewUrl ? <div className="wd-cloud-preview-image"><img src={previewUrl} alt={preview.file.name} /></div>
+          : preview.kind === 'html' ? <iframe className="wd-cloud-preview-frame" title={preview.file.name} sandbox="allow-scripts" srcDoc={isolatedHtml(previewText)} />
+          : preview.kind === 'office' ? <div ref={officeHost} className="wd-cloud-preview-office" />
+          : preview.kind === 'converted' ? <div className="wd-cloud-preview-paper"><div className="wd-cloud-preview-note">Office 原始预览不可用，显示检索文本</div>{previewWarnings.map(warning => <div key={warning} className="wd-library-conversion-warning" role="note">{warning}</div>)}<pre className="wd-cloud-preview-text">{previewText}</pre></div>
+          : preview.kind === 'markdown' ? <div className="wd-cloud-preview-paper"><MarkdownDocument content={previewText} /></div>
+          : preview.kind === 'text' ? <div className="wd-cloud-preview-paper"><pre className="wd-cloud-preview-text">{previewText}</pre></div>
+          : null}
+      </div>
+      </div>
+    </div> : null}
     <TongyunConfirmModal
       open={confirmDelete}
       label="删除云端文件"

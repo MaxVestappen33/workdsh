@@ -33,6 +33,12 @@ export function readCloudLibraryLimits(): CloudLibraryLimits {
  */
 export const CLOUD_LIBRARY_CHUNK_BYTES = 2 * 1024 * 1024
 
+/**
+ * 在线预览单文件上限。云端允许 200 MiB，但预览要把字节经 Host 转成 base64
+ * 送进渲染层，超过该阈值只提供下载，避免大文件拖垮界面。
+ */
+export const CLOUD_PREVIEW_BYTES = 50 * 1024 * 1024
+
 /** 后台接口路径缺省值；部署可通过 workdsh-app.json 的 server 段覆盖。 */
 export interface CloudLibraryPaths {
   /** 单文件上传（multipart）；后台当前没有分片接口。 */

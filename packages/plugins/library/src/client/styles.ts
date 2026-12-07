@@ -43,6 +43,10 @@ ${controlsCss}
 .wd-cloud-toolbar button.wd-cloud-action-btn{display:inline-flex;align-items:center;justify-content:center;height:36px;padding:0 14px;border:1px solid #101828;border-radius:8px;background:#101828;color:#fff;font:inherit;font-size:13px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;vertical-align:middle}
 .wd-cloud-toolbar button.wd-cloud-action-btn:hover:not(:disabled){background:#1d2939;border-color:#1d2939}
 .wd-cloud-toolbar button.wd-cloud-action-btn:disabled{opacity:.5;cursor:not-allowed}
+.wd-cloud-action-wrap{position:relative;display:inline-flex;vertical-align:middle}
+.wd-cloud-action-wrap button:disabled{pointer-events:none}
+.wd-cloud-action-wrap[data-tip]::after{content:attr(data-tip);position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:30;padding:6px 9px;border-radius:6px;background:rgba(16,24,40,.94);color:#fff;font-size:12px;font-weight:400;line-height:1.3;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease;box-shadow:0 6px 18px rgba(16,24,40,.18)}
+.wd-cloud-action-wrap[data-tip]:hover::after{opacity:1}
 .wd-cloud-field{display:inline-flex;align-items:center;gap:6px}
 /* 覆盖 .wd-library-filters label 的边框，让 label 与「上传时间：」一致。 */
 .wd-cloud-view .wd-library-filters label.wd-cloud-field{border:0;background:transparent;padding:0;gap:6px}
@@ -124,6 +128,48 @@ ${controlsCss}
 .wd-cloud-pager button:disabled{opacity:.45;cursor:not-allowed}
 .wd-cloud-pager-slot{display:inline-flex;align-items:center;gap:5px}
 .wd-cloud-pager-gap{color:var(--dsw-alias-label-tertiary);padding:0 2px}
+.wd-cloud-preview-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,20,35,.46)}
+.wd-cloud-preview{width:min(1040px,94vw);height:min(80vh,820px);display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-base);overflow:hidden;box-shadow:0 24px 60px rgba(8,12,30,.28)}
+.wd-cloud-preview.fullscreen{width:calc(100vw - 32px);height:calc(100vh - 32px)}
+.wd-cloud-preview-head{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.wd-cloud-preview-crumbs{display:flex;align-items:center;gap:6px;min-width:0;color:var(--dsw-alias-label-tertiary);font-size:12px}
+.wd-cloud-preview-crumbs>b{font-weight:400}
+.wd-cloud-preview-crumbs>strong{color:var(--dsw-alias-label-primary);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wd-cloud-preview-actions{margin-left:auto;display:flex;align-items:center;gap:2px;flex:0 0 auto}
+.wd-cloud-preview-actions button:not(.wd-cloud-tag-btn){cursor:pointer;border:0;background:transparent;border-radius:6px;padding:5px 8px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.wd-cloud-preview-actions button:not(.wd-cloud-tag-btn):hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.wd-cloud-preview-actions button:disabled{opacity:.45;cursor:not-allowed}
+.wd-cloud-tag-btn{display:inline-flex;border:0;background:transparent;padding:0;border-radius:8px;cursor:pointer}
+.wd-cloud-tag-btn:disabled{cursor:not-allowed;opacity:.55}
+.wd-cloud-tag-btn .wd-tag-single{height:24px;padding:0 10px;font-size:12px;box-sizing:border-box}
+.wd-cloud-tag-btn:hover:not(:disabled) .wd-tag-single{filter:brightness(.96)}
+.wd-cloud-preview-close{font-size:14px;line-height:1}
+.wd-cloud-preview-meta{display:flex;flex-wrap:wrap;gap:10px;padding:7px 12px;border-bottom:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary);font-size:11.5px;background:var(--dsw-alias-bg-base)}
+.wd-cloud-preview-body{flex:1;min-height:0;max-height:none;overflow:auto;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column}
+.wd-cloud-preview-body[data-kind="pdf"],.wd-cloud-preview-body[data-kind="html"]{background:var(--dsw-alias-bg-base)}
+.wd-cloud-preview-frame{flex:1;width:100%;min-height:0;border:0;background:#fff}
+.wd-cloud-preview-office{flex:1;min-height:0;overflow:auto;background:#fff}
+.wd-cloud-preview-office>section{height:100%!important;min-height:0!important}
+.wd-cloud-preview-paper{padding:18px 20px;background:#fff;color:#272727;min-height:100%}
+.wd-cloud-preview-note{margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid #ececf0;color:#8a8f99;font-size:12px}
+.wd-cloud-preview-text{margin:0;white-space:pre-wrap;word-break:break-word;font:13px/1.8 "PingFang SC","Microsoft YaHei",sans-serif}
+.wd-cloud-preview-paper .wd-library-markdown{font-size:13.5px;line-height:1.8}
+.wd-cloud-preview-paper .wd-library-markdown h1{font-size:22px;margin:0 0 14px}
+.wd-cloud-preview-paper .wd-library-markdown h2{font-size:18px;margin:22px 0 10px}
+.wd-cloud-preview-paper .wd-library-markdown h3{font-size:15px;margin:18px 0 8px}
+.wd-cloud-preview-paper .wd-library-markdown h4,.wd-cloud-preview-paper .wd-library-markdown h5,.wd-cloud-preview-paper .wd-library-markdown h6{font-size:14px;margin:14px 0 6px}
+.wd-cloud-preview-paper .wd-library-markdown p{margin:0 0 12px}
+.wd-cloud-preview-paper .wd-library-markdown ul{padding-left:20px;margin:4px 0 14px}
+.wd-cloud-preview-paper .wd-library-markdown code{background:#f2f4f7;color:#bd3154}
+.wd-cloud-preview-paper .wd-library-markdown .md-code{background:#f7f8fa;color:#272727}
+.wd-cloud-preview-image{flex:1;display:flex;align-items:center;justify-content:center;padding:16px;min-height:0}
+.wd-cloud-preview-image img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;background:#fff;box-shadow:0 2px 10px rgba(16,24,40,.08)}
+.wd-cloud-preview-state{padding:42px 20px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:13px}
+.wd-cloud-preview-state.error{color:#b42318}
+@media(max-width:760px){
+ .wd-cloud-preview-overlay{padding:12px}
+ .wd-cloud-preview{width:100%;height:calc(100vh - 24px)}
+}
 
 
 

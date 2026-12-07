@@ -13,7 +13,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { ActorContext } from 'workdsh-contracts'
 import {
-  CLOUD_LIBRARY_ACCOUNT_PROVIDER, CLOUD_LIBRARY_CHUNK_BYTES, CLOUD_LIBRARY_DEFAULT_PATHS,
+  CLOUD_LIBRARY_ACCOUNT_PROVIDER, CLOUD_LIBRARY_CHUNK_BYTES, CLOUD_LIBRARY_DEFAULT_PATHS, CLOUD_PREVIEW_BYTES,
   CLOUD_RESOURCE_DEFAULT_PATHS, CLOUD_RESOURCE_SOURCE_CHAT, CLOUD_RESOURCE_SOURCE_LIBRARY, cloudMediaType,
   readCloudLibraryLimits,
   type CloudLibraryPaths, type CloudResourcePaths,
@@ -22,6 +22,7 @@ import {
   cloudLibraryDomainSpec, cloudLibraryRecordKey, cloudLibraryStateKey, cloudLibraryUsedBytes, type CloudLibraryState,
 } from './state.js'
 import { isCloudDisconnected, mapCloudError, parsePresentedActionUrl, type CloudError } from './coordinates.js'
+import { convertToMarkdown } from '../services/converters.js'
 import {
   normalizeResourceSortField, normalizeResourceSortOrder, normalizeResourceSourceFilter, parseCloudResourceBatchDelete,
   parseCloudResourceCheck, parseCloudResourcePage, parseCloudResourceQuota, parseCloudResourceUrl,
@@ -105,6 +106,13 @@ const cloudFileIds = (value: unknown): string[] => Array.isArray(value)
 
 /** 手动上传要允许 200MB 文件走完，默认 60 秒后台超时不够用。 */
 const CLOUD_UPLOAD_TIMEOUT_MS = 10 * 60_000
+
+/** 云端检索文本预览支持的格式：与本地资料库的轻量转换器对齐，不依赖 Office 插件。 */
+const convertiblePreviewKind = (name: string): 'docx' | 'pptx' | 'xlsx' | 'csv' | undefined => {
+  const dot = name.lastIndexOf('.')
+  const extension = dot >= 0 ? name.slice(dot).toLowerCase() : ''
+  return extension === '.docx' ? 'docx' : extension === '.pptx' ? 'pptx' : extension === '.xlsx' ? 'xlsx' : extension === '.csv' ? 'csv' : undefined
+}
 
 export class CloudLibraryService extends Service {
   static inject = ['storageDomain', 'workdshIdentity']
@@ -329,6 +337,56 @@ export class CloudLibraryService extends Service {
     const url = parseCloudResourceUrl(result)
     if (!url) throw new Error('cloud/backend-response-invalid')
     return url
+  }
+
+  /**
+   * 在线预览：Host 用签名地址下载云端文件，只把不超过预览上限的字节交给渲染层。
+   *
+   * 渲染层不直接请求对象存储，签名地址、超时和大小限制都留在 Host；
+   * 超过上限或下载失败时返回明确错误码，绝不返回截断内容冒充成功。
+   */
+  async readResourceOriginal(actor: ActorContext, input: unknown, signal?: AbortSignal): Promise<{ base64: string }> {
+    const fileId = text(record(input)?.fileId)
+    if (!fileId) throw new Error('cloud/invalid-request')
+    const bytes = await this.downloadResourceBytes(actor, fileId, CLOUD_PREVIEW_BYTES, 'cloud/preview-too-large', signal)
+    return { base64: Buffer.from(bytes).toString('base64') }
+  }
+
+  /**
+   * 云端检索文本预览：复用本地资料库的轻量转换器，不需要安装 Office 插件。
+   * 只返回检索文本和转换警告，图片、复杂排版不会包含在内。
+   */
+  async readResourceText(actor: ActorContext, input: unknown, signal?: AbortSignal): Promise<{ markdown: string; warnings: readonly string[] }> {
+    const body = record(input)
+    const fileId = text(body?.fileId)
+    const name = text(body?.name)
+    if (!fileId || !name) throw new Error('cloud/invalid-request')
+    const kind = convertiblePreviewKind(name)
+    if (!kind) throw new Error('cloud/unsupported-preview')
+    const bytes = await this.downloadResourceBytes(actor, fileId, CLOUD_PREVIEW_BYTES, 'cloud/preview-too-large', signal)
+    const converted = await convertToMarkdown(kind, bytes, signal)
+    return { markdown: converted.markdown, warnings: converted.warnings }
+  }
+
+  /** 下载云端文件字节；预览与文本转换共用，大小限制和超限错误码由调用方决定。 */
+  async downloadResourceBytes(actor: ActorContext, fileId: string, limitBytes: number, tooLargeCode: string, signal?: AbortSignal): Promise<Uint8Array> {
+    const backend = await this.requireBackend()
+    const result = await backend.get(this.resourcePaths.presignedUrl, { fileId }, signal)
+    const url = parseCloudResourceUrl(result)
+    if (!url) throw new Error('cloud/backend-response-invalid')
+    let response: Response
+    try {
+      response = await fetch(url, { signal })
+    } catch (cause) {
+      if (signal?.aborted) throw cause
+      throw new Error('cloud/backend-unreachable')
+    }
+    if (!response.ok) throw new Error(response.status === 404 ? 'cloud/resource-not-found' : 'cloud/backend-unreachable')
+    const declared = Number(response.headers.get('content-length') ?? '')
+    if (Number.isFinite(declared) && declared > limitBytes) throw new Error(tooLargeCode)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > limitBytes) throw new Error(tooLargeCode)
+    return bytes
   }
 
   async resourceQuota(actor: ActorContext, signal?: AbortSignal): Promise<CloudResourceQuotaValue> {

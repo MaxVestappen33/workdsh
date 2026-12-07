@@ -1,9 +1,10 @@
-import { Button, Textarea, Input, Select } from 'workdsh-ui';
+import { Button, Textarea, Input, Select, tongyunTagSingleCss } from 'workdsh-ui';
 import * as React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { LibraryAsset, LibraryAssetKind, LibraryDraft, LibraryOriginalPreviewInput, LibraryOriginalPreviewRegistry, LibrarySearchHit, LibraryTreeEntry } from 'workdsh-contracts/library';
 import { SearchField } from './SearchField.js';
+import { MarkdownDocument } from './markdown.js';
 import { Modal, TongyunConfirmModal } from 'workdsh-ui';
 import type { LibraryClient } from './management.js';
 import type { CloudLibraryClient } from './cloud-client.js';
@@ -11,7 +12,7 @@ import { CloudResourcesView } from './CloudResourcesView.js';
 import { consumeCloudLibraryView } from './cloud-store.js';
 import { libraryCss } from './styles.js';
 
-type Props = PropsRuntime<'main'> & InjectFace<{ management: LibraryClient; cloud: CloudLibraryClient; previewRegistry: LibraryOriginalPreviewRegistry; toggleNavigation: () => void; startConversation: (entry: LibraryTreeEntry) => Promise<void> }>;
+type Props = PropsRuntime<'main'> & InjectFace<{ management: LibraryClient; cloud: CloudLibraryClient; previewRegistry: LibraryOriginalPreviewRegistry; toggleNavigation: () => void; startConversation: (entries: LibraryTreeEntry[]) => Promise<void>; startConversationWithUploads: (files: File[]) => Promise<void> }>;
 type TreeRow = LibraryTreeEntry & { children?: TreeRow[] };
 type MenuState = { entry?: LibraryTreeEntry; x: number; y: number; create?: boolean; parentId?: string };
 type View = 'library' | 'search' | 'recent' | 'outputs' | 'cloud';
@@ -20,7 +21,7 @@ type ActionDialog = { kind: 'create-markdown' | 'create-text' | 'create-folder';
 
 const icon = (entry: LibraryTreeEntry) => entry.kind === 'folder' ? '📁' : entry.asset?.kind === 'pdf' ? 'PDF' : entry.asset?.kind === 'docx' ? 'W' : entry.asset?.kind === 'pptx' ? 'P' : entry.asset?.kind === 'html' ? '</>' : entry.asset?.kind === 'text' ? 'T' : 'M';
 
-export function LibraryPanel({ management, cloud, previewRegistry, toggleNavigation, startConversation }: Props) {
+export function LibraryPanel({ management, cloud, previewRegistry, toggleNavigation, startConversation, startConversationWithUploads }: Props) {
   const [tree, setTree] = useState<readonly TreeRow[]>([]);
   const [selected, setSelected] = useState<LibraryTreeEntry>();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -91,7 +92,7 @@ export function LibraryPanel({ management, cloud, previewRegistry, toggleNavigat
   const files = async (list: FileList | null) => { if (!list?.length) return; setBusy(true); try { for (const file of list) await management.importFile(file, uploadParent.current); await loadTree(); } catch (cause) { setError(cause instanceof Error ? cause.message : '导入文件失败。'); } finally { setBusy(false); uploadParent.current = undefined; if (upload.current) upload.current.value = ''; } };
   const remove = async (entry: LibraryTreeEntry) => { try { await management.remove(entry.id); if (selected?.id === entry.id) setSelected(undefined); await loadTree(); } catch (cause) { setError(cause instanceof Error ? cause.message : '删除失败。'); } };
   const rename = async (entry: LibraryTreeEntry, name: string) => { try { await management.rename(entry.id, name); if (selected?.id === entry.id) setSelected({ ...selected, name }); await loadTree(); } catch (cause) { setError(cause instanceof Error ? cause.message : '重命名失败。'); } };
-  const addToTask = async (entry: LibraryTreeEntry) => { setMenu(undefined); setError(''); try { await startConversation(entry); } catch (cause) { setError(cause instanceof Error ? cause.message : '新建对话失败。'); } };
+  const addToTask = async (entry: LibraryTreeEntry) => { setMenu(undefined); setError(''); try { await startConversation([entry]); } catch (cause) { setError(cause instanceof Error ? cause.message : '新建对话失败。'); } };
   const setStatus = async (entry: LibraryTreeEntry) => { if (!entry.asset) return; const status = entry.asset.status === 'disabled' ? 'active' : 'disabled'; try { const next = await management.setAssetStatus(entry.asset.id, status); if (selected?.id === entry.id) setSelected(next); await loadTree(); } catch (cause) { setError(cause instanceof Error ? cause.message : '更新状态失败。'); } };
   const entryPath = (entry: LibraryTreeEntry): string => { const names = [entry.name]; let parentId = entry.parentId; const seen = new Set<string>(); while (parentId && !seen.has(parentId)) { seen.add(parentId); const parent = findById(parentId); if (!parent) break; names.unshift(parent.name); parentId = parent.parentId; } return `我的资料 / ${names.join(' / ')}`; };
   const beginMove = (entry: LibraryTreeEntry) => { setMoving(entry); setFolderTargets([{ label: '我的资料（根目录）' }, ...allEntries.filter(row => row.kind === 'folder').map(row => ({ id: row.id, label: entryPath(row) }))]); };
@@ -126,13 +127,13 @@ export function LibraryPanel({ management, cloud, previewRegistry, toggleNavigat
   const Tree = ({ rows, depth = 0 }: { rows: readonly TreeRow[]; depth?: number }) => <>{rows.map(row => <React.Fragment key={row.id}><div className={`wd-library-tree-row${selected?.id === row.id ? ' selected' : ''}${row.asset?.status === 'disabled' ? ' disabled' : ''}`} style={{ paddingLeft: 12 + depth * 16 }} onClick={() => void open(row)}><button className="wd-library-disclosure" tabIndex={-1}>{row.kind === 'folder' ? (expanded.has(row.id) ? '⌄' : '›') : ''}</button><span className={`wd-library-kind kind-${row.asset?.kind ?? 'folder'}`}>{icon(row)}</span><span className="wd-library-name">{row.name}</span><button className="wd-library-more" aria-label={`${row.name} 更多操作`} onClick={event => showMenu(event, { entry: row })}>•••</button></div>{row.kind === 'folder' && expanded.has(row.id) ? <Tree rows={row.children ?? []} depth={depth + 1} /> : null}</React.Fragment>)}</>;
   const resultEntries = hits.map(hit => findById(hit.nodeId)).filter((row): row is LibraryTreeEntry => Boolean(row));
 
-  return <section className="wd-library"><style>{libraryCss}</style>
+  return <section className="wd-library"><style>{libraryCss + tongyunTagSingleCss}</style>
     <aside className="wd-library-sidebar"><header><button className="wd-library-nav-toggle" onClick={toggleNavigation}>☰</button><h1>资料库</h1></header><nav className="wd-library-nav"><button className={view === 'search' ? 'active' : ''} onClick={() => { setView('search'); setSelected(undefined); }}>{navIcons.search}<span>搜索</span></button><button className={view === 'recent' ? 'active' : ''} onClick={() => void runSearch('recent', '')}>{navIcons.recent}<span>最近</span></button><button className={view === 'outputs' ? 'active' : ''} onClick={() => void runSearch('outputs', '')}>{navIcons.outputs}<span>本地产物</span></button><button className={view === 'cloud' ? 'active' : ''} data-workdsh-cloud-nav onClick={() => { setView('cloud'); setSelected(undefined); }}>{navIcons.cloud}<span>云端资料库</span></button></nav><div className="wd-library-section-title"><span>我的资料</span><button aria-label="新建或导入" onClick={event => showMenu(event, { create: true })}>＋</button></div><div className="wd-library-tree" onClick={() => setView('library')}><Tree rows={tree} /></div><footer>本地资料库 · 仅当前设备</footer><input ref={upload} className="wd-library-upload" type="file" multiple accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx,.pptx,.csv,.xlsx" onChange={event => void files(event.currentTarget.files)} /></aside>
     <main className="wd-library-content">{notice ? <div className="wd-library-toast success">{notice}</div> : null}{error ? <div className="wd-library-toast error">{error}</div> : null}
       {selected ? <><header className="wd-library-document-header"><div><span>{entryPath(selected).replace(` / ${selected.name}`, '')}</span><b>/</b><strong>{selected.name}</strong>{selected.asset?.status === 'disabled' ? <em>已停用</em> : selected.revision?.conversionStatus === 'failed' ? <em>转换失败</em> : selected.revision?.conversionStatus === 'pending' ? <em>转换中</em> : null}</div><div className="wd-library-head-actions">{isEditable(selected) ? <Button onClick={() => void beginEdit()}>编辑</Button> : null}<button type="button" onClick={() => void downloadOriginal()}>下载</button><button type="button" aria-label="更多操作" onClick={event => showMenu(event, { entry: selected })}>•••</button></div></header><div className="wd-library-document-body" data-kind={selected.asset?.kind}>{selected.revision?.conversionWarnings.length ? <div className="wd-library-conversion-warning" role="note">{selected.revision.conversionWarnings.join(" ")}</div> : null}{selected.revision?.conversionStatus === 'failed' ? <div className="wd-library-conversion-warning">原件已安全保存，但检索文本转换失败，因此暂不可搜索。仍可预览或下载原件。</div> : null}{draft ? <div className="wd-library-editor"><div className="wd-library-editor-bar"><strong>编辑草稿</strong><span>发布后生成新的只读修订</span><Button onClick={() => setDraft(undefined)}>取消</Button><Button variant="primary" className="primary" onClick={() => void publishDraft()}>发布新版本</Button></div><div className="wd-library-diff"><section><b>当前修订</b><pre>{draft.content}</pre></section><section><b>草稿预览</b><pre>{draftContent}</pre></section></div><Textarea aria-label="草稿内容" value={draftContent} onChange={event => setDraftContent(event.currentTarget.value)} /></div> : selected.asset?.status === 'disabled' ? <div className="wd-library-state">这份资料已停用。重新启用后才能查看或用于任务。</div> : originalUrl ? <iframe className="wd-library-pdf" title={selected.name} src={originalUrl} /> : htmlPreview ? <iframe className="wd-library-html" title={selected.name} sandbox="allow-scripts" srcDoc={isolatedHtml(htmlPreview)} /> : officePreview ? <div ref={officeHost} className="wd-library-office-preview" /> : <article className={`wd-library-original ${selected.asset?.kind ?? ''}`}><div className="wd-library-meta">修订 {selected.revision?.number ?? 1} · {selected.asset?.kind === 'docx' || selected.asset?.kind === 'pptx' ? 'Office 原始预览不可用，显示检索文本' : '原始内容'}</div>{selected.asset?.kind === 'markdown' ? <MarkdownDocument content={content} /> : <pre>{content}</pre>}</article>}</div></>
       : view === 'search' ? <div className="wd-library-list-view"><h2>搜索</h2><form className="wd-search-form" onSubmit={event => { event.preventDefault(); void runSearch('search'); }}><SearchField autoFocus value={query} onChange={setQuery} placeholder="搜索资料名称和内容"/><Button type="submit" variant="primary">搜索</Button></form><div className="wd-library-filters"><Select aria-label="资料类型" value={searchKind} onChange={event => setSearchKind(event.currentTarget.value as LibraryAssetKind | '')}><option value="">全部类型</option><option value="markdown">Markdown</option><option value="text">TXT</option><option value="html">HTML</option><option value="pdf">PDF</option><option value="docx">Word</option><option value="pptx">PowerPoint</option><option value="csv">CSV</option><option value="xlsx">Excel</option></Select><Select aria-label="资料来源" value={searchSource} onChange={event => setSearchSource(event.currentTarget.value as LibraryAsset['source'] | '')}><option value="">全部来源</option><option value="upload">上传导入</option><option value="created">新建资料</option><option value="task">本地产物</option></Select><label>更新日期从 <Input type="date" value={searchAfter} onChange={event => setSearchAfter(event.currentTarget.value)} /></label></div>{busy ? <div className="wd-library-state">正在搜索…</div> : <ResultList rows={resultEntries} hits={hits} open={open} />}</div>
       : view === 'recent' || view === 'outputs' ? <div className="wd-library-list-view"><h2>{view === 'recent' ? '最近' : '本地产物'}</h2>{busy ? <div className="wd-library-state">正在读取…</div> : <ResultList rows={resultEntries} hits={hits} open={open} />}</div>
-      : view === 'cloud' ? <CloudResourcesView cloud={cloud} />
+      : view === 'cloud' ? <CloudResourcesView cloud={cloud} previewRegistry={previewRegistry} startConversationWithUploads={startConversationWithUploads} />
       : <div className="wd-library-welcome"><div className="wd-library-welcome-icon">▤</div><h2>我的资料</h2><p>从左侧选择资料，在这里查看原始内容。</p><Button onClick={event => showMenu(event, { create: true })}>新建或导入资料</Button></div>}
     </main>
     {menu ? <div className="wd-library-popover" style={{ left: menu.x, top: menu.y }} onClick={event => event.stopPropagation()}>{menu.create ? <><button type="button" onClick={() => { setDialog({ kind: 'create-markdown', parentId: menu.parentId, value: '未命名文档.md' }); setMenu(undefined); }}>新建文档（.md）</button><button type="button" onClick={() => { setDialog({ kind: 'create-text', parentId: menu.parentId, value: '未命名文本.txt' }); setMenu(undefined); }}>新建文本（.txt）</button><button type="button" onClick={() => { setDialog({ kind: 'create-folder', parentId: menu.parentId, value: '新建文件夹' }); setMenu(undefined); }}>新建文件夹</button><hr/><button type="button" onClick={() => { uploadParent.current = menu.parentId; upload.current?.click(); setMenu(undefined); }}>上传和导入</button></> : menu.entry ? <>{menu.entry.kind === 'folder' ? <><button type="button" onClick={event => showMenu(event, { create: true, parentId: menu.entry!.id })}>在此新建或导入</button><hr/></> : null}<button type="button" onClick={() => void addToTask(menu.entry!)}>添加到新对话</button><hr/><button type="button" onClick={() => { beginMove(menu.entry!); setMenu(undefined); }}>移动到…</button><button type="button" onClick={() => { setDialog({ kind: 'rename', entry: menu.entry!, value: menu.entry!.name }); setMenu(undefined); }}>重命名</button>{menu.entry.asset ? <button type="button" onClick={() => { menu.entry!.asset?.status === 'disabled' ? void setStatus(menu.entry!) : setDialog({ kind: 'status', entry: menu.entry!, value: '' }); setMenu(undefined); }}>{menu.entry.asset.status === 'disabled' ? '重新启用' : '停用'}</button> : null}<button type="button" className="danger" onClick={() => { setDialog({ kind: 'remove', entry: menu.entry!, value: '' }); setMenu(undefined); }}>删除</button></> : null}</div> : null}
@@ -167,33 +168,6 @@ function ActionModal({ dialog, setDialog, submit }: { dialog?: ActionDialog; set
     />;
   }
   return <Modal open={Boolean(dialog)} label={title || '资料操作'} className="library-action-dialog" onClose={() => setDialog(undefined)}><form onSubmit={event => { event.preventDefault(); submit(); }}><h2>{title}</h2>{input && dialog ? <label>名称<Input autoFocus value={dialog.value} onChange={event => setDialog({ ...dialog, value: event.currentTarget.value })} /></label> : null}<div className="library-dialog-actions"><Button type="button" onClick={() => setDialog(undefined)}>取消</Button><Button variant="primary" className="primary" type="submit">确定</Button></div></form></Modal>;
-}
-
-function MarkdownDocument({ content }: { content: string }) {
-  const rows = content.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: React.ReactNode[] = [];
-  let code: string[] | undefined;
-  let list: string[] = [];
-  const flushList = () => { if (list.length) { blocks.push(<ul key={`list-${blocks.length}`}>{list.map((item, index) => <li key={index}>{inlineMarkdown(item)}</li>)}</ul>); list = []; } };
-  rows.forEach((row, index) => {
-    if (/^```/.test(row)) { if (code) { blocks.push(<pre className="md-code" key={`code-${index}`}><code>{code.join('\n')}</code></pre>); code = undefined; } else { flushList(); code = []; } return; }
-    if (code) { code.push(row); return; }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(row);
-    if (heading) { flushList(); const level = heading[1].length; blocks.push(React.createElement(`h${level}`, { key: `h-${index}` }, inlineMarkdown(heading[2]))); return; }
-    const bullet = /^[-*+]\s+(.+)$/.exec(row);
-    if (bullet) { list.push(bullet[1]); return; }
-    flushList();
-    if (/^---+$/.test(row.trim())) blocks.push(<hr key={`hr-${index}`} />);
-    else if (row.trim()) blocks.push(<p key={`p-${index}`}>{inlineMarkdown(row)}</p>);
-  });
-  flushList();
-  if (code) blocks.push(<pre className="md-code" key="code-last"><code>{code.join('\n')}</code></pre>);
-  return <div className="wd-library-markdown">{blocks}</div>;
-}
-
-function inlineMarkdown(value: string) {
-  const parts = value.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return parts.map((part, index) => part.startsWith('`') ? <code key={index}>{part.slice(1, -1)}</code> : part.startsWith('**') ? <strong key={index}>{part.slice(2, -2)}</strong> : part);
 }
 
 function isolatedHtml(source: string) {

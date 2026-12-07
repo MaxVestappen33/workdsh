@@ -32,6 +32,8 @@ export function registerCloudLibraryConnection(ctx: Context): void {
         if (action === 'resource-check') return Response.json(ok(await service.checkResources(current, body, request.signal)))
         if (action === 'resource-batch-delete') return Response.json(ok(await service.batchDeleteResources(current, body, request.signal)))
         if (action === 'resource-download') return Response.json(ok({ url: await service.resourceDownloadUrl(current, body, request.signal) }))
+        if (action === 'resource-original') return Response.json(ok(await service.readResourceOriginal(current, body, request.signal)))
+        if (action === 'resource-text') return Response.json(ok(await service.readResourceText(current, body, request.signal)))
         if (action === 'resource-quota') return Response.json(ok(await service.resourceQuota(current, request.signal)))
         return Response.json(fail('cloud/invalid-request', '云端资料库请求无效。'), { status: 400 })
       } catch (cause) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CLOUD_LIBRARY_DEFAULT_PATHS, CLOUD_LIBRARY_LIMITS, CLOUD_LIBRARY_UPLOAD_PATH, CLOUD_RESOURCE_DEFAULT_PATHS,
+  CLOUD_LIBRARY_DEFAULT_PATHS, CLOUD_LIBRARY_LIMITS, CLOUD_LIBRARY_UPLOAD_PATH, CLOUD_PREVIEW_BYTES, CLOUD_RESOURCE_DEFAULT_PATHS,
   cloudLibraryRecordKey, cloudLibraryUsedBytes, cloudMediaType, isCloudDisconnected, mapCloudError,
   normalizeResourceSortField, normalizeResourceSortOrder, normalizeResourceSource, normalizeResourceSourceFilter,
   parseCloudResourceBatchDelete, parseCloudResourceCheck, parseCloudResourcePage, parseCloudResourceQuota,
@@ -33,6 +33,15 @@ test('配额常量与 MIME 映射符合一期口径', () => {
   assert.equal(CLOUD_LIBRARY_LIMITS.userTotalBytes, 1024 * 1024 * 1024);
   assert.equal(cloudMediaType('说明.MD'), 'text/markdown');
   assert.equal(cloudMediaType('未知.bin'), 'application/octet-stream');
+});
+
+test('云端预览上限与错误文案明确', () => {
+  assert.equal(CLOUD_PREVIEW_BYTES, 50 * 1024 * 1024);
+  assert.deepEqual(mapCloudError(new Error('cloud/preview-too-large')), {
+    code: 'cloud/preview-too-large',
+    message: '文件超过 50MB，暂不支持在线预览，请下载后查看。',
+  });
+  assert.equal(mapCloudError(new Error('cloud/resource-not-found')).code, 'cloud/resource-not-found');
 });
 
 test('后台错误映射：未连接与后台原文文案保持明确', () => {

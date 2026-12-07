@@ -24,7 +24,7 @@ import { CloudUploadAction } from './client/CloudUploadAction.js';
 import { CloudTurnTail } from './client/CloudTurnTail.js';
 import { createLibraryPreviewRegistry } from './client/preview-registry.js';
 import {returnToLibraryPanel} from './client/original-panel.js';
-import type { LibraryOriginalPreviewRegistry, LibraryComposerReference } from 'workdsh-contracts/library';
+import type { LibraryOriginalPreviewRegistry, LibraryComposerReference, LibraryTreeEntry } from 'workdsh-contracts/library';
 
 declare module '@deepseek-ai/cordis' { interface Context { workdshLibraryPreview: LibraryOriginalPreviewRegistry; } }
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' { interface SidebarRightTabParamsMap { 'workdsh-library-preview': { assetId: string; revisionId: string; name: string; kind: string; returnPanelId?:string;returnLabel?:string;saveOriginal?:boolean }; } }
@@ -48,16 +48,45 @@ export function apply(ctx: Context): void {
   const encodeRef = (value: LibraryRef) => encodeURIComponent(JSON.stringify(value));
   const decodeRef = (value: string) => JSON.parse(decodeURIComponent(value)) as LibraryRef;
   const referenceOf = (value: LibraryRef): ReferenceInsert => ({ source: 'workdsh-library', ref: encodeRef(value), label: value.name, appearance: 'file', clipboardText: `@资料库/${value.name}` });
-  const insertReference = (sessionId: string, value: LibraryRef): boolean => {
+  /** 同步插入一次引用；输入框为空的场景（如 picker）必须同步返回是否受理。 */
+  const insertReferenceNow = (sessionId: string, value: LibraryRef): boolean => {
     const binding = sessions.binding(sessionId as never);
     if (!binding) return false;
     const input = ctx.conversation.input.for(binding.ctx);
     const state = input.state.getSnapshot();
-    const offset = state.draft.length;
-    const scoped = { ...value, sessionId };
-    const inserted = binding.ctx.bail(binding.ctx, 'slash/input-insert-reference', { reference: referenceOf(scoped), span: { start: offset, end: offset, draftRev: state.draftRev } }) === true;
+    const inserted = binding.ctx.bail(binding.ctx, 'slash/input-insert-reference', {
+      reference: referenceOf({ ...value, sessionId }),
+      span: { start: state.draft.length, end: state.draft.length, draftRev: state.draftRev },
+    }) === true;
     if (inserted) void management.taskSelection(sessionId).then(current => management.setTaskSelection(sessionId, [...new Set([...current.map(row => row.nodeId), value.nodeId])])).catch(() => []);
     return inserted;
+  };
+
+  /**
+   * 插入一个资料引用。成功后等待 draftRev 提交再返回，批量插入时下一项才能拿到新光标。
+   * 引用插入由官方输入框负责，失败时按现有节奏重试。
+   */
+  const insertReference = async (sessionId: string, value: LibraryRef): Promise<boolean> => {
+    const binding = sessions.binding(sessionId as never);
+    if (!binding) return false;
+    const input = ctx.conversation.input.for(binding.ctx);
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const state = input.state.getSnapshot();
+      const revision = state.draftRev;
+      const inserted = binding.ctx.bail(binding.ctx, 'slash/input-insert-reference', {
+        reference: referenceOf({ ...value, sessionId }),
+        span: { start: state.draft.length, end: state.draft.length, draftRev: revision },
+      }) === true;
+      if (inserted) {
+        for (let wait = 0; wait < 40; wait++) {
+          if (input.state.getSnapshot().draftRev !== revision) return true;
+          await waitForInput(10);
+        }
+        return true;
+      }
+      await waitForInput(25);
+    }
+    return false;
   };
   ctx.on('workdsh/composer-handoff', async handoff => {
     const selected = await management.taskSelection(handoff.sourceSessionId);
@@ -83,21 +112,59 @@ export function apply(ctx: Context): void {
       ?? workspaces.find(row => row.path === (currentId ? state.byId[currentId]?.cwd : undefined))
       ?? workspaces[0];
   };
-  const startConversation = async (entry: import('workdsh-contracts/library').LibraryTreeEntry): Promise<void> => {
-    if (!entry.asset || !entry.revision) throw new Error('文件夹不能添加到对话。');
+  /** 新建一个会话并把多个资料引用依次插入输入框；选中状态只写一次。 */
+  const startConversation = async (entries: LibraryTreeEntry[]): Promise<void> => {
+    const values = entries
+      .filter(entry => entry.asset && entry.revision && entry.kind !== 'folder')
+      .map(entry => ({ assetId: entry.asset!.id, revisionId: entry.revision!.id, nodeId: entry.id, name: entry.name, kind: entry.asset!.kind }));
+    if (!values.length) throw new Error('没有可添加到对话的文件。');
     const workspace = resolveWorkspace();
     if (!workspace) throw new Error('请先选择工作空间。');
     const sessionId = await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path });
     ctx.uiWorkspace.openSession(sessionId);
     ctx.layout.selectPanel(null);
-    const value = { assetId: entry.asset.id, revisionId: entry.revision.id, nodeId: entry.id, name: entry.name, kind: entry.asset.kind };
     await waitForInput(150);
+    const inserted: LibraryRef[] = [];
+    for (const value of values) {
+      if (inserted.some(row => row.assetId === value.assetId)) continue;
+      if (!await insertReference(String(sessionId), value)) throw new Error(`“${value.name}”插入新对话失败，请稍后重试。`);
+      inserted.push(value);
+    }
+    const currentNodeIds = (await management.taskSelection(String(sessionId)).catch(() => [])).map(row => row.nodeId);
+    await management.setTaskSelection(String(sessionId), [...new Set([...currentNodeIds, ...inserted.map(value => value.nodeId)])]);
+  };
+  /**
+   * 新建会话并直接把浏览器文件挂到输入框，走官方附件链路（与 /file 指令一致）。
+   * 格式不在前端校验，模型不支持时由对话侧提示。
+   */
+  const startConversationWithUploads = async (files: File[]): Promise<void> => {
+    if (!files.length) throw new Error('没有可添加的文件。');
+    const workspace = resolveWorkspace();
+    if (!workspace) throw new Error('请先选择工作空间。');
+    const sessionId = await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path });
+    ctx.uiWorkspace.openSession(sessionId);
+    ctx.layout.selectPanel(null);
+    await waitForInput(150);
+    const binding = sessions.binding(sessionId as never);
+    if (!binding) throw new Error('新对话尚未就绪，请稍后重试。');
+    // createDrafts/addAttachments 属于官方附件链路；版本已在 upstream.json 锁定，调用面保持稳定。
+    const attachments = ctx.conversation as unknown as {
+      createDrafts(sessionId: unknown, files: readonly File[]): readonly { id: string }[];
+      releaseDraftAttachments(drafts: readonly { id: string }[]): void;
+    };
+    const drafts = attachments.createDrafts(sessionId, files);
+    const input = ctx.conversation.input.for(binding.ctx);
+    let attached = false;
     for (let attempt = 0; attempt < 40; attempt++) {
-      if (insertReference(String(sessionId), value)) return;
+      if (input.addAttachments(drafts.map(draft => draft.id as never))) { attached = true; break; }
       await waitForInput(25);
     }
-    throw new Error('新对话输入框尚未就绪，请稍后重试。');
+    if (!attached) {
+      attachments.releaseDraftAttachments(drafts);
+      throw new Error('新对话输入框尚未就绪，请稍后重试。');
+    }
   };
+
   const source: InputTriggerSource = {
     trigger: '@', name: 'workdsh-library', order: 30, showGroupTitle: false,
     candidates: async (_session, request) => {
@@ -170,10 +237,10 @@ export function apply(ctx: Context): void {
   ctx.effect(()=>ctx.sidebarRight.registerCloseHandler('workdsh-library-preview',(_sessionId,tab)=>closeGuards.get(String(tab.id))?.()));
   ctx.effect(() => ctx.sidebarRightTabs.register({ id: 'workdsh-library-preview', kind: 'workdsh-library-preview', title: () => '资料预览',keepMounted:true,multiple:true }));
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'workdsh-library-preview', inject: () => ({ management, previewRegistry,registerCloseGuard,returnToPanel:(id:string)=>returnToLibraryPanel(ctx,id) }) }, LibraryReferencePage));
-  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'workdsh-library', inject: () => ({ management, cloud, previewRegistry, toggleNavigation: () => ctx.layout.toggleSidebar(), startConversation }) }, LibraryPanel));
+  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'workdsh-library', inject: () => ({ management, cloud, previewRegistry, toggleNavigation: () => ctx.layout.toggleSidebar(), startConversation, startConversationWithUploads }) }, LibraryPanel));
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left', id: 'workdsh-library-picker', order: 35,
-    inject: () => ({ management, openLibrary: () => ctx.layout.selectPanel('workdsh-library' as Parameters<typeof ctx.layout.selectPanel>[0]), addReference: (sessionId: string, entry: import('workdsh-contracts/library').LibraryTreeEntry) => entry.asset && entry.revision ? insertReference(sessionId, { assetId: entry.asset.id, revisionId: entry.revision.id, nodeId: entry.id, name: entry.name, kind: entry.asset.kind }) : false }),
+    inject: () => ({ management, openLibrary: () => ctx.layout.selectPanel('workdsh-library' as Parameters<typeof ctx.layout.selectPanel>[0]), addReference: (sessionId: string, entry: import('workdsh-contracts/library').LibraryTreeEntry) => entry.asset && entry.revision ? insertReferenceNow(sessionId, { assetId: entry.asset.id, revisionId: entry.revision.id, nodeId: entry.id, name: entry.name, kind: entry.asset.kind }) : false }),
   }, LibraryPicker));
   // 云端资料库的两个入口由官方 deliverables/chat 提供插槽；用最小接口注册，
   // 避免为了 slot 类型把官方 UI 包变成编译期依赖。
