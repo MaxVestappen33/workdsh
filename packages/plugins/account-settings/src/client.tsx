@@ -24,6 +24,39 @@ const ADMIN_SSO_TIMEOUT_MS = 30_000;
 /** SkillHub 广场的入口按钮：侧栏展示已由 WorkDSH 隐藏，改由本菜单触发同一个广场。 */
 const PLAZA_TRIGGER_SELECTOR = '.sh-plaza-trigger';
 
+/** 积分展示占位数据：后端积分接口尚未提供，先按总积分 350、剩余 100 展示；
+ *  接入接口后把这里替换成账号接口返回值即可，其余展示与配色逻辑不用改。 */
+const POINTS_PLACEHOLDER = { total: 350, remaining: 100 } as const;
+
+/** 按已用比例划分 5 档：0–20 / 20–40 / 40–60 / 60–80 / 80–100。 */
+type PointsStage = 'ample' | 'good' | 'normal' | 'watch' | 'low';
+
+function pointsStage(used: number, total: number): PointsStage {
+  const ratio = total > 0 ? (used / total) * 100 : 100;
+  if (ratio < 20) return 'ample';
+  if (ratio < 40) return 'good';
+  if (ratio < 60) return 'normal';
+  if (ratio < 80) return 'watch';
+  return 'low';
+}
+
+const POINTS_STAGE_LABELS: Record<PointsStage, string> = {
+  ample: '充足',
+  good: '良好',
+  normal: '正常',
+  watch: '偏低',
+  low: '不足',
+};
+
+/** 版本号与主对话 hero 气泡同源：品牌插件把构建期配置同步到该全局。 */
+function brandVersion(): string | undefined {
+  const brand = (globalThis as {
+    __WORKDSH_BRAND__?: { hero?: { badge?: { label?: unknown } } };
+  }).__WORKDSH_BRAND__;
+  const label = brand?.hero?.badge?.label;
+  return typeof label === 'string' && label ? label : undefined;
+}
+
 /**
  * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
  * Web 预览被拦截时退回当前页跳转。
@@ -176,6 +209,31 @@ function KeyIcon() {
   );
 }
 
+function PointsStarIcon() {
+  return (
+    <svg width={12} height={12} viewBox="0 0 24 24" fill="currentColor" aria-hidden focusable={false}>
+      <path d="M12 2l2.2 6.4L21 10l-5.5 3.9L17.6 21 12 17.2 6.4 21l2.1-7.1L3 10l6.8-1.6z" />
+    </svg>
+  );
+}
+
+function PointsCaretIcon() {
+  return (
+    <svg className="wd-points-caret" width={9} height={9} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable={false}>
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
+function PointsWarningIcon() {
+  return (
+    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden focusable={false}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5M12 16.5v.5" />
+    </svg>
+  );
+}
+
 function PlazaIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden focusable={false}>
@@ -229,6 +287,8 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const [passwordBusy, setPasswordBusy] = useState(false);
   /** 密码修改的提示弹窗：degraded 时带纯登录地址，失败时只带错误文案。 */
   const [passwordDialog, setPasswordDialog] = useState<{ url?: string; error?: string }>();
+  /** 积分详情默认展开；关闭菜单后重置为展开状态。 */
+  const [pointsOpen, setPointsOpen] = useState(true);
   const cacheTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => { window.clearTimeout(cacheTimer.current); }, []);
   const showCacheResult = (result: 'ok' | 'fail' | 'policy-fail'): void => {
@@ -256,9 +316,21 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
       refresh();
       // 广场由第三方插件可选提供：只有入口按钮确实存在时才给出这一项。
       setPlazaReady(document.querySelector(PLAZA_TRIGGER_SELECTOR) !== null);
+      // 每次打开菜单默认展开积分详情。
+      setPointsOpen(true);
     }
     setOpen(!open);
   };
+
+  // 积分占位数据：接口接入后把 POINTS_PLACEHOLDER 换掉即可。
+  const points = POINTS_PLACEHOLDER;
+  const pointsUsed = Math.max(0, points.total - points.remaining);
+  const pointsUsedPercent = points.total > 0 ? Math.round((pointsUsed / points.total) * 100) : 0;
+  const stage = pointsStage(pointsUsed, points.total);
+  const stageLabel = POINTS_STAGE_LABELS[stage];
+  const pointsWarning = stage === 'watch' ? '积分余量偏低，请留意使用'
+    : stage === 'low' ? '积分不足，请及时联系管理员' : '';
+  const version = brandVersion();
 
   /**
    * 刷新缓存：重新拉取用户信息（/api/auth/me 每次都会回源后台），
@@ -390,7 +462,7 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
         autoFocus
         className="wd-account-anchor"
         listClassName="wd-account-menu"
-        onClose={() => setOpen(false)}
+        onClose={() => { setOpen(false); setPointsOpen(true); }}
         anchor={(
           <button
             type="button"
@@ -409,12 +481,71 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
         )}
       >
         {profile && (
-          <div className="wd-account-header" role="presentation">
+          <div className="wd-account-header">
             <AccountAvatar profile={profile} size={32} />
             <span className="wd-account-header-text">
               <span className="wd-account-header-name">{profile.displayName}</span>
               {profile.organizationName && <span className="wd-account-header-org">{profile.organizationName}</span>}
             </span>
+            <span className="wd-points-wrap">
+              <button
+                type="button"
+                className="wd-points-pill"
+                data-stage={stage}
+                aria-expanded={pointsOpen}
+                aria-controls="wd-account-points-detail"
+                aria-label={`积分余额 ${points.remaining} / ${points.total}，${pointsOpen ? '点击收起积分详情' : '点击查看积分详细使用情况'}`}
+                onClick={(event) => { event.stopPropagation(); setPointsOpen(!pointsOpen); }}
+              >
+                <PointsStarIcon />
+                <span className="wd-points-pill-text">{points.remaining}/{points.total}</span>
+                <PointsCaretIcon />
+              </button>
+              <span className="wd-points-tip" role="tooltip">
+                {pointsOpen ? '点击收起积分详情' : '点击查看积分详细使用情况'}
+              </span>
+            </span>
+          </div>
+        )}
+        {profile && pointsOpen && (
+          <div className="wd-points-detail" data-stage={stage} id="wd-account-points-detail">
+            <div className="wd-points-detail-head">
+              <span className="wd-points-detail-title">
+                积分使用情况
+                <span className="wd-points-status"><i />{stageLabel}</span>
+              </span>
+              <span className="wd-points-detail-used">已用 <b>{pointsUsedPercent}%</b></span>
+            </div>
+            <div className="wd-points-stats">
+              <span className="wd-points-stat">
+                <span className="wd-points-stat-label">总积分</span>
+                <span className="wd-points-stat-value">{points.total}</span>
+              </span>
+              <span className="wd-points-stat">
+                <span className="wd-points-stat-label">已用</span>
+                <span className="wd-points-stat-value">{pointsUsed}</span>
+              </span>
+              <span className="wd-points-stat">
+                <span className="wd-points-stat-label">剩余</span>
+                <span className="wd-points-stat-value">{points.remaining}</span>
+              </span>
+            </div>
+            <div
+              className="wd-points-progress"
+              role="progressbar"
+              aria-label="积分使用进度"
+              aria-valuemin={0}
+              aria-valuemax={points.total}
+              aria-valuenow={pointsUsed}
+            >
+              <i style={{ width: `${pointsUsedPercent}%` }} />
+            </div>
+            {pointsWarning && (
+              <div className="wd-points-warning">
+                <PointsWarningIcon />
+                {pointsWarning}
+              </div>
+            )}
           </div>
         )}
         <MenuItemButton
@@ -430,7 +561,10 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
               icon={<UpdateIcon />}
               onSelect={() => { setOpen(false); window.location.assign(CHECK_UPDATE_PATH); }}
             >
-              检查更新
+              <span className="wd-account-update-row">
+                <span>检查更新</span>
+                {version && <span className="wd-account-version">{version}</span>}
+              </span>
             </MenuItemButton>
             <MenuItemButton
               icon={<LogFileIcon />}
@@ -552,7 +686,7 @@ const accountCss = `
 .wd-account-glyph { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .wd-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wd-account-avatar { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border-radius: 50%; object-fit: cover; color: #fff; font-weight: 600; }
-.wd-account-menu { min-width: 208px; }
+.wd-account-menu { width: 270px; min-width: 270px; max-width: calc(100vw - 24px); }
 /* 刷新缓存：行内状态标签，颜色对齐 ant-design 的 info / success / error。 */
 .wd-account-cache-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .wd-account-cache-result {
@@ -563,8 +697,84 @@ const accountCss = `
 .wd-account-cache-result.ok { background: #f6ffed; border-color: #b7eb8f; color: #389e0d; }
 .wd-account-cache-result.fail { background: #fff2f0; border-color: #ffccc7; color: #cf1322; }
 .wd-account-header { display: flex; align-items: center; gap: 10px; padding: 8px 10px 10px; }
-.wd-account-header-text { display: grid; gap: 2px; min-width: 0; }
+.wd-account-header-text { display: grid; gap: 2px; min-width: 0; flex: 1 1 auto; }
 .wd-account-header-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wd-account-header-org { font-size: 11px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-account-update-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
+.wd-account-version { color: var(--dsw-alias-label-tertiary); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
+/* 积分：默认只显示胶囊，点击展开详情 */
+.wd-points-wrap { position: relative; flex: 0 0 auto; margin-left: auto; }
+.wd-points-pill {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px;
+  border: 1px solid var(--wd-points-border); border-radius: 999px;
+  background: var(--wd-points-bg); color: var(--wd-points-color);
+  font: inherit; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.wd-points-pill:hover { filter: brightness(0.985); }
+.wd-points-pill-text { white-space: nowrap; }
+.wd-points-caret { transition: transform 0.16s ease; }
+.wd-points-pill[aria-expanded="true"] .wd-points-caret { transform: rotate(180deg); }
+.wd-points-tip {
+  position: absolute; top: calc(100% + 9px); right: 0; z-index: 5;
+  padding: 6px 9px; border-radius: 7px; background: #101828; color: #fff;
+  font-size: 10.5px; font-weight: 500; line-height: 15px; white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(16, 24, 40, 0.2);
+  opacity: 0; transform: translateY(-2px); pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.wd-points-tip::before {
+  content: ""; position: absolute; top: -4px; right: 18px; width: 8px; height: 8px;
+  border-radius: 1px; background: #101828; transform: rotate(45deg);
+}
+.wd-points-wrap:hover .wd-points-tip,
+.wd-points-wrap:focus-within .wd-points-tip { opacity: 1; transform: none; }
+.wd-points-detail {
+  margin: 0 4px 6px; padding: 11px; border-radius: 11px;
+  background: var(--dsw-alias-bg-layer-2, #f7f8fa);
+  animation: wd-points-in 0.18s ease;
+}
+@keyframes wd-points-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.wd-points-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wd-points-detail-title { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; }
+.wd-points-status {
+  display: inline-flex; align-items: center; gap: 4px; height: 16px; padding: 0 6px;
+  border: 1px solid var(--wd-points-border); border-radius: 999px;
+  background: var(--wd-points-bg); color: var(--wd-points-color);
+  font-size: 9.5px; font-weight: 600; line-height: 16px;
+}
+.wd-points-status i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.wd-points-detail[data-stage="watch"] .wd-points-status i,
+.wd-points-detail[data-stage="low"] .wd-points-status i { animation: wd-points-pulse 1.6s ease-in-out infinite; }
+.wd-points-detail-used { color: var(--dsw-alias-label-tertiary); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.wd-points-detail-used b { color: var(--wd-points-color); font-weight: 600; }
+.wd-points-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 9px 0 10px; }
+.wd-points-stat { display: grid; gap: 1px; }
+.wd-points-stat + .wd-points-stat { padding-left: 10px; border-left: 1px solid var(--dsw-alias-border-l2, #e4e7ec); }
+.wd-points-stat-label { color: var(--dsw-alias-label-tertiary); font-size: 10px; line-height: 14px; }
+.wd-points-stat-value { font-size: 16px; font-weight: 650; line-height: 21px; font-variant-numeric: tabular-nums; }
+.wd-points-detail[data-stage="low"] .wd-points-stat:last-child .wd-points-stat-value { color: var(--wd-points-color); }
+.wd-points-progress { height: 6px; border-radius: 999px; overflow: hidden; background: var(--wd-points-track); }
+.wd-points-progress > i { display: block; height: 100%; border-radius: inherit; background: var(--wd-points-color); transition: width 0.3s ease; }
+.wd-points-warning { display: flex; align-items: center; gap: 4px; margin-top: 7px; color: var(--wd-points-color); font-size: 10.5px; line-height: 15px; }
+@keyframes wd-points-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .wd-points-detail, .wd-points-status i { animation: none !important; }
+}
+/* 五段配色：已用 0–20% / 20–40% / 40–60% / 60–80% / 80–100% */
+.wd-points-pill[data-stage="ample"], .wd-points-detail[data-stage="ample"] {
+  --wd-points-color: #067647; --wd-points-bg: #ecfdf3; --wd-points-border: #abefc6; --wd-points-track: #e7f6ec;
+}
+.wd-points-pill[data-stage="good"], .wd-points-detail[data-stage="good"] {
+  --wd-points-color: #0e9384; --wd-points-bg: #f0fdfa; --wd-points-border: #99f6e4; --wd-points-track: #ccfbf1;
+}
+.wd-points-pill[data-stage="normal"], .wd-points-detail[data-stage="normal"] {
+  --wd-points-color: #175cd3; --wd-points-bg: #eff8ff; --wd-points-border: #b2ddff; --wd-points-track: #d1e9ff;
+}
+.wd-points-pill[data-stage="watch"], .wd-points-detail[data-stage="watch"] {
+  --wd-points-color: #dc6803; --wd-points-bg: #fffaeb; --wd-points-border: #fedf89; --wd-points-track: #fef0c7;
+}
+.wd-points-pill[data-stage="low"], .wd-points-detail[data-stage="low"] {
+  --wd-points-color: #d92d20; --wd-points-bg: #fef3f2; --wd-points-border: #fecdca; --wd-points-track: #fee4e2;
+}
 .wd-account-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); }
 `;
