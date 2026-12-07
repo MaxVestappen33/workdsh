@@ -270,6 +270,18 @@
     ]
   },
   {
+    "path": "../../packages/plugins/approval",
+    "title": "会话级审批放行",
+    "status": "implemented",
+    "directories": [
+      "src"
+    ],
+    "moduleVersion": "0.1",
+    "requirements": [
+      "R01"
+    ]
+  },
+  {
     "path": "../../packages/plugins/session-transfer",
     "title": "跨设备会话迁移",
     "status": "in_progress",

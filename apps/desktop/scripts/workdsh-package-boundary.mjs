@@ -1,6 +1,7 @@
 // Review this inventory when the WorkDSH release adds or removes a package.
 // Only product packages are selected or exposed by the default personal Profile.
 export const PRODUCT_PACKAGES = Object.freeze([
+  'workdsh-plugin-approval',
   'workdsh-plugin-asset-gate',
   'workdsh-plugin-connectors',
   'workdsh-plugin-experts',
@@ -58,6 +59,7 @@ export const RELEASE_PACKAGES = Object.freeze([
   'workdsh-provider-browser-session',
   'workdsh-plugin-audit',
   'workdsh-plugin-access',
+  'workdsh-plugin-approval',
   'workdsh-plugin-asset-gate',
   'workdsh-plugin-account-settings',
   'workdsh-plugin-brand',
@@ -86,6 +88,7 @@ export const PACKAGE_DIRECTORIES = Object.freeze({
   'workdsh-provider-browser-session': '../../packages/providers/browser-session',
   'workdsh-plugin-audit': '../../packages/plugins/audit',
   'workdsh-plugin-access': '../../packages/plugins/access',
+  'workdsh-plugin-approval': '../../packages/plugins/approval',
   'workdsh-plugin-asset-gate': '../../packages/plugins/asset-gate',
   'workdsh-plugin-account-settings': '../../packages/plugins/account-settings',
   'workdsh-plugin-brand': '../../packages/plugins/brand',
