@@ -1,8 +1,7 @@
 /** M0-1/M1: floating assistant windows (ball + workbench panel). */
 import { app, BrowserWindow, screen, shell } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { clampToBounds, defaultBallPosition, isMiniAssistantBallEnabled as readBallEnabled, readMiniAssistantState, updateMiniAssistantState, type Point } from './mini-assistant-state.ts'
 
 export type MiniAssistantLog = (scope: string, detail: unknown) => void
 
@@ -21,79 +20,27 @@ let miniAssistantLog: MiniAssistantLog | undefined
 let miniAssistantBallDrag: { pointerX: number, pointerY: number, windowX: number, windowY: number } | undefined
 let destroyingMiniAssistant = false
 
-/** 悬浮球与面板的位置、悬浮球开关单独落盘，重启后继续生效。 */
-const POSITION_STATE_FILENAME = 'mini-assistant-state.json'
-
-interface Point {
-  readonly x: number
-  readonly y: number
-}
-
-interface MiniAssistantState {
-  readonly ball?: Point
-  readonly panel?: Point
-  /** 用户是否启用悬浮球；缺省视为启用，兼容旧版状态文件。 */
-  readonly ballEnabled?: boolean
-}
-
-function parsePoint(value: unknown): Point | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const raw = value as Record<string, unknown>
-  if (
-    typeof raw.x !== 'number' || !Number.isFinite(raw.x)
-    || typeof raw.y !== 'number' || !Number.isFinite(raw.y)
-  ) return undefined
-  return { x: Math.round(raw.x), y: Math.round(raw.y) }
-}
-
-function readState(): MiniAssistantState {
-  try {
-    const file = join(app.getPath('userData'), POSITION_STATE_FILENAME)
-    if (!existsSync(file)) return {}
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (typeof raw !== 'object' || raw === null) return {}
-    const record = raw as Record<string, unknown>
-    const ball = parsePoint(record.ball)
-    const panel = parsePoint(record.panel)
-    return {
-      ...(ball === undefined ? {} : { ball }),
-      ...(panel === undefined ? {} : { panel }),
-      ...(typeof record.ballEnabled === 'boolean' ? { ballEnabled: record.ballEnabled } : {}),
-    }
-  } catch {
-    return {}
-  }
-}
-
-function writeState(state: MiniAssistantState): void {
-  try {
-    const directory = app.getPath('userData')
-    mkdirSync(directory, { recursive: true })
-    writeFileSync(join(directory, POSITION_STATE_FILENAME), `${JSON.stringify(state)}\n`)
-  } catch { /* 写入失败只影响下次恢复，不影响本次运行 */ }
+function miniAssistantUserData(): string {
+  return app.getPath('userData')
 }
 
 function rememberPosition(kind: 'ball' | 'panel', point: Point): void {
-  writeState({ ...readState(), [kind]: point })
+  updateMiniAssistantState(miniAssistantUserData(), kind === 'ball' ? { ball: point } : { panel: point })
 }
 
 /** 悬浮球默认开启；只有用户明确关闭过才隐藏。 */
 export function isMiniAssistantBallEnabled(): boolean {
-  return readState().ballEnabled !== false
+  return readBallEnabled(readMiniAssistantState(miniAssistantUserData()))
 }
 
 /** 持久化悬浮球开关；调用方负责实际的显示与销毁。 */
 export function setMiniAssistantBallEnabled(enabled: boolean): void {
-  writeState({ ...readState(), ballEnabled: enabled })
+  updateMiniAssistantState(miniAssistantUserData(), { ballEnabled: enabled })
 }
 
 /** 换屏或改分辨率后把保存的位置收敛到最近的显示器可见范围。 */
 function clampToDisplay(point: Point, width: number, height: number): Point {
-  const bounds = screen.getDisplayNearestPoint(point).bounds
-  return {
-    x: Math.min(Math.max(bounds.x, point.x), bounds.x + bounds.width - width),
-    y: Math.min(Math.max(bounds.y, point.y), bounds.y + bounds.height - height),
-  }
+  return clampToBounds(point, width, height, screen.getDisplayNearestPoint(point).bounds)
 }
 
 /** 应用内品牌标识（packages/ui LogoMark），不依赖安装包 logo 文件。 */
@@ -282,12 +229,9 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     ball.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   }
   const { workArea } = screen.getPrimaryDisplay()
-  const savedBall = readState().ball
+  const savedBall = readMiniAssistantState(miniAssistantUserData()).ball
   const ballPosition = savedBall === undefined
-    ? {
-        x: Math.round(workArea.x + workArea.width - 52 - 24),
-        y: Math.round(workArea.y + (workArea.height - 52) / 2),
-      }
+    ? defaultBallPosition(workArea, 52, 52)
     : clampToDisplay(savedBall, 52, 52)
   ball.setPosition(ballPosition.x, ballPosition.y)
   ball.once('ready-to-show', () => {
@@ -334,7 +278,7 @@ export function endMiniAssistantBallDrag(): void {
   miniAssistantBallDrag = undefined
   if (drag === undefined || ball === undefined || ball.isDestroyed()) return
   const { x, y } = ball.getBounds()
-  const saved = readState().ball
+  const saved = readMiniAssistantState(miniAssistantUserData()).ball
   if (saved?.x === x && saved?.y === y) return
   rememberPosition('ball', { x, y })
 }
@@ -379,7 +323,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     },
   })
   miniAssistantWindow = page
-  const savedPanel = readState().panel
+  const savedPanel = readMiniAssistantState(miniAssistantUserData()).panel
   if (savedPanel !== undefined) {
     const position = clampToDisplay(savedPanel, 420, 720)
     page.setPosition(position.x, position.y)

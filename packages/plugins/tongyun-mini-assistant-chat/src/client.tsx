@@ -11,6 +11,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives';
 import * as React from 'react';
 import { LogoMark } from 'workdsh-ui';
 import { MINI_STYLES } from './client/styles.js';
+import { ASSISTANT_SESSION_TITLE, ensureAssistantSessionWith, type AssistantSessionPort, type AssistantSessionSnapshot } from './session.js';
 
 export const name = 'workdsh-tongyun-mini-assistant-chat-client';
 export const inject = ['slots', 'sessions', 'workspaces', 'uiWorkspace'];
@@ -26,7 +27,6 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 const SESSION_KEY = 'workdsh.tongyun-mini.sessionId';
 const SESSION_NAMED_KEY = 'workdsh.tongyun-mini.named';
-const SESSION_TITLE = '悬浮球会话';
 let activeAssistantSessionId: SessionId | undefined;
 let ensurePromise: Promise<void> | undefined;
 
@@ -147,19 +147,10 @@ function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function findAssistantSession(sessions: ISessions): SessionId | undefined {
-  const snapshot = sessions.list.getSnapshot();
-  for (const id of snapshot.ids) {
-    const row = snapshot.byId[id];
-    if (row?.title === SESSION_TITLE || row?.displayTitle === SESSION_TITLE) return id;
-  }
-  return undefined;
-}
-
 async function renameAssistantSession(reference: SessionRef, force: boolean): Promise<void> {
   if (!force && window.localStorage.getItem(SESSION_NAMED_KEY) === '1') return;
   try {
-    await reference.binding.session.rename(SESSION_TITLE);
+    await reference.binding.session.rename(ASSISTANT_SESSION_TITLE);
     window.localStorage.setItem(SESSION_NAMED_KEY, '1');
   } catch (error) {
     // 改名失败不影响会话使用，保留原标题继续。
@@ -186,47 +177,38 @@ async function openAssistantSession(
   }
 }
 
+/** 把真实会话控制器接到可测试的复用状态机上。 */
+function assistantSessionPort(ctx: Context, sessions: ISessions): AssistantSessionPort {
+  return {
+    refresh: () => sessions.refresh(),
+    snapshot: () => sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot,
+    open: (sessionId, forceRename) => openAssistantSession(ctx, sessions, sessionId as SessionId, forceRename),
+    create: async () => {
+      const workspace = ctx.workspaces.list.getSnapshot().items[0];
+      if (workspace === undefined) return undefined;
+      try {
+        return String(await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path }));
+      } catch {
+        // Workspace or Session controller may not be ready yet.
+        return undefined;
+      }
+    },
+    getStored: () => window.localStorage.getItem(SESSION_KEY),
+    setStored: (sessionId) => window.localStorage.setItem(SESSION_KEY, sessionId),
+    clearStored: () => window.localStorage.removeItem(SESSION_KEY),
+    clearNamed: () => window.localStorage.removeItem(SESSION_NAMED_KEY),
+    sleep: delay,
+  };
+}
+
 /**
  * Reuse the single “悬浮球会话” Session. When it is missing (for example the
  * user deleted it), create a fresh one instead of surfacing an error.
  */
 async function ensureAssistantSessionInner(ctx: Context): Promise<void> {
   const sessions = ctx.sessions as unknown as ISessions;
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const workspace = ctx.workspaces.list.getSnapshot().items[0];
-    try {
-      await sessions.refresh();
-    } catch {
-      // Host may still be warming up; retry below.
-    }
-    const snapshot = sessions.list.getSnapshot();
-    const stored = window.localStorage.getItem(SESSION_KEY);
-    if (stored !== null && snapshot.byId[stored as SessionId] !== undefined) {
-      if (await openAssistantSession(ctx, sessions, stored as SessionId, false)) return;
-      window.localStorage.removeItem(SESSION_KEY);
-      window.localStorage.removeItem(SESSION_NAMED_KEY);
-    }
-    if (snapshot.phase === 'ready') {
-      const titled = findAssistantSession(sessions);
-      if (titled !== undefined) {
-        window.localStorage.setItem(SESSION_KEY, String(titled));
-        if (await openAssistantSession(ctx, sessions, titled, false)) return;
-        window.localStorage.removeItem(SESSION_KEY);
-      }
-      if (workspace !== undefined) {
-        try {
-          const sessionId = await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path });
-          window.localStorage.setItem(SESSION_KEY, String(sessionId));
-          window.localStorage.removeItem(SESSION_NAMED_KEY);
-          if (await openAssistantSession(ctx, sessions, sessionId, true)) return;
-        } catch {
-          // Workspace or Session controller may not be ready yet.
-        }
-      }
-    }
-    await delay(200);
-  }
-  console.warn('[tongyun-mini-assistant] unable to create or open the assistant session');
+  const ready = await ensureAssistantSessionWith(assistantSessionPort(ctx, sessions));
+  if (!ready) console.warn('[tongyun-mini-assistant] unable to create or open the assistant session');
 }
 
 async function ensureAssistantSession(ctx: Context): Promise<void> {
