@@ -306,7 +306,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     height: 720,
     minWidth: 360,
     minHeight: 480,
-    title: '悬浮助手',
+    title: '悬浮球',
     icon,
     frame: false,
     transparent: true,
@@ -338,7 +338,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
 
   page.on('page-title-updated', event => {
     event.preventDefault()
-    if (!page.isDestroyed()) page.setTitle('悬浮助手')
+    if (!page.isDestroyed()) page.setTitle('悬浮球')
   })
   page.once('ready-to-show', () => {
     if (page.isDestroyed()) return

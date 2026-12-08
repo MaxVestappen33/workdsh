@@ -442,7 +442,7 @@ function refreshTrayMenu(): void {
     { label: '显示主界面', click: () => revealMainWindow() },
   ]
   if (account !== undefined && miniAssistantWorkbenchUrl !== undefined && isMiniAssistantBallEnabled()) {
-    items.push({ label: '悬浮助手', click: () => openMiniAssistantWindow() })
+    items.push({ label: '悬浮球', click: () => openMiniAssistantWindow() })
   }
   if (updater !== undefined) {
     items.push({
