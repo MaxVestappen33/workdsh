@@ -12,6 +12,7 @@ export const PRODUCT_PACKAGES = Object.freeze([
   'workdsh-plugin-session-recycle',
   'workdsh-plugin-session-transfer',
   'workdsh-plugin-skills',
+  'workdsh-plugin-tongyun-mini-assistant-chat',
   'workdsh-plugin-workbenches',
 ])
 
@@ -74,6 +75,7 @@ export const RELEASE_PACKAGES = Object.freeze([
   'workdsh-plugin-prompts',
   'workdsh-plugin-session-recycle',
   'workdsh-plugin-session-transfer',
+  'workdsh-plugin-tongyun-mini-assistant-chat',
   'workdsh-plugin-workbenches',
 ])
 
@@ -103,6 +105,7 @@ export const PACKAGE_DIRECTORIES = Object.freeze({
   'workdsh-plugin-prompts': '../../packages/plugins/prompts',
   'workdsh-plugin-session-recycle': '../../packages/plugins/session-recycle',
   'workdsh-plugin-session-transfer': '../../packages/plugins/session-transfer',
+  'workdsh-plugin-tongyun-mini-assistant-chat': '../../packages/plugins/tongyun-mini-assistant-chat',
   'workdsh-plugin-workbenches': '../../packages/plugins/workbenches',
   'workdsh-provider-identity-enterprise': '../../packages/providers/identity-enterprise',
   'workdsh-plugin-enterprise-collaboration': '../../packages/plugins/enterprise-collaboration',

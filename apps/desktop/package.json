@@ -26,6 +26,9 @@
     "lib/connection-preload.cjs",
     "lib/update-preload.cjs",
     "lib/update-toast-preload.cjs",
+    "lib/mini-assistant-preload.cjs",
+    "lib/mini-assistant-ball-preload.cjs",
+    "lib/mini-assistant-observer-preload.cjs",
     "README.md",
     "README.zh.md",
     "THIRD_PARTY_NOTICES.md"
@@ -104,6 +107,9 @@
       "lib/connection-preload.cjs",
       "lib/update-preload.cjs",
       "lib/update-toast-preload.cjs",
+      "lib/mini-assistant-preload.cjs",
+      "lib/mini-assistant-ball-preload.cjs",
+      "lib/mini-assistant-observer-preload.cjs",
       "package.json",
       "!node_modules/**"
     ],

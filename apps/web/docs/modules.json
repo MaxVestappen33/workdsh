@@ -295,6 +295,19 @@
     ]
   },
   {
+    "path": "../../packages/plugins/tongyun-mini-assistant-chat",
+    "title": "悬浮助手极简聊天窗",
+    "status": "in_progress",
+    "directories": [
+      "src",
+      "tests"
+    ],
+    "moduleVersion": "0.1",
+    "requirements": [
+      "R01"
+    ]
+  },
+  {
     "path": "../../packages/plugins/library",
     "title": "资料库",
     "status": "implemented",

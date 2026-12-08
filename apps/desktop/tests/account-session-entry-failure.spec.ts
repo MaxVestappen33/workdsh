@@ -46,7 +46,7 @@ vi.mock('electron', async () => {
   return {
     BrowserWindow: Window,
     screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 960 } }), getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1440, height: 960 } }] },
-    ipcMain: { handle: vi.fn((name: string, handler: (...args: any[]) => any) => { state.handlers.set(name, handler) }) },
+    ipcMain: { handle: vi.fn((name: string, handler: (...args: any[]) => any) => { state.handlers.set(name, handler) }), on: vi.fn() },
     app: Object.assign(new EventEmitter(), {
       setActivationPolicy: vi.fn(), setName: vi.fn(), setAppUserModelId: vi.fn(), getVersion: () => '1.0.0',
       requestSingleInstanceLock: () => true, whenReady: async () => {}, quit: vi.fn(), exit: vi.fn(), relaunch: vi.fn(),

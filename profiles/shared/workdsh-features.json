@@ -11,6 +11,7 @@
     {"name":"workdsh-plugin-diagnostics","directory":"packages/plugins/diagnostics"},
     {"name":"workdsh-plugin-session-recycle","directory":"packages/plugins/session-recycle"},
     {"name":"workdsh-plugin-session-transfer","directory":"packages/plugins/session-transfer"},
+    {"name":"workdsh-plugin-tongyun-mini-assistant-chat","directory":"packages/plugins/tongyun-mini-assistant-chat"},
     {"name":"workdsh-plugin-model-market","directory":"packages/plugins/model-market"},
     {"name":"workdsh-plugin-prompts","directory":"packages/plugins/prompts"},
     {"name":"workdsh-plugin-office","directory":"packages/plugins/office"},

@@ -42,6 +42,7 @@ import { launchMacInstaller } from './update-install-mac.ts'
 import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, hasMiniAssistantWindow, isMiniAssistantBallEnabled, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 const PROFILE_NAME = 'workdsh'
 /**
@@ -68,6 +69,8 @@ const enterpriseWindows = new Set<BrowserWindow>()
 let enterprisePortal = process.env.WORKDSH_ENTERPRISE_PORTAL ?? ''
 let managedBackend: string | undefined
 let entrySurface = false
+/** M0-1：个人账号工作台地址；仅当账号已登录且工作台已打开时才允许打开悬浮窗。 */
+let miniAssistantWorkbenchUrl: string | undefined
 let pendingConnection: ReturnType<typeof enterpriseConnection> | undefined
 let enterprise: { login: EnterpriseLogin, root: string, home: string, deviceId: string, authority?: Authority, authFile?: string } | undefined
 let verifyTimer: ReturnType<typeof setInterval> | undefined
@@ -438,6 +441,9 @@ function refreshTrayMenu(): void {
   const items: MenuItemConstructorOptions[] = [
     { label: '显示主界面', click: () => revealMainWindow() },
   ]
+  if (account !== undefined && miniAssistantWorkbenchUrl !== undefined && isMiniAssistantBallEnabled()) {
+    items.push({ label: '悬浮助手', click: () => openMiniAssistantWindow() })
+  }
   if (updater !== undefined) {
     items.push({
       label: trayUpdateLabel ?? '检查更新…',
@@ -470,6 +476,57 @@ function installTray(): void {
     tray.on('click', () => revealMainWindow())
     tray.on('double-click', () => revealMainWindow())
   } catch { tray = undefined }
+}
+
+/** M0-1：仅个人账号已登录且工作台已打开时提供入口。 */
+function openMiniAssistantWindow(): void {
+  if (account === undefined || miniAssistantWorkbenchUrl === undefined) {
+    recordCarrier('mini-assistant', 'ignored: personal account or workbench url unavailable')
+    return
+  }
+  showMiniAssistantWindow(miniAssistantWorkbenchUrl, {
+    preloadPath: fileURLToPath(new URL('./mini-assistant-preload.cjs', import.meta.url)),
+    ballPreloadPath: fileURLToPath(new URL('./mini-assistant-ball-preload.cjs', import.meta.url)),
+    log: recordCarrier,
+  })
+}
+
+/** 悬浮球是装饰入口；创建失败不能阻断工作台或设置页。 */
+function showMiniAssistantBallIfEnabled(): void {
+  if (!isMiniAssistantBallEnabled()) return
+  try {
+    showMiniAssistantBall({
+      ballPreloadPath: fileURLToPath(new URL('./mini-assistant-ball-preload.cjs', import.meta.url)),
+      log: recordCarrier,
+    })
+  } catch (error) {
+    recordCarrier('mini-assistant', `ball unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/** 设置页切换悬浮球：关闭时收掉球、面板与托盘入口，开启时按登录状态恢复。 */
+function applyMiniAssistantBallEnabled(enabled: boolean): void {
+  if (enabled === isMiniAssistantBallEnabled()) {
+    refreshTrayMenu()
+    return
+  }
+  setMiniAssistantBallEnabled(enabled)
+  recordCarrier('mini-assistant', `floating ball ${enabled ? 'enabled' : 'disabled'}`)
+  if (!enabled) {
+    // 不清理工作台地址：用户重新开启后还能直接恢复入口。
+    closeMiniAssistantWindow('floating-ball-disabled', recordCarrier)
+  } else if (account !== undefined && miniAssistantWorkbenchUrl !== undefined) {
+    showMiniAssistantBallIfEnabled()
+  }
+  refreshTrayMenu()
+}
+
+/** 退出账号、切换入口或退出软件时统一收掉悬浮窗与托盘入口。 */
+function closeMiniAssistant(reason: string): void {
+  if (miniAssistantWorkbenchUrl === undefined && !hasMiniAssistantWindow()) return
+  miniAssistantWorkbenchUrl = undefined
+  closeMiniAssistantWindow(reason, recordCarrier)
+  refreshTrayMenu()
 }
 
 // ── 在线更新 ────────────────────────────────────────────────────────────────
@@ -1402,7 +1459,7 @@ function openWindow(url: string, connection: DesktopConnection = { mode: 'person
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      ...(carrier ? { preload: fileURLToPath(new URL('./connection-preload.cjs', import.meta.url)) } : {}),
+      preload: fileURLToPath(new URL(carrier ? './connection-preload.cjs' : './mini-assistant-observer-preload.cjs', import.meta.url)),
       ...(connectionPartition(connection) === undefined ? {} : { partition: connectionPartition(connection)! }),
     },
   })
@@ -1442,6 +1499,13 @@ function openWindow(url: string, connection: DesktopConnection = { mode: 'person
     if (target.startsWith('https://') || target.startsWith('http://')) openExternalWithFallback(target)
     return { action: 'deny' }
   })
+  if (!carrier && account !== undefined) {
+    // 工作台重开时旧悬浮窗可能仍连着旧 Host：先收掉，托盘入口保留，用户可重新打开。
+    closeMiniAssistantWindow('workbench-open', recordCarrier)
+    miniAssistantWorkbenchUrl = url
+    refreshTrayMenu()
+    showMiniAssistantBallIfEnabled()
+  }
   if (!carrier) {
     const origin = new URL(url).origin
     page.webContents.on('will-navigate', (event, target) => {
@@ -2042,6 +2106,7 @@ async function leaveAccountWorkspace(options: { keepSession?: boolean } = {}): P
   if (child) { await stopOwnedProcess(child).catch(error => recordCleanupFailure('leave-account-workspace', error)); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
   stepAt = exitTimingStep('停止本机进程树', stepAt, exitOrigin)
   account = undefined
+  closeMiniAssistant('leave-account-workspace')
   rememberCommandSpace()
   if (session) {
     if (options.keepSession !== true) {
@@ -2081,6 +2146,7 @@ async function stopAccountForQuit(): Promise<void> {
   // 关闭软件必须立即响应：直接结束进程树，不做 PowerShell 校验；遗漏进程由下次启动兜底回收。
   if (child) { terminateOwnedProcessImmediately(child); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
   account = undefined
+  closeMiniAssistant('quit')
   rememberCommandSpace()
   entrySurface = false
 }
@@ -2453,6 +2519,7 @@ async function showSplashForRuntimeBoot(): Promise<void> {
 function keepEntryPage(): void {}
 
 function showAccountLogin(): void {
+  closeMiniAssistant('show-account-login')
   markStartup('切换到登录页')
   if (window && !window.isDestroyed()) {
     // 复用窗口时也要恢复入口标记：登录页必须能通过 workdsh:account-login 提交。
@@ -2605,6 +2672,55 @@ async function activateEnterprise(existingHome: boolean): Promise<void> {
       void returnToLogin()
     }).finally(() => { verifying = false })
   }, 30_000)
+}
+
+function focusMainWindow(): void {
+  const page = window
+  if (page === undefined || page.isDestroyed()) return
+  if (page.isMinimized()) page.restore()
+  page.show()
+  page.focus()
+  if (process.platform === 'darwin') app.focus({ steal: true })
+}
+
+function installMiniAssistantHandlers(): void {
+  const toggleMiniAssistantPanel = (): void => {
+    if (isMiniAssistantPanelVisible()) {
+      closeMiniAssistantPanel(recordCarrier)
+      return
+    }
+    openMiniAssistantWindow()
+  }
+  ipcMain.on('workdsh:mini-assistant-open', () => toggleMiniAssistantPanel())
+  ipcMain.on('workdsh:mini-assistant-close', () => closeMiniAssistantPanel(recordCarrier))
+  ipcMain.on('workdsh:mini-assistant-open-main', (_event, sessionId?: unknown) => {
+    recordCarrier('mini-assistant', `open main session ${typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : 'none'}`)
+    focusMainWindow()
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      window?.webContents.send('workdsh:open-session', sessionId)
+    }
+    closeMiniAssistantPanel(recordCarrier)
+  })
+  ipcMain.on('workdsh:mini-assistant-ball-drag-start', (_event, point: { x: number, y: number }) => {
+    beginMiniAssistantBallDrag(point)
+  })
+  ipcMain.on('workdsh:mini-assistant-ball-drag-move', (_event, point: { x: number, y: number }) => {
+    moveMiniAssistantBallDrag(point)
+  })
+  ipcMain.on('workdsh:mini-assistant-ball-drag-end', (_event, payload: { moved?: boolean }) => {
+    endMiniAssistantBallDrag()
+    if (payload?.moved !== true) toggleMiniAssistantPanel()
+  })
+  ipcMain.on('workdsh:mini-assistant-task-count', (_event, count: number) => {
+    setMiniAssistantTaskCount(count, recordCarrier)
+  })
+  // 通用设置里的「悬浮球」开关：读取与写入都落在载体侧，重启后继续生效。
+  ipcMain.handle('workdsh:mini-assistant-ball-enabled', () => isMiniAssistantBallEnabled())
+  ipcMain.handle('workdsh:mini-assistant-ball-set-enabled', (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return isMiniAssistantBallEnabled()
+    applyMiniAssistantBallEnabled(enabled)
+    return isMiniAssistantBallEnabled()
+  })
 }
 
 function installLoginHandlers(): void {
@@ -2815,6 +2931,11 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => { void cleanProgressHelper() }, 60_000)
     startupLogFile = join(app.getPath('userData'), 'startup-timing.log')
     markStartup('app.whenReady 触发')
+    // 以 ready 之后的声明为准：部分 macOS 启动路径会忽略 ready 前的 activation policy。
+    if (process.platform === 'darwin') {
+      app.setActivationPolicy('regular')
+      void app.dock?.show()
+    }
     // 客户机上不累积历史诊断日志：启动清一次，之后每 6 小时一次（失败只记录，不影响启动）。
     scheduleLogRetention()
     const deploymentFile = join(process.resourcesPath ?? '', 'workdsh-config.json')
@@ -2830,6 +2951,7 @@ if (!app.requestSingleInstanceLock()) {
     startUpdater()
     installTray()
     installLoginHandlers()
+    installMiniAssistantHandlers()
     // 「选择使用方式」入口页已下线：无论是否预置企业后台，启动一律走账号登录门禁——
     // 已登录则直接进工作区，未登录（或登录失效、运行异常）则停在登录页。
     void autoStartAccountWorkspace()

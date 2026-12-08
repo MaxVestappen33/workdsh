@@ -24,5 +24,17 @@ export default defineConfig([{
   outDir: 'lib', format: 'cjs', platform: 'node', target: 'es2024',
   fixedExtension: true, dts: false, clean: false,
 }, {
+  entry: { 'mini-assistant-preload': 'src/mini-assistant-preload.ts' },
+  outDir: 'lib', format: 'cjs', platform: 'node', target: 'es2024',
+  fixedExtension: true, dts: false, clean: false,
+}, {
+  entry: { 'mini-assistant-ball-preload': 'src/mini-assistant-ball-preload.ts' },
+  outDir: 'lib', format: 'cjs', platform: 'node', target: 'es2024',
+  fixedExtension: true, dts: false, clean: false,
+}, {
+  entry: { 'mini-assistant-observer-preload': 'src/mini-assistant-observer-preload.ts' },
+  outDir: 'lib', format: 'cjs', platform: 'node', target: 'es2024',
+  fixedExtension: true, dts: false, clean: false,
+}, {
   entry: { 'command-cli': 'src/command-cli.ts' }, outDir: 'lib', format: 'esm', platform: 'node', target: 'es2024', fixedExtension: false, dts: false, clean: false,
 }])

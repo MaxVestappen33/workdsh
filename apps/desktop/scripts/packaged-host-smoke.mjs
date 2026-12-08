@@ -13,6 +13,7 @@ export const PRODUCT_SERVICES = Object.freeze({
   'workdsh-plugin-prompts': 'workdshPrompts',
   'workdsh-plugin-session-recycle': 'workdshSessionRecycle',
   'workdsh-plugin-session-transfer': 'workdshSessionTransfer',
+  'workdsh-plugin-tongyun-mini-assistant-chat': 'workdshTongyunMiniAssistantChat',
   'workdsh-plugin-skills': 'workdshSkills',
   'workdsh-plugin-workbenches': 'workdshWorkbenchRegistration',
 })
