@@ -28,6 +28,11 @@ export interface ServerConfig {
   logoutPath: string
   /** 会话校验 + 用户信息刷新接口路径（账号模式运行中轮询）。 */
   mePath: string
+  /**
+   * 积分使用情况：Higress consumer 用量接口。
+   * 路径以 // 开头是网关要求，必须原样拼在 baseUrl 后，不能按普通相对路径规整。
+   */
+  pointsUsagePath: string
   /** 运行中后台校验的轮询间隔（秒）。 */
   syncIntervalSeconds: number
   /** MCP 市场：列表接口路径。 */
@@ -155,6 +160,8 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     logoutPath: '/sys/logout',
     /** 获取当前登录用户信息接口路径。 */
     mePath: '/sys/pcClientVerifyUser',
+    /** 积分使用情况：Higress consumer 用量接口；双斜杠由网关路由要求。 */
+    pointsUsagePath: '//higress/consumer/myUsage',
     /** 市场接口都在 desktop-client 命名空间；安装不再从后台取连接配置（连接字段全部来自市场列表）。 */
     mcpMarketListPath: '/desktop-client/mcptool/queryAuthorizedMcpToolList',
     /** 业务场景字典：MCP 市场与技能市场共用这一个接口（后台已合并 queryMcpToolBizSceneList / querySkillBizSceneList）。 */
@@ -219,7 +226,7 @@ type PartialAppConfig = {
 
 /** 所有相对接口路径字段：统一要求以单个 `/` 开头，避免协议相对地址或外站路径。 */
 export const SERVER_PATH_FIELDS = [
-  'loginPath', 'logoutPath', 'mePath',
+  'loginPath', 'logoutPath', 'mePath', 'pointsUsagePath',
   'mcpMarketListPath', 'bizSceneListPath',
   'skillMarketListPath', 'assetOperationReportPath',
   'skillListingSubmitPath', 'skillListingListPath', 'skillListingNodePath', 'skillListingScenePath',
@@ -294,8 +301,10 @@ export function parseAppConfig(value: unknown): PartialAppConfig {
     for (const k of SERVER_PATH_FIELDS) {
       const raw = a[k]
       if (raw === undefined) continue
-      // 所有端点都拼在 baseUrl 之后，必须是单个 / 开头的相对路径。
-      if (typeof raw !== 'string' || !/^\/(?!\/)/u.test(raw)) throw new Error(`server.${k} 必须以单个 / 开头`)
+      // 所有端点都拼在 baseUrl 之后，必须是相对路径。
+      // 积分接口是 Higress 网关路径，允许一至两个前导斜杠；其余路径仍只允许单个 /。
+      const pattern = k === 'pointsUsagePath' ? /^\/{1,2}(?!\/)/u : /^\/(?!\/)/u
+      if (typeof raw !== 'string' || !pattern.test(raw)) throw new Error(k === 'pointsUsagePath' ? 'server.pointsUsagePath 必须以一至两个 / 开头' : `server.${k} 必须以单个 / 开头`)
       result.server = { ...(result.server ?? {}), [k]: raw }
     }
     if (a.appId !== undefined) { if (typeof a.appId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(a.appId)) throw new Error('server.appId 只能使用小写字母、数字、点、短横线'); result.server = { ...(result.server ?? {}), appId: a.appId } }

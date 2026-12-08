@@ -309,11 +309,14 @@ export function desktopSkillMarketPatch(home: string, server: ServerConfig): str
  */
 export function desktopAccountSsoPatch(home: string, server: ServerConfig): string | undefined {
   const ssoUrl = typeof server.adminSsoUrl === 'string' && /^https?:\/\//u.test(server.adminSsoUrl) ? server.adminSsoUrl : undefined
-  const paramsPath = typeof server.adminSsoParamsPath === 'string' && /^\/(?!\/)/u.test(server.adminSsoParamsPath) ? server.adminSsoParamsPath : undefined
-  if (ssoUrl === undefined && paramsPath === undefined) return undefined
+  const rows: Array<readonly [string, string]> = []
+  if (typeof server.adminSsoParamsPath === 'string' && /^\/(?!\/)/u.test(server.adminSsoParamsPath)) rows.push(['ssoParams', server.adminSsoParamsPath])
+  // 积分接口由 Higress 提供，路径本身以 // 开头，这里保留原样交给插件。
+  if (typeof server.pointsUsagePath === 'string' && /^\/{1,2}(?!\/)/u.test(server.pointsUsagePath)) rows.push(['pointsUsage', server.pointsUsagePath])
+  if (ssoUrl === undefined && rows.length === 0) return undefined
   const patch = join(home, '.account-sso.patch.yml')
   const sso = ssoUrl === undefined ? '' : `    ssoUrl: ${JSON.stringify(ssoUrl)}\n`
-  const paths = paramsPath === undefined ? '' : `    paths:\n      ssoParams: ${JSON.stringify(paramsPath)}\n`
+  const paths = rows.length === 0 ? '' : `    paths:\n${rows.map(([name, value]) => `      ${name}: ${JSON.stringify(value)}\n`).join('')}`
   writeFileSync(patch, `- id: workdsh-account-settings\n  config:\n${sso}${paths}`, { mode: 0o600 })
   return patch
 }
