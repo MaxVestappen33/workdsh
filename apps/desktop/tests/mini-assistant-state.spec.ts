@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 import {
   clampToBounds,
   defaultBallPosition,
+  fitPanelSize,
   isMiniAssistantBallEnabled,
   MINI_ASSISTANT_STATE_FILENAME,
   readMiniAssistantState,
@@ -14,6 +15,8 @@ import {
 
 const PRIMARY = { x: 0, y: 0, width: 1920, height: 1040 }
 const SECONDARY = { x: 1920, y: 0, width: 1280, height: 1024 }
+const PANEL_PREFERRED = { width: 420, height: 720 }
+const PANEL_MIN = { width: 360, height: 480 }
 
 function withDirectory(run: (directory: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), 'workdsh-mini-assistant-state-'))
@@ -86,4 +89,15 @@ it('pulls an off-screen position back into the nearest display', () => {
 
 it('clamps against the secondary display it was moved to', () => {
   expect(clampToBounds({ x: 3150, y: 1000 }, 420, 720, SECONDARY)).toEqual({ x: 2780, y: 304 })
+})
+
+it('keeps the preferred panel size on a normal work area', () => {
+  expect(fitPanelSize(PRIMARY, PANEL_PREFERRED, PANEL_MIN)).toEqual(PANEL_PREFERRED)
+})
+
+it('shrinks the panel to fit a small work area without crossing the minimum', () => {
+  expect(fitPanelSize({ x: 0, y: 0, width: 1024, height: 600 }, PANEL_PREFERRED, PANEL_MIN))
+    .toEqual({ width: 420, height: 600 })
+  expect(fitPanelSize({ x: 0, y: 0, width: 800, height: 400 }, PANEL_PREFERRED, PANEL_MIN))
+    .toEqual({ width: 420, height: 480 })
 })

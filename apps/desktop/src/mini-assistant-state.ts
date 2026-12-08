@@ -24,6 +24,11 @@ export interface MiniAssistantState {
   readonly ballEnabled?: boolean
 }
 
+export interface Size {
+  readonly width: number
+  readonly height: number
+}
+
 export const MINI_ASSISTANT_STATE_FILENAME = 'mini-assistant-state.json'
 
 function parsePoint(value: unknown): Point | undefined {
@@ -91,5 +96,13 @@ export function clampToBounds(point: Point, width: number, height: number, bound
   return {
     x: Math.min(Math.max(bounds.x, point.x), bounds.x + bounds.width - width),
     y: Math.min(Math.max(bounds.y, point.y), bounds.y + bounds.height - height),
+  }
+}
+
+/** 面板尺寸适配小屏：不超过工作区，同时不低于最小可用尺寸。 */
+export function fitPanelSize(workArea: Bounds, preferred: Size, minimum: Size): Size {
+  return {
+    width: Math.max(minimum.width, Math.min(preferred.width, Math.round(workArea.width))),
+    height: Math.max(minimum.height, Math.min(preferred.height, Math.round(workArea.height))),
   }
 }

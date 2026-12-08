@@ -1,7 +1,7 @@
 /** M0-1/M1: floating assistant windows (ball + workbench panel). */
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { fileURLToPath } from 'node:url'
-import { clampToBounds, defaultBallPosition, isMiniAssistantBallEnabled as readBallEnabled, readMiniAssistantState, updateMiniAssistantState, type Point } from './mini-assistant-state.ts'
+import { clampToBounds, defaultBallPosition, fitPanelSize, isMiniAssistantBallEnabled as readBallEnabled, readMiniAssistantState, updateMiniAssistantState, type Point } from './mini-assistant-state.ts'
 
 export type MiniAssistantLog = (scope: string, detail: unknown) => void
 
@@ -41,6 +41,22 @@ export function setMiniAssistantBallEnabled(enabled: boolean): void {
 /** 换屏或改分辨率后把保存的位置收敛到最近的显示器可见范围。 */
 function clampToDisplay(point: Point, width: number, height: number): Point {
   return clampToBounds(point, width, height, screen.getDisplayNearestPoint(point).bounds)
+}
+
+/** 面板保持在工作区内，避免被菜单栏/任务栏遮住；ball 允许压住菜单栏和程序坞。 */
+function clampPanelToWorkArea(point: Point, width: number, height: number): Point {
+  return clampToBounds(point, width, height, screen.getDisplayNearestPoint(point).workArea)
+}
+
+const PANEL_PREFERRED_SIZE = { width: 420, height: 720 }
+const PANEL_MIN_SIZE = { width: 360, height: 480 }
+
+/**
+ * Windows 的前台激活受系统限制，moveTop 只调整 z 序，避免面板被主窗口盖住；
+ * macOS 用 app.focus({ steal: true }) 恢复 Dock 激活态，Linux 依赖窗口管理器的常规激活。
+ */
+function raiseMiniAssistantPanel(page: BrowserWindow): void {
+  if (process.platform === 'win32') page.moveTop()
 }
 
 /** 应用内品牌标识（packages/ui LogoMark），不依赖安装包 logo 文件。 */
@@ -293,6 +309,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     if (existing.isMinimized()) existing.restore()
     existing.show()
     existing.focus()
+    raiseMiniAssistantPanel(existing)
     existing.webContents.send('workdsh:mini-assistant-shown')
     options.log('mini-assistant', 'reused existing window')
     return
@@ -301,11 +318,14 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   miniAssistantTaskPill?.hide()
   const target = miniAssistantTargetUrl(workbenchUrl)
   const icon = fileURLToPath(new URL('../build/app-icon.png', import.meta.url))
+  const { workArea } = screen.getPrimaryDisplay()
+  // 小屏/低分辨率机器（如 1024×600 的信创笔记本）不撑出工作区。
+  const size = fitPanelSize(workArea, PANEL_PREFERRED_SIZE, PANEL_MIN_SIZE)
   const page = new BrowserWindow({
-    width: 420,
-    height: 720,
-    minWidth: 360,
-    minHeight: 480,
+    width: size.width,
+    height: size.height,
+    minWidth: PANEL_MIN_SIZE.width,
+    minHeight: PANEL_MIN_SIZE.height,
     title: '悬浮球',
     icon,
     frame: false,
@@ -325,13 +345,12 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   miniAssistantWindow = page
   const savedPanel = readMiniAssistantState(miniAssistantUserData()).panel
   if (savedPanel !== undefined) {
-    const position = clampToDisplay(savedPanel, 420, 720)
+    const position = clampPanelToWorkArea(savedPanel, size.width, size.height)
     page.setPosition(position.x, position.y)
   } else {
-    const { workArea } = screen.getPrimaryDisplay()
     page.setPosition(
-      Math.round(workArea.x + (workArea.width - 420) / 2),
-      Math.round(workArea.y + (workArea.height - 720) / 2),
+      Math.round(workArea.x + (workArea.width - size.width) / 2),
+      Math.round(workArea.y + (workArea.height - size.height) / 2),
     )
   }
   options.log('mini-assistant', `create ${target}`)
@@ -345,6 +364,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     miniAssistantTaskPill?.hide()
     page.show()
     page.focus()
+    raiseMiniAssistantPanel(page)
     page.webContents.send('workdsh:mini-assistant-shown')
     // 悬浮球刻意不抢焦点；面板打开时才把应用切回前台，恢复 Dock 激活态和自身菜单。
     if (process.platform === 'darwin') app.focus({ steal: true })
