@@ -724,7 +724,26 @@ export class AssetGateService extends Service implements AssetGateApi {
     if (this.disposed) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.sync();
+      // 回调可能已入队但服务刚被停用：此时不再取服务，直接退出。
+      if (this.disposed) return;
+      // 经 ctx 重新取服务再续跑：Cordis 的 traceable/shadow Proxy 会给每次方法访问叠加一层，
+      // 若定时器回调沿用上一轮的 this，代理链会逐轮增长，最终在属性赋值时 Reflect.set 栈溢出。
+      // 上游 cordis 4.0.5 的 setter 转发递归未修复，这里只是插件侧规避；任何新的
+      // 「跨轮持有 Proxy this」写法都会让问题复发，tests/sync-proxy.test.mjs 负责守住它。
+      try {
+        const service = this.ctx.workdshAssetGate;
+        if (!service) {
+          this.ctx.logger.warn('资产闸门：周期同步未启动（服务已停用）。');
+          return;
+        }
+        // 定时器回调里抛异常会升级为宿主进程的 uncaughtException / unhandledRejection
+        // （现场 crash 快照里正是它们触发 fatal load failure），必须在这里就地兜住。
+        void service.sync().catch(error => {
+          this.ctx.logger.warn(`资产闸门：周期同步失败（${detail(error)}）。`);
+        });
+      } catch (error) {
+        this.ctx.logger.warn(`资产闸门：周期同步未启动（${detail(error)}）。`);
+      }
     }, delay);
     this.timer.unref?.();
   }
