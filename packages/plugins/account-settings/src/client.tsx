@@ -14,6 +14,8 @@ export const inject = ['slots'];
 const ACCOUNT_PATH = '/api/auth/me';
 const LOGOUT_PATH = '/api/auth/logout';
 const ACCOUNT_TIMEOUT_MS = 8_000;
+/** 积分接口要经 Host 访问 Higress 用量网关，实测 8 秒左右，单独给更长的超时，避免慢请求被误判为失败。 */
+const POINTS_TIMEOUT_MS = 30_000;
 /** 退出登录的最短点击间隔：请求失败（如后端无响应）后仍保持锁定，避免被连点反复打请求。 */
 const LOGOUT_COOLDOWN_MS = 3_000;
 /** 账号菜单「密码修改」：同源宿主路由与后台固定的菜单、登录后动作。 */
@@ -100,7 +102,7 @@ function usePointsUsage(enabled: boolean): {
       try {
         const response = await fetch(POINTS_PATH, {
           credentials: 'same-origin',
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(ACCOUNT_TIMEOUT_MS)]),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(POINTS_TIMEOUT_MS)]),
         });
         if (!response.ok) throw new Error('points/http');
         const envelope = await response.json() as { ok?: unknown; value?: unknown };

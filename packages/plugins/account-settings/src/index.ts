@@ -81,8 +81,8 @@ function finiteNumber(value: unknown): number | undefined {
 
 /**
  * 只取界面需要的三个积分数值。
- * queryHigressQuotaSuccess=false 或 used/remain 都未返回时，只保留总积分，消耗字段置 null，
- * 由界面显示“-”并提示暂时无法获取；单边缺失时仍按总量与另一边推导。
+ * used/remain 都未返回时只保留总积分，消耗字段置 null，由界面显示“-”并提示暂时无法获取；
+ * 单边缺失时仍按总量与另一边推导。
  */
 function pointsUsageOf(value: unknown): {
   total: number;
@@ -92,7 +92,6 @@ function pointsUsageOf(value: unknown): {
   const box = record(value);
   const total = finiteNumber(box?.pointsTotal);
   if (total === undefined || total < 0) return undefined;
-  if (box?.queryHigressQuotaSuccess === false) return { total, used: null, remaining: null };
   const usedRaw = box?.pointsUsed;
   const remainRaw = box?.pointsRemain;
   const usedValue = finiteNumber(usedRaw);
