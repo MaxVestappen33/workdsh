@@ -1,6 +1,6 @@
 /** Writable Profile/configuration over the official installation anchor. No custom Loader. */
 import { createHash, randomUUID } from 'node:crypto'
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { load, dump } from 'js-yaml'
@@ -16,6 +16,12 @@ const BASE_STATE = '.workdsh-desktop-base.json'
 const PROFILE_PATCH = 'cordis.patch.yml'
 const json = (file: string): ProfilePackage => JSON.parse(readFileSync(file, 'utf8')) as ProfilePackage
 const writeJson = (file: string, value: unknown): void => writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
+/**
+ * Windows 盘符大小写在 Node ESM 模块缓存里区分大小写。启动器若用传入的 `d:` 生成 file URL，
+ * 而 Loader 按安装锚点（真实路径）解析出 `D:`，同一个 dsh-app-boot 会被加载成两份模块实例，
+ * ConfigEditor 保存配置时在另一份实例里找不到 root Include。先取真实路径再转 URL，统一规范大小写。
+ */
+const canonicalFileUrl = (path: string): string => pathToFileURL(realpathSync.native(path)).href
 
 function memberDefaults(release: ProfilePackage): ProfilePackage {
   return { name: 'workdsh-member-profile', private: true, type: 'module', packageManager: release.packageManager,
@@ -202,7 +208,7 @@ export function officialLauncher(source: string, home: string, executable: strin
   if (!existsSync(cli) || !existsSync(packageManager)) throw new Error('安装包缺少官方 DSH 或锁定的插件安装工具')
   const pnpm = cachedPackageManager(home, packageManager)
   const launcher = join(home, '.workdsh-launch.mjs')
-  writeFileSync(launcher, `import { runCli } from ${JSON.stringify(pathToFileURL(cli).href)};\nawait runCli({ manageDesktopProfile: true, packageManager: { command: ${JSON.stringify(executable)}, args: [${JSON.stringify(pnpm)}] } });\n`, { mode: 0o600 })
+  writeFileSync(launcher, `import { runCli } from ${JSON.stringify(canonicalFileUrl(cli))};\nawait runCli({ manageDesktopProfile: true, packageManager: { command: ${JSON.stringify(executable)}, args: [${JSON.stringify(pnpm)}] } });\n`, { mode: 0o600 })
   return launcher
 }
 
@@ -215,7 +221,7 @@ export function officialHostLauncher(source: string, home: string, executable: s
   if (!existsSync(anchor)) throw new Error('安装包缺少完整官方与 WorkDSH 安装清单')
   const launcher = join(home, '.workdsh-host.mjs')
   packageManager = cachedPackageManager(home, packageManager)
-  writeFileSync(launcher, `import { runProfile } from ${JSON.stringify(pathToFileURL(boot).href)};\nimport { loadProfileDirectory, loadLayeredEnv, reportSkippedBundles } from ${JSON.stringify(pathToFileURL(appBoot).href)};\nconst installAnchor = ${JSON.stringify(anchor)};\nconst profile = loadProfileDirectory('dsh', ${JSON.stringify(profile)}, installAnchor);\nreportSkippedBundles('dsh', profile);\nawait runProfile({ environment: loadLayeredEnv('dsh'), profile: 'workdsh', resolvedProfile: { profile, installAnchor }, patchFiles: ${JSON.stringify(patches)}, args: process.argv.slice(2), packageManager: { command: ${JSON.stringify(executable)}, args: [${JSON.stringify(packageManager)}] } });\n`, { mode: 0o600 })
+  writeFileSync(launcher, `import { runProfile } from ${JSON.stringify(canonicalFileUrl(boot))};\nimport { loadProfileDirectory, loadLayeredEnv, reportSkippedBundles } from ${JSON.stringify(canonicalFileUrl(appBoot))};\nconst installAnchor = ${JSON.stringify(anchor)};\nconst profile = loadProfileDirectory('dsh', ${JSON.stringify(profile)}, installAnchor);\nreportSkippedBundles('dsh', profile);\nawait runProfile({ environment: loadLayeredEnv('dsh'), profile: 'workdsh', resolvedProfile: { profile, installAnchor }, patchFiles: ${JSON.stringify(patches)}, args: process.argv.slice(2), packageManager: { command: ${JSON.stringify(executable)}, args: [${JSON.stringify(packageManager)}] } });\n`, { mode: 0o600 })
   return launcher
 }
 
