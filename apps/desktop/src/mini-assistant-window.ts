@@ -18,6 +18,7 @@ let miniAssistantTaskCount = 0
 let miniAssistantTaskCountSeen = false
 let miniAssistantLog: MiniAssistantLog | undefined
 let miniAssistantBallDrag: { pointerX: number, pointerY: number, windowX: number, windowY: number } | undefined
+let miniAssistantBallRaiseTimer: NodeJS.Timeout | undefined
 let destroyingMiniAssistant = false
 
 function miniAssistantUserData(): string {
@@ -52,11 +53,44 @@ const PANEL_PREFERRED_SIZE = { width: 420, height: 720 }
 const PANEL_MIN_SIZE = { width: 360, height: 480 }
 
 /**
+ * 透明窗口没有跨平台一致的原生阴影；统一用页面内 12px 圆角 + 1px 描边勾勒面板边界。
+ * 圆角裁剪放在 body 上、描边挂在 html::after 上，避免描边被同一个裁剪路径切掉圆角弧线。
+ */
+const PANEL_FRAME_CSS = `
+html{background:transparent!important}
+body{clip-path:inset(0 round 12px)}
+html::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:2147483647;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(15,23,42,.14)}
+`
+
+/**
  * Windows 的前台激活受系统限制，moveTop 只调整 z 序，避免面板被主窗口盖住；
  * macOS 用 app.focus({ steal: true }) 恢复 Dock 激活态，Linux 依赖窗口管理器的常规激活。
  */
 function raiseMiniAssistantPanel(page: BrowserWindow): void {
   if (process.platform === 'win32') page.moveTop()
+}
+
+/**
+ * Windows 的任务栏本身也是 topmost 窗口，悬浮球拖到屏幕底部时会被任务栏盖住。
+ * 这里在显示和拖动后重新抢占 topmost 队列首位；moveTop 只调整 z 序，不抢焦点。
+ */
+function raiseMiniAssistantBallOverTaskbar(): void {
+  if (process.platform !== 'win32') return
+  const ball = miniAssistantBall
+  if (ball === undefined || ball.isDestroyed() || !ball.isVisible()) return
+  ball.moveTop()
+}
+
+function startMiniAssistantBallRaiseTimer(): void {
+  if (process.platform !== 'win32' || miniAssistantBallRaiseTimer !== undefined) return
+  // 任务栏在点击/开始菜单等场景会重新置顶，用轻量定时器持续抢回 topmost 首位。
+  miniAssistantBallRaiseTimer = setInterval(raiseMiniAssistantBallOverTaskbar, 1000)
+}
+
+function stopMiniAssistantBallRaiseTimer(): void {
+  if (miniAssistantBallRaiseTimer === undefined) return
+  clearInterval(miniAssistantBallRaiseTimer)
+  miniAssistantBallRaiseTimer = undefined
 }
 
 /** 应用内品牌标识（packages/ui LogoMark），不依赖安装包 logo 文件。 */
@@ -217,6 +251,8 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
   const existing = miniAssistantBall
   if (existing !== undefined && !existing.isDestroyed()) {
     existing.showInactive()
+    startMiniAssistantBallRaiseTimer()
+    raiseMiniAssistantBallOverTaskbar()
     syncMiniAssistantTaskPill()
     return
   }
@@ -253,10 +289,15 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
   ball.once('ready-to-show', () => {
     if (ball.isDestroyed()) return
     ball.showInactive()
+    startMiniAssistantBallRaiseTimer()
+    raiseMiniAssistantBallOverTaskbar()
     syncMiniAssistantTaskPill()
   })
   ball.on('closed', () => {
-    if (miniAssistantBall === ball) miniAssistantBall = undefined
+    if (miniAssistantBall === ball) {
+      miniAssistantBall = undefined
+      stopMiniAssistantBallRaiseTimer()
+    }
     options.log('mini-assistant', 'ball closed')
   })
   ball.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -294,6 +335,7 @@ export function endMiniAssistantBallDrag(): void {
   miniAssistantBallDrag = undefined
   if (drag === undefined || ball === undefined || ball.isDestroyed()) return
   const { x, y } = ball.getBounds()
+  raiseMiniAssistantBallOverTaskbar()
   const saved = readMiniAssistantState(miniAssistantUserData()).ball
   if (saved?.x === x && saved?.y === y) return
   rememberPosition('ball', { x, y })
@@ -330,8 +372,8 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     icon,
     frame: false,
     transparent: true,
-    hasShadow: true,
-    roundedCorners: true,
+    hasShadow: false,
+    roundedCorners: false,
     backgroundColor: '#00000000',
     show: false,
     autoHideMenuBar: true,
@@ -359,8 +401,10 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     event.preventDefault()
     if (!page.isDestroyed()) page.setTitle('悬浮球')
   })
-  page.once('ready-to-show', () => {
-    if (page.isDestroyed()) return
+  let shown = false
+  const showPanel = (): void => {
+    if (page.isDestroyed() || shown) return
+    shown = true
     miniAssistantTaskPill?.hide()
     page.show()
     page.focus()
@@ -368,7 +412,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     page.webContents.send('workdsh:mini-assistant-shown')
     // 悬浮球刻意不抢焦点；面板打开时才把应用切回前台，恢复 Dock 激活态和自身菜单。
     if (process.platform === 'darwin') app.focus({ steal: true })
-  })
+  }
   page.on('close', event => {
     if (destroyingMiniAssistant) return
     // 收起面板时保留窗口和会话引用，避免重新打开丢失历史或触发已释放的会话引用。
@@ -387,9 +431,15 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   page.webContents.on('did-finish-load', () => {
     if (page.isDestroyed()) return
     options.log('mini-assistant', `did-finish-load ${page.webContents.getURL()}`)
+    void page.webContents.insertCSS(PANEL_FRAME_CSS).catch(error => {
+      options.log('mini-assistant', `panel frame css failed ${error instanceof Error ? error.message : String(error)}`)
+    })
+    showPanel()
   })
   page.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
-    if (isMainFrame) options.log('mini-assistant', `did-fail-load ${code} ${description} ${url}`)
+    if (!isMainFrame) return
+    options.log('mini-assistant', `did-fail-load ${code} ${description} ${url}`)
+    showPanel()
   })
   page.webContents.on('preload-error', (_event, path, error) => {
     options.log('mini-assistant', `preload-error ${path} ${error.stack ?? error.message}`)
@@ -439,6 +489,7 @@ export function closeMiniAssistantPanel(log: MiniAssistantLog): void {
 /** 退出账号、切换入口或退出软件时销毁悬浮球和面板；面板关闭按钮只销毁面板并回到悬浮球。 */
 export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog): void {
   destroyingMiniAssistant = true
+  stopMiniAssistantBallRaiseTimer()
   const ball = miniAssistantBall
   miniAssistantBall = undefined
   if (ball !== undefined && !ball.isDestroyed()) ball.destroy()
