@@ -53,7 +53,9 @@ html.workdsh-mini .wSkVaW_scrollBody {
 }
 html.workdsh-mini .wSkVaW_composerSeat {
   padding: 6px 12px 14px !important;
-  background: transparent !important;
+  /* 与大会话窗口一致使用白色不透明背景：既遮挡滚动消息，又不会在输入卡片
+     周围形成灰色底带（灰底会被误看成卡片阴影）。 */
+  background: #ffffff !important;
 }
 html.workdsh-mini .wSkVaW_composerStack {
   max-width: none !important;
@@ -64,9 +66,10 @@ html.workdsh-mini .uV2eYG_standardControls {
 }
 html.workdsh-mini .uV2eYG_card {
   border-radius: 24px !important;
-  border: 1px solid #e6e6ec !important;
+  /* 与大会话窗口完全一致：无边框，使用官方 soft 阴影（白底上肉眼几乎不可见）。 */
+  border: 0 !important;
   background: #ffffff !important;
-  box-shadow: 0 6px 22px rgba(20, 20, 40, 0.06) !important;
+  box-shadow: var(--dsw-elevation-soft) !important;
 }
 html.workdsh-mini .uV2eYG_row {
   padding: 4px 6px 6px !important;
