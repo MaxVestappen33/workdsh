@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,6 +56,32 @@ test('extractZipTo refuses unsafe members (zip-slip) instead of writing outside'
     })()))
     await writeUploadTo(new Blob([buffer]).stream(), archivePath)
     await assert.rejects(() => extractZipTo(archivePath, join(directory, 'content')), /unsafe member/u)
+  })
+})
+
+test('extractZipTo 能解出 deflate 回退为 stored 块、内含 ZIP 头的不可压缩成员', async () => {
+  await withTemp(async (directory) => {
+    // 不可压缩数据（xlsx/docx 这类本身是 ZIP 的文件）会让 deflate 回退成 stored 块，
+    // 内层 ZIP 的本地头会原样出现在压缩流里。旧的流式 Unzip 靠扫描 PK 签名定位
+    // 成员边界，会把这里误判成新成员并报 unexpected EOF。
+    const inner = Buffer.concat([
+      Buffer.from('504b0304', 'hex'),
+      Buffer.from('xl/sharedStrings.xml', 'utf8'),
+      randomBytes(256 * 1024),
+      Buffer.from('504b0304', 'hex'),
+      randomBytes(64 * 1024),
+    ])
+    const archivePath = join(directory, 'bundle.zip')
+    const contentRoot = join(directory, 'content')
+    const buffer = await streamToBuffer(zipStream((async function* () {
+      yield { path: 'manifest.json', content: '{"kind":"workdsh-session-transfer","schema":2}' }
+      yield { path: 'workspace/w1/源数据/15号.xlsx', data: new Uint8Array(inner) }
+    })()))
+    await writeUploadTo(new Blob([buffer]).stream(), archivePath)
+    const extract = await extractZipTo(archivePath, contentRoot)
+    assert.equal(extract.members.get('workspace/w1/源数据/15号.xlsx'), inner.byteLength)
+    const restored = await readFile(memberPath(contentRoot, extract.wrapper, 'workspace/w1/源数据/15号.xlsx'))
+    assert.equal(restored.equals(inner), true)
   })
 })
 

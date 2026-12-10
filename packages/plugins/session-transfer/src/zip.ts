@@ -3,8 +3,13 @@
  *
  * - 打包：沿用 packages/plugins/diagnostics/src/zip.ts 的 fflate 流式实现
  *   （Zip + ZipDeflate + desiredSize 背压），Host 不把整包堆进内存。
- * - 解包：把上传字节先落到临时 .zip 文件，再用 Unzip 分块 push；每个成员
- *   的 ondata 直接同步写盘（fd），内存占用恒等于单个 chunk。
+ * - 解包：先读中央目录拿到每个成员的精确偏移与压缩长度，再按成员边界把
+ *   deflate 数据交给 Inflate；每个成员直接同步写盘（fd），内存占用恒等于
+ *   单个 chunk。**不能**改用 fflate 的流式 Unzip：导出侧是「数据描述符 +
+ *   长度 0」的本地头，Unzip 只能扫描 PK 签名来猜条目边界，而不可压缩文件
+ *   （xlsx/docx 等本身是 ZIP）会被 deflate 回退成 stored 块，内层 ZIP 头
+ *   `PK\x03\x04` 原样出现在压缩流里，会被误判成新成员并以未完成的 deflate
+ *   流结尾，报 `unexpected EOF` 导致整包导入失败。
  *
  * 只允许 deflate(8) 与 store(0)，拒绝加密/未知压缩方式；含 zip-slip 与
  * 解压后总字节上限（压缩炸弹）校验。
@@ -13,13 +18,11 @@
 import {
   closeSync, createReadStream, createWriteStream, mkdirSync, openSync, rmSync, writeSync,
 } from 'node:fs'
+import { open, type FileHandle } from 'node:fs/promises'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import type { WriteStream } from 'node:fs'
-import {
-  Unzip, UnzipInflate, UnzipPassThrough, Zip, ZipDeflate, strToU8,
-  type UnzipFile,
-} from 'fflate'
+import { Inflate, Zip, ZipDeflate, strToU8 } from 'fflate'
 import { LIMITS } from './constants.js'
 import { checkMember, stripCommonWrapper } from './paths.js'
 
@@ -167,17 +170,164 @@ export interface ExtractResult {
   readonly wrapper: string
 }
 
-interface OpenMember {
-  readonly fd: number
-  bytes: number
+/** 中央目录里一个成员的定位信息（不依赖本地头，也不扫描签名）。 */
+interface CentralEntry {
+  readonly name: string
+  readonly compression: number
+  readonly compressedBytes: number
+  readonly plainBytes: number
+  readonly localOffset: number
+}
+
+const LOCAL_HEADER_SIGNATURE = 0x04034b50
+const CENTRAL_HEADER_SIGNATURE = 0x02014b50
+const EOCD_SIGNATURE = 0x06054b50
+const ZIP64_SENTINEL = 0xffffffff
+/** 中央目录理论最大字节数（5000+ 成员 × 单条约 300 字节，留足余量）。 */
+const MAX_CENTRAL_DIRECTORY_BYTES = 64 * 1024 * 1024
+const CHUNK_BYTES = 128 * 1024
+
+/** 从指定偏移读满 length 字节；提前 EOF 视为包损坏。 */
+async function readExact(handle: FileHandle, length: number, position: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(length)
+  let filled = 0
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, position + filled)
+    if (bytesRead === 0) throw new Error('unexpected end of archive')
+    filled += bytesRead
+  }
+  return buffer
+}
+
+/** 按 UTF-8 标志解码成员名；与 fflate 的历史行为保持一致（无标志按单字节）。 */
+function decodeEntryName(bytes: Buffer, utf8: boolean): string {
+  return utf8 ? new TextDecoder('utf-8').decode(bytes) : bytes.toString('latin1')
+}
+
+/** 解析 EOCD + 中央目录，得到成员的精确定位信息。 */
+async function readCentralDirectory(handle: FileHandle, archiveBytes: number): Promise<readonly CentralEntry[]> {
+  const tailLength = Math.min(archiveBytes, 22 + 0xffff)
+  if (tailLength < 22) throw new Error('invalid zip: end of central directory not found')
+  const tail = await readExact(handle, tailLength, archiveBytes - tailLength)
+  let eocd = -1
+  for (let i = tail.length - 22; i >= 0; i -= 1) {
+    if (tail.readUInt32LE(i) === EOCD_SIGNATURE) { eocd = i; break }
+  }
+  if (eocd < 0) throw new Error('invalid zip: end of central directory not found')
+
+  const total = tail.readUInt16LE(eocd + 10)
+  const directoryBytes = tail.readUInt32LE(eocd + 12)
+  const directoryOffset = tail.readUInt32LE(eocd + 16)
+  if (total === 0xffff || directoryBytes === ZIP64_SENTINEL || directoryOffset === ZIP64_SENTINEL) {
+    throw new Error('unsupported zip: zip64 archive')
+  }
+  if (directoryBytes > MAX_CENTRAL_DIRECTORY_BYTES) throw new Error('invalid zip: central directory too large')
+  if (directoryOffset + directoryBytes > archiveBytes) throw new Error('invalid zip: central directory out of range')
+
+  const directory = await readExact(handle, directoryBytes, directoryOffset)
+  const entries: CentralEntry[] = []
+  let cursor = 0
+  for (let index = 0; index < total; index += 1) {
+    if (cursor + 46 > directory.length || directory.readUInt32LE(cursor) !== CENTRAL_HEADER_SIGNATURE) {
+      throw new Error('invalid zip: corrupted central directory')
+    }
+    const flags = directory.readUInt16LE(cursor + 8)
+    const compression = directory.readUInt16LE(cursor + 10)
+    const compressedBytes = directory.readUInt32LE(cursor + 20)
+    const plainBytes = directory.readUInt32LE(cursor + 24)
+    const nameLength = directory.readUInt16LE(cursor + 28)
+    const extraLength = directory.readUInt16LE(cursor + 30)
+    const commentLength = directory.readUInt16LE(cursor + 32)
+    const localOffset = directory.readUInt32LE(cursor + 42)
+    const recordEnd = cursor + 46 + nameLength + extraLength + commentLength
+    if (recordEnd > directory.length) throw new Error('invalid zip: corrupted central directory')
+    if (compressedBytes === ZIP64_SENTINEL || plainBytes === ZIP64_SENTINEL || localOffset === ZIP64_SENTINEL) {
+      throw new Error('unsupported zip: zip64 member')
+    }
+    entries.push({
+      name: decodeEntryName(directory.subarray(cursor + 46, cursor + 46 + nameLength), (flags & 0x800) !== 0),
+      compression,
+      compressedBytes,
+      plainBytes,
+      localOffset,
+    })
+    cursor = recordEnd
+  }
+  return entries
+}
+
+/** 由本地头算出该成员压缩数据的起始偏移（成员名/扩展字段长度以本地头为准）。 */
+async function entryDataStart(handle: FileHandle, entry: CentralEntry, archiveBytes: number): Promise<number> {
+  if (entry.localOffset + 30 > archiveBytes) throw new Error('invalid zip: local header out of range')
+  const header = await readExact(handle, 30, entry.localOffset)
+  if (header.readUInt32LE(0) !== LOCAL_HEADER_SIGNATURE) throw new Error('invalid zip: corrupted local header')
+  const start = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)
+  if (start + entry.compressedBytes > archiveBytes) throw new Error('invalid zip: member data out of range')
+  return start
+}
+
+/** 按 128 KiB 分块读取 [start, start+length)，最后一块标记 final。 */
+async function streamRange(
+  handle: FileHandle,
+  start: number,
+  length: number,
+  onChunk: (chunk: Uint8Array, last: boolean) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(length, CHUNK_BYTES)))
+  let position = start
+  let remaining = length
+  do {
+    if (signal?.aborted === true) throw new Error('extract aborted')
+    const want = Math.min(buffer.length, remaining)
+    const bytesRead = want === 0 ? 0 : (await handle.read(buffer, 0, want, position)).bytesRead
+    if (bytesRead === 0 && remaining > 0) throw new Error('unexpected end of archive')
+    onChunk(new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead), remaining === bytesRead)
+    remaining -= bytesRead
+    position += bytesRead
+  } while (remaining > 0)
+}
+
+/** 解一个成员并写盘：store 直接拷贝，deflate 交给 Inflate（长度已知，不做签名扫描）。 */
+async function extractEntry(
+  handle: FileHandle,
+  entry: CentralEntry,
+  archiveBytes: number,
+  target: string,
+  budget: { expanded: number },
+  maxExpanded: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  const start = await entryDataStart(handle, entry, archiveBytes)
+  const fd = openSync(target, 'w', 0o600)
+  let written = 0
+  const accept = (data: Uint8Array): void => {
+    if (data.byteLength === 0) return
+    budget.expanded += data.byteLength
+    if (budget.expanded > maxExpanded) throw new Error('expanded size exceeds limit')
+    written += data.byteLength
+    writeSync(fd, data)
+  }
+  try {
+    if (entry.compression === 0) {
+      await streamRange(handle, start, entry.compressedBytes, (chunk) => accept(chunk), signal)
+    } else {
+      const inflate = new Inflate((data: Uint8Array) => accept(data))
+      await streamRange(handle, start, entry.compressedBytes, (chunk, last) => inflate.push(chunk, last), signal)
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return written
 }
 
 /**
  * 把临时 .zip 文件解到 directory。
  *
- * 同步写盘：Unzip.push 是同步驱动的，ondata 回调里直接 writeSync，避免为
- * 每个成员缓存整块内容。每次 push 之间交还事件循环（setImmediate），长任务
- * 不会把 Host 完全卡死。
+ * 成员边界一律取自中央目录（偏移 + 压缩长度），逐个成员精确读取并同步写盘，
+ * 内存占用恒等于单个 chunk；每个成员之间交还事件循环，长任务不会把 Host
+ * 完全卡死。相比扫描 PK 签名的流式 Unzip，这里不会被 stored 块里的内层 ZIP
+ * 头干扰（见文件头注释）。
  */
 export async function extractZipTo(
   archivePath: string,
@@ -188,92 +338,43 @@ export async function extractZipTo(
   const maxMembers = options.maxMembers ?? LIMITS.maxFileCount + 200
   mkdirSync(directory, { recursive: true, mode: 0o700 })
 
-  const rawNames: string[] = []
-  const bytesByName = new Map<string, number>()
-  const open = new Map<string, OpenMember>()
-  let expandedTotal = 0
-  let failure: Error | undefined
-
-  const unzip = new Unzip()
-  unzip.register(UnzipInflate)
-  unzip.register(UnzipPassThrough)
-  unzip.onfile = (file: UnzipFile): void => {
-    if (failure !== undefined) return
-    const checked = checkMember(file.name)
-    if (!checked.safe) {
-      failure = new Error(`unsafe member: ${file.name} (${checked.reason ?? 'unknown'})`)
-      return
-    }
-    if (rawNames.length >= maxMembers) {
-      failure = new Error('too many members')
-      return
-    }
-    if (file.compression !== 0 && file.compression !== 8) {
-      failure = new Error(`unsupported compression: ${file.compression}`)
-      return
-    }
-    const name = checked.normalized
-    rawNames.push(name)
-    let fd: number
-    try {
-      const target = joinMember(directory, name)
-      fd = openSync(target, 'w', 0o600)
-    } catch (error) {
-      failure = error instanceof Error ? error : new Error(String(error))
-      return
-    }
-    const state: OpenMember = { fd, bytes: 0 }
-    open.set(name, state)
-    file.ondata = (error, data, final): void => {
-      if (failure !== undefined) return
-      if (error !== null) {
-        failure = error
-        return
-      }
-      try {
-        expandedTotal += data.byteLength
-        state.bytes += data.byteLength
-        if (expandedTotal > maxExpanded) throw new Error('expanded size exceeds limit')
-        if (data.byteLength > 0) writeSync(state.fd, data)
-        if (final) {
-          closeSync(state.fd)
-          open.delete(name)
-          bytesByName.set(name, state.bytes)
-        }
-      } catch (cause) {
-        failure = cause instanceof Error ? cause : new Error(String(cause))
-      }
-    }
-    // fflate 的 Unzip 不会自动开始解压：必须显式 start()，否则 ondata 永不触发。
-    file.start()
-  }
-
-  const stream = createReadStream(archivePath, { highWaterMark: 128 * 1024 })
+  const handle = await open(archivePath, 'r')
   try {
-    for await (const raw of stream) {
-      if (options.signal?.aborted === true) throw new Error('extract aborted')
-      if (failure !== undefined) throw failure
-      const chunk = raw as Uint8Array
-      unzip.push(chunk, false)
-      await new Promise<void>((resolve) => setImmediate(resolve))
-    }
-    unzip.push(new Uint8Array(0), true)
-    if (failure !== undefined) throw failure
-  } finally {
-    stream.destroy()
-    for (const state of open.values()) {
-      try { closeSync(state.fd) } catch { /* already closed */ }
-    }
-    open.clear()
-  }
+    const { size: archiveBytes } = await handle.stat()
+    const entries = await readCentralDirectory(handle, archiveBytes)
+    const rawNames: string[] = []
+    const bytesByName = new Map<string, number>()
+    const budget = { expanded: 0 }
 
-  const { prefix } = stripCommonWrapper(rawNames)
-  const wrapper = prefix.endsWith('/') ? prefix.slice(0, -1) : ''
-  const members = new Map<string, number>()
-  for (const [name, bytes] of bytesByName) {
-    members.set(wrapper !== '' && name.startsWith(prefix) ? name.slice(prefix.length) : name, bytes)
+    for (const entry of entries) {
+      if (options.signal?.aborted === true) throw new Error('extract aborted')
+      // 目录条目（标准 zip 工具会产生）不落文件，也不参与顶层包装目录判定。
+      if (entry.name.endsWith('/')) continue
+      const checked = checkMember(entry.name)
+      if (!checked.safe) throw new Error(`unsafe member: ${entry.name} (${checked.reason ?? 'unknown'})`)
+      if (entry.compression !== 0 && entry.compression !== 8) {
+        throw new Error(`unsupported compression: ${entry.compression}`)
+      }
+      if (rawNames.length >= maxMembers) throw new Error('too many members')
+      const name = checked.normalized
+      rawNames.push(name)
+      const written = await extractEntry(
+        handle, entry, archiveBytes, joinMember(directory, name), budget, maxExpanded, options.signal,
+      )
+      if (written !== entry.plainBytes) throw new Error(`member size mismatch: ${name}`)
+      bytesByName.set(name, written)
+    }
+
+    const { prefix } = stripCommonWrapper(rawNames)
+    const wrapper = prefix.endsWith('/') ? prefix.slice(0, -1) : ''
+    const members = new Map<string, number>()
+    for (const [name, bytes] of bytesByName) {
+      members.set(wrapper !== '' && name.startsWith(prefix) ? name.slice(prefix.length) : name, bytes)
+    }
+    return { members, wrapper }
+  } finally {
+    await handle.close()
   }
-  return { members, wrapper }
 }
 
 /** 成员名 → 临时目录内的本机绝对路径；同时创建父目录。用 path.join 转成本机分隔符（Windows/Linux 一致）。 */
