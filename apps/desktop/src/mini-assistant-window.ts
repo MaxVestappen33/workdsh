@@ -105,7 +105,6 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 .tile{width:42px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid rgba(15,18,30,.06);box-shadow:0 2px 6px rgba(20,20,40,.16)}
 .icon{width:30px;height:30px;display:flex;align-items:center;justify-content:center;pointer-events:none;animation:mini-spin 14s linear infinite}
 @keyframes mini-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.icon{animation:none}}
 </style></head><body><div class="stage"><div class="tile"><div class="icon">${LOGO_MARK}</div></div></div><script>
 const stage=document.querySelector('.stage');
 let active=false,startX=0,startY=0,moved=false,frame=0,lastX=0,lastY=0;
@@ -171,6 +170,7 @@ function ensureMiniAssistantTaskPill(log: MiniAssistantLog): BrowserWindow | und
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
+    webPreferences: { backgroundThrottling: false },
   })
   miniAssistantTaskPill = pill
   if (process.platform === 'darwin') {
@@ -272,6 +272,8 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       nodeIntegration: false,
       sandbox: true,
       preload: options.ballPreloadPath,
+      // Windows 上透明置顶窗口可能被判定为后台页面，禁用节流才能保持旋转动画。
+      backgroundThrottling: false,
     },
   })
   miniAssistantBall = ball
@@ -382,6 +384,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
       nodeIntegration: false,
       sandbox: true,
       preload: options.preloadPath,
+      backgroundThrottling: false,
     },
   })
   miniAssistantWindow = page
