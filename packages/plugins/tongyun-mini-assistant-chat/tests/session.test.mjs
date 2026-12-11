@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   ASSISTANT_SESSION_TITLE,
+  assistantTitleMismatch,
   ensureAssistantSessionWith,
   findAssistantSession,
+  mainViewSessionId,
 } from '../dist/session.js'
 
 const snapshot = (phase, sessions) => ({
@@ -59,10 +61,21 @@ test('优先复用已保存的会话，不新建', async () => {
     snapshot: snapshot('ready', [['kept', { title: '旧标题' }]]),
   })
   assert.equal(await ensureAssistantSessionWith(port), true)
-  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: false }])
+  // 标题被自动生成覆盖过，复用时要补写一次固定名称。
+  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: true }])
   assert.equal(state.created, 0)
   assert.equal(state.stored, 'kept')
   assert.equal(state.refreshed, 1)
+})
+
+test('已保存会话标题正确时不再重复改名', async () => {
+  const { port, state } = makePort({
+    stored: 'kept',
+    snapshot: snapshot('ready', [['kept', { title: ASSISTANT_SESSION_TITLE }]]),
+  })
+  assert.equal(await ensureAssistantSessionWith(port), true)
+  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: false }])
+  assert.equal(state.created, 0)
 })
 
 test('保存的会话不存在时按标题找回并写回存储', async () => {
@@ -108,7 +121,7 @@ test('保存的会话引用失效时清掉记录并在下次尝试中重建', as
   assert.equal(state.stored, 'rebuilt')
   assert.equal(state.named, false)
   assert.deepEqual(state.opened, [
-    { sessionId: 'stale', forceRename: false },
+    { sessionId: 'stale', forceRename: true },
     { sessionId: 'rebuilt', forceRename: true },
   ])
 })
@@ -141,4 +154,25 @@ test('会话控制器仍不可用时等待重试而不报错', async () => {
   assert.equal(await ensureAssistantSessionWith(port, 2), false)
   assert.equal(state.refreshed, 2)
   assert.equal(state.opened.length, 0)
+})
+
+test('识别当前主视图绑定的会话', () => {
+  const snap = snapshot('ready', [
+    ['blank', { title: '新会话', retainedBy: { mainView: 0 } }],
+    ['bound', { title: ASSISTANT_SESSION_TITLE, retainedBy: { mainView: 1 } }],
+  ])
+  assert.equal(mainViewSessionId(snap), 'bound')
+  assert.equal(mainViewSessionId(snapshot('ready', [['idle', { title: '其他' }]])), undefined)
+})
+
+test('标题与固定名称不一致时需要补写', () => {
+  const snap = snapshot('ready', [
+    ['auto', { title: '你好' }],
+    ['display', { displayTitle: ASSISTANT_SESSION_TITLE }],
+    ['titled', { title: ASSISTANT_SESSION_TITLE }],
+  ])
+  assert.equal(assistantTitleMismatch(snap, 'auto'), true)
+  // 只有 displayTitle 命中时真实标题仍不是固定名称，需要补写。
+  assert.equal(assistantTitleMismatch(snap, 'display'), true)
+  assert.equal(assistantTitleMismatch(snap, 'titled'), false)
 })

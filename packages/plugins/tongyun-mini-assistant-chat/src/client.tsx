@@ -11,7 +11,7 @@ import { Switch } from '@deepseek-ai/dsh-client-ui-primitives';
 import * as React from 'react';
 import { LogoMark } from 'workdsh-ui';
 import { MINI_STYLES } from './client/styles.js';
-import { ASSISTANT_SESSION_TITLE, ensureAssistantSessionWith, type AssistantSessionPort, type AssistantSessionSnapshot } from './session.js';
+import { ASSISTANT_SESSION_TITLE, ensureAssistantSessionWith, mainViewSessionId, type AssistantSessionPort, type AssistantSessionSnapshot } from './session.js';
 
 export const name = 'workdsh-tongyun-mini-assistant-chat-client';
 export const inject = ['slots', 'sessions', 'workspaces', 'uiWorkspace'];
@@ -29,6 +29,7 @@ const SESSION_KEY = 'workdsh.tongyun-mini.sessionId';
 const SESSION_NAMED_KEY = 'workdsh.tongyun-mini.named';
 let activeAssistantSessionId: SessionId | undefined;
 let ensurePromise: Promise<void> | undefined;
+let bindingGeneration = 0;
 
 declare global {
   interface Window {
@@ -202,13 +203,41 @@ function assistantSessionPort(ctx: Context, sessions: ISessions): AssistantSessi
 }
 
 /**
+ * 面板窗口启动时官方工作台也会恢复/新建一条临时空白会话，可能在本插件
+ * 打开会话之后才完成，把输入框切走。这里在随后几秒内持续核对主视图绑定，
+ * 发现被覆盖就重新打开悬浮球会话，确保输入始终落在同一条会话。
+ */
+async function holdAssistantBinding(ctx: Context, sessions: ISessions): Promise<void> {
+  const generation = ++bindingGeneration;
+  const expected = activeAssistantSessionId;
+  if (expected === null) return;
+  const checkpoints = [250, 500, 750, 1000, 1500, 2000];
+  let rebound = false;
+  for (const wait of checkpoints) {
+    await delay(wait);
+    if (generation !== bindingGeneration) return;
+    const snapshot = sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot;
+    if (mainViewSessionId(snapshot) === expected) continue;
+    if (!rebound) {
+      rebound = true;
+      console.warn('[tongyun-mini-assistant] rebind assistant session', expected);
+    }
+    ctx.uiWorkspace.openSession(expected as SessionId);
+  }
+}
+
+/**
  * Reuse the single “悬浮球会话” Session. When it is missing (for example the
  * user deleted it), create a fresh one instead of surfacing an error.
  */
 async function ensureAssistantSessionInner(ctx: Context): Promise<void> {
   const sessions = ctx.sessions as unknown as ISessions;
   const ready = await ensureAssistantSessionWith(assistantSessionPort(ctx, sessions));
-  if (!ready) console.warn('[tongyun-mini-assistant] unable to create or open the assistant session');
+  if (!ready) {
+    console.warn('[tongyun-mini-assistant] unable to create or open the assistant session');
+    return;
+  }
+  void holdAssistantBinding(ctx, sessions);
 }
 
 async function ensureAssistantSession(ctx: Context): Promise<void> {

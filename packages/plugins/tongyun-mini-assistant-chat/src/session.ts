@@ -8,6 +8,7 @@ export const ASSISTANT_SESSION_TITLE = '悬浮球会话'
 export interface AssistantSessionRow {
   readonly title?: string
   readonly displayTitle?: string
+  readonly retainedBy?: { readonly mainView?: number }
 }
 
 export interface AssistantSessionSnapshot {
@@ -39,6 +40,22 @@ export function findAssistantSession(snapshot: AssistantSessionSnapshot): string
   return undefined
 }
 
+/** 标题与固定名称不一致时需要重新写入，避免自动标题覆盖后无法按名称找回。 */
+export function assistantTitleMismatch(
+  snapshot: AssistantSessionSnapshot,
+  sessionId: string,
+): boolean {
+  return snapshot.byId[sessionId]?.title !== ASSISTANT_SESSION_TITLE
+}
+
+/** 当前主视图绑定的会话；用于发现启动恢复竞态把输入框切到了别的会话。 */
+export function mainViewSessionId(snapshot: AssistantSessionSnapshot): string | undefined {
+  for (const id of snapshot.ids) {
+    if ((snapshot.byId[id]?.retainedBy?.mainView ?? 0) > 0) return id
+  }
+  return undefined
+}
+
 /**
  * 依次尝试复用、按标题找回、新建；失败只返回 false，不向上抛错。
  * @param port - 会话、存储与时钟的注入端口。
@@ -55,7 +72,8 @@ export async function ensureAssistantSessionWith(
     const snapshot = port.snapshot()
     const stored = port.getStored()
     if (stored !== null && snapshot.byId[stored] !== undefined) {
-      if (await port.open(stored, false)) return true
+      // 自动标题可能覆盖固定名称，打开前按当前标题决定是否补写一次。
+      if (await port.open(stored, assistantTitleMismatch(snapshot, stored))) return true
       // 会话引用已失效：清掉旧记录，继续按标题找回或重建。
       port.clearStored()
       port.clearNamed()
