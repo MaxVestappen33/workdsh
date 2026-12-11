@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { Service } from '@deepseek-ai/cordis';
 import { ModelMarketService } from '../dist/service.js';
 import { modelRequestGuard } from '../dist/index.js';
 
@@ -41,16 +42,20 @@ function applyOps(value, ops) {
 
 function harness(models, options = {}) {
   const defaults = options.defaults ?? [];
-  const sections = new Map([
+  // 多个账号共用同一份 llm-pi-ai 配置时复用同一个 sections，模拟整机共享的 Provider 配置。
+  const sections = options.sections ?? new Map([
     ['llm-pi-ai', { value: { providers: {} }, revision: 1 }],
     ['agent-default-model', { value: {}, revision: 1 }],
   ]);
-  const secrets = new Map();
+  const secrets = options.secrets ?? new Map();
   const calls = [];
   const settings = {
     writable: true,
     describe() {
-      return [...sections.entries()].map(([ns, row]) => ({ ns, value: structuredClone(row.value), revision: row.revision }));
+      // user 与 value 一致：测试桩没有组成层，用同一份数据模拟用户层配置。
+      return [...sections.entries()].map(([ns, row]) => ({
+        ns, value: structuredClone(row.value), user: structuredClone(row.value), revision: row.revision,
+      }));
     },
     async mutate(ns, ops, revision) {
       const row = sections.get(ns);
@@ -83,6 +88,9 @@ function harness(models, options = {}) {
     },
     async post(path, body) { calls.push({ path, body }); },
   };
+  // 事件与 effect 提供最小可用桩：让 [Service.init] 的事件订阅路径可以被真实触发。
+  const listeners = new Map();
+  const effects = [];
   const ctx = {
     reflect: {
       provide() {},
@@ -92,12 +100,29 @@ function harness(models, options = {}) {
         return undefined;
       },
     },
-    effect() { return () => {}; },
+    effect(factory) {
+      const dispose = typeof factory === 'function' ? factory() : undefined;
+      if (typeof dispose === 'function') effects.push(dispose);
+      return () => {};
+    },
+    on(name, handler) {
+      listeners.set(name, [...(listeners.get(name) ?? []), handler]);
+      return () => {
+        listeners.set(name, (listeners.get(name) ?? []).filter(item => item !== handler));
+      };
+    },
     logger: { warn() {} },
     settings,
     credentials,
   };
-  return { ctx, sections, secrets, calls };
+  const emit = (name, ...args) => {
+    for (const handler of listeners.get(name) ?? []) handler(...args);
+  };
+  const dispose = () => {
+    for (const item of effects.splice(0)) item();
+    listeners.clear();
+  };
+  return { ctx, sections, secrets, calls, emit, dispose };
 }
 
 test('列表不再按读权限过滤，未授权安装仍被闸门拒绝', async () => {
@@ -346,6 +371,199 @@ test('执行期授权：默认模型直接放行，其余市场模型按授权�
   }
 });
 
+test('同一模型遗留多条安装记录时按任一已授权资产判定，重装会清理旧记录', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-auth-dup-'));
+  try {
+    const models = { 1: { ...base, id: '1', modelName: 'DeepSeek-V4.1-Flash', modelCode: 'deepseek-flash', isDefault: '0', apiKey: 'sk-1' } };
+    const snapshot = { current: { revision: 'r1', assets: { model: [{ id: '900001' }] } } };
+    const gate = {
+      enabled: () => true,
+      async decide() { return { allow: true, reason: 'gate/allowed-entitled', message: '已授权。' }; },
+      snapshot: () => snapshot.current,
+      refreshNow() {},
+    };
+    const service = new ModelMarketService(harness(models, { gate }).ctx, { stateDir: home });
+    await service.install('1');
+
+    // 模拟后台重新签发资产编号后遗留的旧记录：旧编号已不在授权快照里，
+    // 但插入顺序在前的它不能把仍在授权的当前模型误判为未授权。
+    const recordsFile = join(home, 'market-installs.json');
+    const records = JSON.parse(await readFile(recordsFile, 'utf8'));
+    const current = records.installs['1'];
+    records.installs['900002'] = {
+      ...current, installedAt: '2026-12-10T07:55:55.051Z',
+      manifest: { assetType: 'model', source: 'market', installedAt: '2026-12-10T07:55:55.051Z', assetId: '900002' },
+    };
+    records.installs['900001'] = {
+      ...current, installedAt: '2026-12-11T01:04:13.809Z',
+      manifest: { assetType: 'model', source: 'market', installedAt: '2026-12-11T01:04:13.809Z', assetId: '900001' },
+    };
+    await writeFile(recordsFile, JSON.stringify(records), 'utf8');
+
+    assert.equal(await service.authorizationOf('workdsh-deepseek', 'deepseek-flash'), 'authorized');
+    assert.deepEqual(await service.authorizationsOf([
+      { provider: 'workdsh-deepseek', model: 'deepseek-flash' },
+    ]), [{ provider: 'workdsh-deepseek', model: 'deepseek-flash', state: 'authorized' }]);
+
+    // 所有候选都不在快照里才算未授权。
+    snapshot.current = { revision: 'r2', assets: { model: [] } };
+    assert.equal(await service.authorizationOf('workdsh-deepseek', 'deepseek-flash'), 'unauthorized');
+
+    // 重装同一模型时清掉同 route + modelCode 的历史记录，避免再次堆积。
+    await service.install('1');
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(recordsFile, 'utf8')).installs), ['1']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('多账号隔离：登录即切换为各自快照，模型配置与密钥互不可见', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-isolation-'));
+  try {
+    const models = {
+      1: { ...base, id: '1', modelName: 'DeepSeek-V4.1-Flash', modelCode: 'deepseek-flash', isDefault: '0', apiKey: 'sk-1' },
+      2: { ...base, id: '2', modelName: 'DeepSeek-V4-Pro', modelCode: 'deepseek-v4-pro', isDefault: '0', apiKey: 'sk-1' },
+    };
+    const snapshot = { current: { revision: 'r1', assets: { model: [{ id: '1' }, { id: '2' }] } } };
+    const gate = {
+      enabled: () => true,
+      async decide() { return { allow: true, reason: 'gate/allowed-entitled', message: '已授权。' }; },
+      snapshot: () => snapshot.current,
+      refreshNow() {},
+    };
+    // A、B 共用同一份凭据存储：验证两个账号的 Key 不会互相覆盖。
+    const secrets = new Map();
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    const accountB = join(home, '.workdsh-state', 'models', 'accounts', 'account-b');
+
+    // 账号 A 登录：安装模型 1、2，同时落下 A 的账号快照。
+    const harnessA = harness(models, { gate, secrets });
+    const serviceA = new ModelMarketService(harnessA.ctx, { stateDir: accountA });
+    await serviceA.syncAccountConfig();
+    await serviceA.install('1');
+    await serviceA.install('2');
+    const providersA = harnessA.sections.get('llm-pi-ai').value.providers;
+    assert.deepEqual(Object.keys(providersA), ['workdsh-deepseek']);
+    assert.deepEqual(providersA['workdsh-deepseek'].models.map(row => row.id), ['deepseek-flash', 'deepseek-v4-pro']);
+    assert.ok(existsSync(join(accountA, 'model-config.json')), '安装后必须落账号快照');
+
+    // 账号 B 登录：共享配置切换为 B 的空快照，看不到 A 的模型与安装记录。
+    const harnessB = harness(models, { gate, sections: harnessA.sections, secrets });
+    const serviceB = new ModelMarketService(harnessB.ctx, { stateDir: accountB });
+    await serviceB.syncAccountConfig();
+    assert.deepEqual(harnessB.sections.get('llm-pi-ai').value.providers, {}, 'B 不得继承 A 的 Provider');
+    assert.deepEqual(await serviceB.customList(), []);
+    assert.equal(await serviceB.installManifestOfModel('workdsh-deepseek', 'deepseek-flash'), undefined);
+
+    // B 自己安装同一模型：路由复用共享索引，但密钥名带 B 的账号指纹，不覆盖 A 的 Key。
+    await serviceB.install('1');
+    const providersB = harnessB.sections.get('llm-pi-ai').value.providers;
+    assert.deepEqual(providersB['workdsh-deepseek'].models.map(row => row.id), ['deepseek-flash']);
+    assert.match(providersB['workdsh-deepseek'].apiKeyEnv, /_API_KEY_[0-9A-F]{8}$/u);
+    assert.notEqual(providersB['workdsh-deepseek'].apiKeyEnv, providersA['workdsh-deepseek'].apiKeyEnv);
+    assert.equal(secrets.get(providersA['workdsh-deepseek'].apiKeyEnv), 'sk-1', 'A 的密钥不得被覆盖');
+    assert.equal(secrets.get(providersB['workdsh-deepseek'].apiKeyEnv), 'sk-1');
+
+    // 账号 A 再登录：快照原样恢复，B 安装的记录不会混进来。
+    const harnessA2 = harness(models, { gate, sections: harnessA.sections, secrets });
+    const serviceA2 = new ModelMarketService(harnessA2.ctx, { stateDir: accountA });
+    await serviceA2.syncAccountConfig();
+    const providersA2 = harnessA2.sections.get('llm-pi-ai').value.providers;
+    assert.deepEqual(providersA2['workdsh-deepseek'].models.map(row => row.id), ['deepseek-flash', 'deepseek-v4-pro']);
+    assert.equal(providersA2['workdsh-deepseek'].apiKeyEnv, providersA['workdsh-deepseek'].apiKeyEnv);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('启动迁移清理：重复安装记录与重复 Provider 合并，并修正默认模型指向', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-migrate-'));
+  try {
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    const shared = join(home, '.workdsh-state', 'models');
+    await mkdir(accountA, { recursive: true });
+
+    const install = (assetId, installedAt) => ({
+      kind: 'market', route: 'workdsh-deepseek-2', modelCode: 'deepseek-flash',
+      groupHash: 'g1', credentialRef: 'WORKDSH_DEEPSEEK_2_API_KEY', installedAt,
+      manifest: { assetType: 'model', assetId, source: 'market', installedAt },
+    });
+    await writeFile(join(accountA, 'market-installs.json'), JSON.stringify({
+      version: 1,
+      // 900002 更新但已不在授权快照里；900001 仍在授权，应保留后者。
+      installs: {
+        900002: install('900002', '2026-12-10T07:55:55.051Z'),
+        900001: install('900001', '2026-12-11T01:04:13.809Z'),
+      },
+      handledDefaults: [], dismissedDefaults: [],
+    }), 'utf8');
+    await writeFile(join(shared, 'market-routes.json'), JSON.stringify({
+      version: 1,
+      groups: { g1: 'workdsh-deepseek-2', g2: 'workdsh-deepseek' },
+      models: {
+        'workdsh-deepseek-2\u0000deepseek-flash': { source: 'market' },
+        'workdsh-deepseek\u0000deepseek-flash': { source: 'market' },
+      },
+    }), 'utf8');
+
+    const provider = (apiKeyEnv, models) => ({
+      displayName: 'DeepSeek', api: 'openai-completions', baseURL: 'https://api.deepseek.com', apiKeyEnv, models,
+    });
+    const sections = new Map([
+      ['llm-pi-ai', {
+        value: {
+          providers: {
+            'workdsh-deepseek': provider('WORKDSH_DEEPSEEK_API_KEY', [{ id: 'deepseek-flash', name: 'Flash' }]),
+            'workdsh-deepseek-2': provider('WORKDSH_DEEPSEEK_2_API_KEY', [
+              { id: 'deepseek-flash', name: 'Flash' },
+              { id: 'deepseek-v4-pro', name: 'Pro' },
+            ]),
+          },
+        },
+        revision: 1,
+      }],
+      ['agent-default-model', { value: { provider: 'workdsh-deepseek', model: 'deepseek-flash' }, revision: 1 }],
+    ]);
+    const gate = {
+      enabled: () => true,
+      async decide() { return { allow: true, reason: 'gate/allowed-entitled', message: '已授权。' }; },
+      snapshot: () => ({ revision: 'r1', assets: { model: [{ id: '900001' }] } }),
+      refreshNow() {},
+    };
+
+    const service = new ModelMarketService(harness({}, { gate, sections }).ctx, { stateDir: accountA });
+    await service.syncAccountConfig();
+    await service.migrateAccountState();
+
+    const providers = sections.get('llm-pi-ai').value.providers;
+    assert.deepEqual(Object.keys(providers), ['workdsh-deepseek-2'], '重复的空 Provider 应被清理');
+    assert.deepEqual(providers['workdsh-deepseek-2'].models.map(row => row.id), ['deepseek-flash', 'deepseek-v4-pro'], '重复模型只保留一份');
+    assert.equal(sections.get('agent-default-model').value.provider, 'workdsh-deepseek-2', '默认模型改指保留路由');
+
+    const installs = JSON.parse(await readFile(join(accountA, 'market-installs.json'), 'utf8')).installs;
+    assert.deepEqual(Object.keys(installs), ['900001'], '优先保留仍在授权的资产编号');
+    assert.equal(installs['900001'].route, 'workdsh-deepseek-2');
+
+    const index = JSON.parse(await readFile(join(shared, 'market-routes.json'), 'utf8'));
+    assert.equal(index.models['workdsh-deepseek\u0000deepseek-flash'], undefined, '被合并的模型键应移除');
+    assert.deepEqual(index.models['workdsh-deepseek-2\u0000deepseek-flash'], { source: 'market' });
+    assert.equal(index.groups.g2, 'workdsh-deepseek-2', '分组映射改指保留路由');
+
+    const saved = JSON.parse(await readFile(join(accountA, 'model-config.json'), 'utf8'));
+    assert.deepEqual(Object.keys(saved.providers), ['workdsh-deepseek-2']);
+    assert.equal(saved.defaultModel.provider, 'workdsh-deepseek-2');
+
+    // 幂等：再次启动不得继续改动任何内容。
+    const restarted = new ModelMarketService(harness({}, { gate, sections }).ctx, { stateDir: accountA });
+    await restarted.syncAccountConfig();
+    await restarted.migrateAccountState();
+    assert.deepEqual(Object.keys(sections.get('llm-pi-ai').value.providers), ['workdsh-deepseek-2']);
+    assert.deepEqual(Object.keys(JSON.parse(await readFile(join(accountA, 'market-installs.json'), 'utf8')).installs), ['900001']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('调用期拦截：未授权抛错，未知/异常/中断一律放行', async () => {
   const live = new AbortController();
   const next = async () => ({ provider: 'workdsh-deepseek', model: 'deepseek-flash' });
@@ -523,6 +741,314 @@ test('默认模型首次安装、卸载后不再装回，只补齐新增默认�
         ['3', 'install', 'success'],
       ],
     );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案3：无快照时首账号接管旧共享配置，第二账号从空配置开始', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-adopt-'));
+  try {
+    const legacyProviders = {
+      'workdsh-deepseek': {
+        displayName: 'DeepSeek',
+        api: 'openai-completions',
+        baseURL: 'https://api.deepseek.com',
+        apiKeyEnv: 'WORKDSH_DEEPSEEK_API_KEY',
+        models: [{ id: 'deepseek-flash', name: 'Flash' }],
+      },
+    };
+    const sections = new Map([
+      ['llm-pi-ai', { value: { providers: structuredClone(legacyProviders) }, revision: 1 }],
+      ['agent-default-model', { value: { provider: 'workdsh-deepseek', model: 'deepseek-flash' }, revision: 1 }],
+    ]);
+    const shared = join(home, '.workdsh-state', 'models');
+    const accountA = join(shared, 'accounts', 'account-a');
+    const accountB = join(shared, 'accounts', 'account-b');
+
+    // 升级后的首个账号：原样接管隔离前的共享配置，并记录归属。
+    const serviceA = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountA });
+    await serviceA.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, legacyProviders, '首账号应原样接管旧配置');
+    assert.deepEqual(sections.get('agent-default-model').value, { provider: 'workdsh-deepseek', model: 'deepseek-flash' });
+    assert.equal(
+      JSON.parse(await readFile(join(shared, 'model-config-owner.json'), 'utf8')).owner,
+      'account-a',
+      '归属账号必须是接管者',
+    );
+    const snapshotA = JSON.parse(await readFile(join(accountA, 'model-config.json'), 'utf8'));
+    assert.deepEqual(snapshotA.providers, legacyProviders, '接管时必须落下账号快照');
+    assert.deepEqual(snapshotA.defaultModel, { provider: 'workdsh-deepseek', model: 'deepseek-flash' });
+
+    // 第二账号：共享配置被清空，绝不继承 A 的 Provider 与默认模型。
+    const serviceB = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountB });
+    await serviceB.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, {});
+    assert.deepEqual(sections.get('agent-default-model').value, {});
+    assert.deepEqual(
+      JSON.parse(await readFile(join(accountB, 'model-config.json'), 'utf8')),
+      { version: 1, providers: {}, defaultModel: null },
+    );
+
+    // 回到 A：配置与默认模型都按快照恢复。
+    const serviceA2 = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountA });
+    await serviceA2.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, legacyProviders);
+    assert.deepEqual(sections.get('agent-default-model').value, { provider: 'workdsh-deepseek', model: 'deepseek-flash' });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案3：官方设置页直接改动会回写当前账号快照，换账号后不丢失', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-manual-'));
+  try {
+    const shared = join(home, '.workdsh-state', 'models');
+    const accountA = join(shared, 'accounts', 'account-a');
+    const accountB = join(shared, 'accounts', 'account-b');
+    const { ctx, sections } = harness({});
+    const serviceA = new ModelMarketService(ctx, { stateDir: accountA });
+    await serviceA.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, {});
+
+    // 模拟用户在官方设置页手工新增 Provider：绕过市场插件直接改共享配置。
+    const row = sections.get('llm-pi-ai');
+    row.value = {
+      providers: {
+        'manual-provider': {
+          displayName: '手工', api: 'openai-completions', baseURL: 'https://manual.example/v1',
+          apiKeyEnv: 'MANUAL_API_KEY', models: [{ id: 'manual-model', name: 'Manual' }],
+        },
+      },
+    };
+    row.revision += 1;
+    await serviceA.captureAccountConfig();
+    const snapshot = JSON.parse(await readFile(join(accountA, 'model-config.json'), 'utf8'));
+    assert.deepEqual(Object.keys(snapshot.providers), ['manual-provider'], '手工改动必须回写快照');
+
+    // B 登录清空共享配置；A 重新登录时手工配置原样恢复。
+    const serviceB = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountB });
+    await serviceB.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, {});
+    const serviceA2 = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountA });
+    await serviceA2.syncAccountConfig();
+    assert.deepEqual(Object.keys(sections.get('llm-pi-ai').value.providers), ['manual-provider']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案3：快照损坏时按空配置启动，不把共享配置当成自己的', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-broken-'));
+  try {
+    const models = {
+      1: { ...base, id: '1', modelName: 'DeepSeek-V4.1-Flash', modelCode: 'deepseek-flash', isDefault: '0', apiKey: 'sk-1' },
+    };
+    const shared = join(home, '.workdsh-state', 'models');
+    const accountA = join(shared, 'accounts', 'account-a');
+    const { ctx, sections } = harness(models);
+    const service = new ModelMarketService(ctx, { stateDir: accountA });
+    await service.syncAccountConfig();
+    await service.install('1');
+    assert.deepEqual(Object.keys(sections.get('llm-pi-ai').value.providers), ['workdsh-deepseek']);
+
+    // 快照文件被破坏：必须按空快照处理，不能将共享配置重新认领给该账号。
+    await writeFile(join(accountA, 'model-config.json'), '{broken', 'utf8');
+    const restarted = new ModelMarketService(harness(models, { sections }).ctx, { stateDir: accountA });
+    await restarted.syncAccountConfig();
+    assert.deepEqual(sections.get('llm-pi-ai').value.providers, {});
+    assert.deepEqual(sections.get('agent-default-model').value, {});
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案2：跨账号复用同一路由，无安装记录的残留市场模型按未授权处理', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-route-reuse-'));
+  try {
+    const models = {
+      1: { ...base, id: '1', modelName: 'DeepSeek-V4.1-Flash', modelCode: 'deepseek-flash', isDefault: '0', apiKey: 'sk-1' },
+      2: { ...base, id: '2', modelName: 'DeepSeek-V4-Pro', modelCode: 'deepseek-v4-pro', isDefault: '0', apiKey: 'sk-1' },
+    };
+    const snapshot = { current: { revision: 'r1', assets: { model: [{ id: '1' }, { id: '2' }] } } };
+    const gate = {
+      enabled: () => true,
+      async decide() { return { allow: true, reason: 'gate/allowed-entitled', message: '已授权。' }; },
+      snapshot: () => snapshot.current,
+      refreshNow() {},
+    };
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    const accountB = join(home, '.workdsh-state', 'models', 'accounts', 'account-b');
+
+    const harnessA = harness(models, { gate });
+    const serviceA = new ModelMarketService(harnessA.ctx, { stateDir: accountA });
+    await serviceA.syncAccountConfig();
+    await serviceA.install('1');
+    await serviceA.install('2');
+    assert.deepEqual(Object.keys(harnessA.sections.get('llm-pi-ai').value.providers), ['workdsh-deepseek']);
+
+    // B 登录后配置为空，重新安装模型 1：共享索引复用同一路由，不生成 workdsh-deepseek-2。
+    const harnessB = harness(models, { gate, sections: harnessA.sections });
+    const serviceB = new ModelMarketService(harnessB.ctx, { stateDir: accountB });
+    await serviceB.syncAccountConfig();
+    await serviceB.install('1');
+    const providersB = harnessB.sections.get('llm-pi-ai').value.providers;
+    assert.deepEqual(Object.keys(providersB), ['workdsh-deepseek'], '跨账号重装不得新增路由');
+    assert.deepEqual(providersB['workdsh-deepseek'].models.map(row => row.id), ['deepseek-flash']);
+
+    // 模拟迁移前残留：共享配置里还有 A 安装、B 没有安装记录的市场模型。
+    providersB['workdsh-deepseek'].models.push({ id: 'deepseek-v4-pro', name: 'Pro' });
+    harnessB.sections.get('llm-pi-ai').revision += 1;
+    assert.equal(await serviceB.authorizationOf('workdsh-deepseek', 'deepseek-v4-pro'), 'unauthorized', '无记录的市场残留不得按自建豁免');
+    assert.equal(await serviceB.authorizationOf('workdsh-deepseek', 'deepseek-flash'), 'authorized');
+
+    // 主闸门关闭时统一放行。
+    const gateOff = { enabled: () => false, async decide() { return { allow: true, reason: 'gate/off', message: '' }; } };
+    const off = new ModelMarketService(harness(models, { gate: gateOff, sections: harnessA.sections }).ctx, { stateDir: accountB });
+    assert.equal(await off.authorizationOf('workdsh-deepseek', 'deepseek-v4-pro'), 'authorized');
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案3：自定义模型密钥名带账号指纹，跨账号安装不互相覆盖', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-custom-key-'));
+  try {
+    const secrets = new Map();
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    const accountB = join(home, '.workdsh-state', 'models', 'accounts', 'account-b');
+    const draft = apiKey => ({
+      providerId: 'acme-gateway', displayName: 'Acme', apiUrl: 'https://gw.example/v1',
+      apiProtocol: 'openai-completions', apiKey,
+      models: [{ id: 'acme-think', name: 'Acme Think', input: ['text'] }],
+    });
+
+    const harnessA = harness({}, { secrets });
+    const serviceA = new ModelMarketService(harnessA.ctx, { stateDir: accountA });
+    await serviceA.syncAccountConfig();
+    await serviceA.customInstall(draft('sk-a'));
+    const nameA = harnessA.sections.get('llm-pi-ai').value.providers['acme-gateway'].apiKeyEnv;
+    assert.match(nameA, /^ACME_GATEWAY_API_KEY_[0-9A-F]{8}$/u);
+    assert.equal(secrets.get(nameA), 'sk-a');
+
+    const harnessB = harness({}, { secrets, sections: harnessA.sections });
+    const serviceB = new ModelMarketService(harnessB.ctx, { stateDir: accountB });
+    await serviceB.syncAccountConfig();
+    await serviceB.customInstall(draft('sk-b'));
+    const nameB = harnessB.sections.get('llm-pi-ai').value.providers['acme-gateway'].apiKeyEnv;
+    assert.match(nameB, /^ACME_GATEWAY_API_KEY_[0-9A-F]{8}$/u);
+    assert.notEqual(nameB, nameA, '两个账号的密钥名必须不同');
+    assert.equal(secrets.get(nameA), 'sk-a', 'A 的密钥不得被 B 覆盖');
+    assert.equal(secrets.get(nameB), 'sk-b');
+
+    // A 再登录：Provider 指向 A 自己的密钥名。
+    const serviceA2 = new ModelMarketService(harness({}, { secrets, sections: harnessA.sections }).ctx, { stateDir: accountA });
+    await serviceA2.syncAccountConfig();
+    assert.equal(harnessA.sections.get('llm-pi-ai').value.providers['acme-gateway'].apiKeyEnv, nameA);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('迁移清理：无授权快照时保留最新记录，自定义 Provider 不参与合并', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-migrate-custom-'));
+  try {
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    await mkdir(accountA, { recursive: true });
+    const install = (assetId, installedAt) => ({
+      kind: 'market', route: 'workdsh-deepseek', modelCode: 'deepseek-flash',
+      groupHash: 'g1', credentialRef: 'WORKDSH_DEEPSEEK_API_KEY', installedAt,
+      manifest: { assetType: 'model', assetId, source: 'market', installedAt },
+    });
+    await writeFile(join(accountA, 'market-installs.json'), JSON.stringify({
+      version: 1,
+      installs: {
+        900002: install('900002', '2026-12-10T07:55:55.051Z'),
+        900001: install('900001', '2026-12-11T01:04:13.809Z'),
+        'custom:acme-gateway-1': {
+          kind: 'custom', route: 'acme-gateway-1', modelCode: '', modelCodes: ['acme-think'],
+          groupHash: 'custom:acme-gateway-1', credentialRef: 'ACME_GATEWAY_1_API_KEY',
+          installedAt: '2026-12-09T01:00:00.000Z',
+          manifest: { assetType: 'model', source: 'local', installedAt: '2026-12-09T01:00:00.000Z' },
+        },
+      },
+      handledDefaults: [], dismissedDefaults: [],
+    }), 'utf8');
+
+    const provider = apiKeyEnv => ({
+      displayName: 'Acme', api: 'openai-completions', baseURL: 'https://gw.example/v1', apiKeyEnv,
+      models: [{ id: 'acme-think', name: 'Acme Think' }],
+    });
+    const sections = new Map([
+      ['llm-pi-ai', {
+        value: {
+          providers: {
+            'acme-gateway-1': provider('ACME_GATEWAY_1_API_KEY'),
+            'acme-gateway-2': provider('ACME_GATEWAY_2_API_KEY'),
+          },
+        },
+        revision: 1,
+      }],
+      ['agent-default-model', { value: {}, revision: 1 }],
+    ]);
+
+    // 没有闸门（拿不到授权快照）：保留最近安装的记录。
+    const service = new ModelMarketService(harness({}, { sections }).ctx, { stateDir: accountA });
+    await service.syncAccountConfig();
+    await service.migrateAccountState();
+
+    const installs = JSON.parse(await readFile(join(accountA, 'market-installs.json'), 'utf8')).installs;
+    assert.deepEqual(Object.keys(installs).sort(), ['900001', 'custom:acme-gateway-1']);
+    assert.deepEqual(installs['900001'].installedAt, '2026-12-11T01:04:13.809Z');
+    // 自定义 Provider 由用户显式定义，即使同端点同模型也不得被合并。
+    assert.deepEqual(Object.keys(sections.get('llm-pi-ai').value.providers).sort(), ['acme-gateway-1', 'acme-gateway-2']);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('方案3：设置文档变更事件防抖回写当前账号快照', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'workdsh-model-market-event-'));
+  try {
+    const accountA = join(home, '.workdsh-state', 'models', 'accounts', 'account-a');
+    const harnessA = harness({});
+    const service = new ModelMarketService(harnessA.ctx, { stateDir: accountA });
+    try {
+      // 走真实初始化路径：注册 settings/document-updated 监听并完成首次对齐。
+      service[Service.init]();
+      await until(() => Promise.resolve(existsSync(join(accountA, 'model-config.json'))));
+      // 首次对齐完成后 configReady 才置位，等待一个微任务周期。
+      await new Promise(resolve => setTimeout(resolve, 30));
+
+      // 官方设置页写入 Provider 后发出事件：防抖结束后必须回写快照。
+      const providersRow = harnessA.sections.get('llm-pi-ai');
+      providersRow.value = {
+        providers: {
+          'event-provider': {
+            displayName: '事件', api: 'openai-completions', baseURL: 'https://event.example/v1',
+            apiKeyEnv: 'EVENT_API_KEY', models: [{ id: 'event-model', name: 'Event' }],
+          },
+        },
+      };
+      providersRow.revision += 1;
+      harnessA.emit('settings/document-updated', 'llm-pi-ai', providersRow.revision);
+      await until(async () => {
+        const snapshot = JSON.parse(await readFile(join(accountA, 'model-config.json'), 'utf8'));
+        return Object.keys(snapshot.providers).includes('event-provider');
+      });
+
+      // 默认模型命名空间的事件同样回写。
+      const defaultRow = harnessA.sections.get('agent-default-model');
+      defaultRow.value = { provider: 'event-provider', model: 'event-model' };
+      defaultRow.revision += 1;
+      harnessA.emit('settings/document-updated', 'agent-default-model', defaultRow.revision);
+      await until(async () => {
+        const snapshot = JSON.parse(await readFile(join(accountA, 'model-config.json'), 'utf8'));
+        return snapshot.defaultModel?.provider === 'event-provider';
+      });
+    } finally {
+      harnessA.dispose();
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

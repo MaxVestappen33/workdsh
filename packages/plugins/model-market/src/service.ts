@@ -11,7 +11,12 @@ import {
   type ModelMarketPaths, type ModelMarketQuery, type ModelMarketUninstallResult,
 } from './shared.js';
 import { ModelMarketBackend, ModelMarketError, type BackendChannelLike, type BackendModel } from './market.js';
-import { marketRecordFile, readMarketRecords, writeMarketDefaultsMarker, writeMarketRecords, type InstallRecord, type MarketRecordFile } from './records.js';
+import {
+  marketAccountKey, marketConfigFile, marketConfigOwnerFile, marketRecordFile, marketRouteIndexFile,
+  readMarketRecords, readMarketRouteIndex, readModelConfig, readModelConfigOwner, routeModelKey,
+  writeMarketDefaultsMarker, writeMarketRecords, writeMarketRouteIndex, writeModelConfig, writeModelConfigOwner,
+  type InstallRecord, type MarketRecordFile, type MarketRouteIndex, type ModelConfigSnapshot,
+} from './records.js';
 import {
   ASSET_OPERATION_REPORT_PATH, AssetOperationReporter, assetOperationEventId, clientIdOf, isPermissionFailure,
   type AssetOperationBackend, type AssetOperationFailReason, type AssetOperationResult,
@@ -178,8 +183,14 @@ function routeBase(provider: string): string {
   return slug ? `workdsh-${slug}` : 'workdsh-model';
 }
 
-function credentialName(route: string): string {
-  return `${route.replace(/-/gu, '_').toUpperCase()}_API_KEY`;
+/**
+ * 凭据引用名。账号隔离后新安装的密钥名追加账号指纹后缀，
+ * 避免同一台电脑上另一个账号安装同一路由时覆盖前一个账号的 Key；
+ * 未注入账号目录（Web / 单机）时保持原来的名字。
+ */
+function credentialName(route: string, accountTag = ''): string {
+  const base = `${route.replace(/-/gu, '_').toUpperCase()}_API_KEY`;
+  return accountTag ? `${base}_${accountTag.toUpperCase()}` : base;
 }
 
 function groupHashOf(model: BackendModel): string {
@@ -388,6 +399,8 @@ export interface ModelMarketServiceApi {
   authorizationsOf(items: readonly ModelAuthorizationQuery[], signal?: AbortSignal): Promise<readonly ModelAuthorizationEntry[]>;
   /** 一次性回填：为旧安装记录补写安装清单；幂等、可重复执行。 */
   backfillInstallManifests(): Promise<{ readonly scanned: number; readonly written: number; readonly failed: number }>;
+  /** 把整机共享的 llm-pi-ai 配置切换为当前账号的快照；每个账号进程启动时执行一次。 */
+  syncAccountConfig(): Promise<void>;
 }
 
 declare module '@deepseek-ai/cordis' { interface Context { workdshModelMarket: ModelMarketServiceApi } }
@@ -397,7 +410,17 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
   private readonly backend: ModelMarketBackend;
   /** 安装记录文件；按账号注入 stateDir 后每个账号各自一份。 */
   private readonly recordsFile: string;
+  /** 设备级共享的路由索引；不随账号变化，用于跨账号复用路由与识别市场来源。 */
+  private readonly routeIndexFile: string;
   private readonly stateDir: string | undefined;
+  /** 账号快照文件：llm-pi-ai.providers 与 agent-default-model 的用户层取值。 */
+  private readonly configFile: string;
+  /** 迁移归属文件：记录哪个账号接管了隔离前的共享配置。 */
+  private readonly configOwnerFile: string;
+  /** 快照归属键（账号目录名，未注入时为 shared）。 */
+  private readonly accountKey: string;
+  /** 账号凭据后缀；未注入账号目录时为空，保持原来的固定名字。 */
+  private readonly accountTag: string;
   /** 客户端应用标识（server.appId）：宿主注入；缺失时跳过资产操作记录。 */
   private readonly clientId: string | undefined;
   /** 资产操作记录接口路径：宿主注入优先，否则用内置缺省值。 */
@@ -416,6 +439,11 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
   /** 完成标记已写入；Desktop 过场页只等这一个文件。 */
   private defaultsReady = false;
   private retryDelay = DEFAULT_RETRY_MIN_MS;
+  /** 账号配置对齐进行中：期间不把共享配置回写成快照，避免把别的账号的配置记到自己名下。 */
+  private configSyncing = false;
+  /** 首次对齐已完成：官方设置页的改动才能回写快照。 */
+  private configReady = false;
+  private configTimer?: ReturnType<typeof setTimeout>;
 
   constructor(ctx: Context, options: ModelMarketOptions = {}) {
     super(ctx, 'workdshModelMarket');
@@ -423,6 +451,12 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     this.stateDir = options.stateDir;
     this.clientId = options.clientId;
     this.recordsFile = marketRecordFile(options.stateDir);
+    this.routeIndexFile = marketRouteIndexFile(options.stateDir);
+    this.configFile = marketConfigFile(options.stateDir);
+    this.configOwnerFile = marketConfigOwnerFile(options.stateDir);
+    this.accountKey = marketAccountKey(options.stateDir);
+    // 未注入账号目录时不追加后缀：Web/单机沿用原有凭据名，避免无谓的迁移。
+    this.accountTag = options.stateDir ? createHash('sha256').update(this.accountKey).digest('hex').slice(0, 8) : '';
     this.reportPath = options.paths?.report?.trim() || DEFAULT_MODEL_MARKET_PATHS.report || ASSET_OPERATION_REPORT_PATH;
     const sso = typeof options.ssoUrl === 'string' ? options.ssoUrl.trim() : '';
     this.ssoUrl = /^https?:\/\//u.test(sso) ? sso.replace(/\/+$/u, '') : DEFAULT_ADMIN_SSO_URL;
@@ -436,9 +470,69 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     this.ctx.effect(() => () => {
       if (this.defaultsTimer) clearTimeout(this.defaultsTimer);
       this.defaultsTimer = undefined;
+      if (this.configTimer) clearTimeout(this.configTimer);
+      this.configTimer = undefined;
     }, 'workdsh.modelMarket.defaults');
+    // 官方设置页直接改共享配置时也要回写当前账号快照：否则 A 账号的手工修改会在 B 登录后被覆盖丢失。
+    this.ctx.effect(() => {
+      const host = this.ctx as unknown as {
+        on?: (name: string, handler: (ns: unknown) => void) => unknown;
+      };
+      const off = host.on?.('settings/document-updated', (ns: unknown) => {
+        const name = typeof ns === 'string' ? ns : '';
+        if (name === SETTINGS_NS || name === DEFAULT_MODEL_NS) this.scheduleConfigCapture();
+      });
+      return () => {
+        if (typeof off === 'function') (off as () => void)();
+      };
+    }, 'workdsh.modelMarket.config');
+    // 账号配置对齐必须先于默认模型补齐：避免刚登录的账号继承上一个账号的 Provider。
+    void this.enqueue(async () => {
+      await this.syncAccountConfig();
+      await this.migrateAccountState();
+    }).catch(cause => {
+      this.ctx.logger.warn(`模型市场：账号模型配置对齐失败（${cause instanceof Error ? cause.message : String(cause)}）。`);
+    });
     // 登录绑定由身份提供方稍后建立；延迟首次尝试，失败后按指数退避重试。
     this.scheduleDefaults(3_000);
+  }
+
+  /**
+   * 把整机共享的 llm-pi-ai 配置对齐为当前账号的快照。
+   *
+   * - 有快照：直接用快照覆盖共享配置（换回该账号时看到的就是自己的模型）；
+   * - 无快照且没有归属：第一个启动隔离版的账号接管升级前已有的共享配置；
+   * - 无快照且归属别的账号：当前账号从空配置开始，绝不继承别人的模型。
+   */
+  async syncAccountConfig(): Promise<void> {
+    if (this.configReady) return;
+    const settings = (this.ctx as ContextWithSettings).settings;
+    if (!settings) {
+      this.configReady = true;
+      return;
+    }
+    this.configSyncing = true;
+    try {
+      const snapshot = await readModelConfig(this.configFile);
+      if (snapshot) {
+        await this.applyModelConfig(snapshot);
+      } else {
+        const owner = await readModelConfigOwner(this.configOwnerFile);
+        if (owner === undefined || owner === this.accountKey) {
+          // 首个账号接管现有共享配置（升级迁移），或此前由本账号接管但快照被删。
+          if (owner === undefined) await writeModelConfigOwner(this.accountKey, this.configOwnerFile);
+          await this.persistModelConfig();
+        } else {
+          // 别的账号拥有隔离前的配置：当前账号必须是空白配置。
+          const empty: ModelConfigSnapshot = { version: 1, providers: {}, defaultModel: null };
+          await this.applyModelConfig(empty);
+          await writeModelConfig(empty, this.configFile);
+        }
+      }
+      this.configReady = true;
+    } finally {
+      this.configSyncing = false;
+    }
   }
 
   async available(): Promise<boolean> {
@@ -496,13 +590,15 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
   async authorizationOf(provider: string, model: string, signal?: AbortSignal): Promise<ModelAuthorizationState> {
     if (!provider || !model) return 'authorized';
     const records = await readMarketRecords(this.recordsFile);
-    const assetId = this.marketAssetOf(records, provider, model);
-    if (assetId === undefined) return 'authorized';
+    const index = await readMarketRouteIndex(this.routeIndexFile);
+    const assetIds = this.marketAssetIdsOf(records, provider, model, index);
+    if (assetIds === undefined) return 'authorized';
     const gate = assetGate(this.ctx);
     // 关闸时判定统一在客户端：市场模型一律按已授权处理，不使用缓存的授权索引。
     if (gate && !gate.enabled('model')) return 'authorized';
     gate?.refreshNow?.();
-    return this.entitledIds()?.has(assetId) === true ? 'authorized' : 'unauthorized';
+    const entitled = this.entitledIds();
+    return entitled !== undefined && assetIds.some(id => entitled.has(id)) ? 'authorized' : 'unauthorized';
   }
 
   /**
@@ -520,10 +616,12 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     if (refresh) await Promise.race([refresh.catch(() => {}), new Promise(resolve => setTimeout(resolve, 300))]);
     else gate?.refreshNow?.();
     const records = await readMarketRecords(this.recordsFile);
+    const index = await readMarketRouteIndex(this.routeIndexFile);
     const entitled = this.entitledIds();
     return items.map(item => {
-      const assetId = this.marketAssetOf(records, item.provider, item.model);
-      const authorized = assetId === undefined || entitled?.has(assetId) === true;
+      const assetIds = this.marketAssetIdsOf(records, item.provider, item.model, index);
+      const authorized = assetIds === undefined
+        || (entitled !== undefined && assetIds.some(id => entitled.has(id)));
       return { provider: item.provider, model: item.model, state: authorized ? 'authorized' : 'unauthorized' };
     });
   }
@@ -532,16 +630,33 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
    * 按后台资产编号反查市场安装记录：
    * 先按 route + 模型精确匹配，再退化到只看模型——同一资产换过 route 时仍能认出；
    * 自建 provider 及其模型直接豁免（返回 undefined，视为已授权）。
+   *
+   * 同一 route + modelCode 可能因后台重新签发资产编号而残留多条记录，
+   * 这里返回全部候选，由调用方按「任一候选仍在授权快照中」判定，
+   * 避免历史遗留的旧编号（已不在快照里）把仍在授权的当前模型误判为未授权。
    */
-  private marketAssetOf(records: MarketRecordFile, provider: string, model: string): string | undefined {
+  private marketAssetIdsOf(
+    records: MarketRecordFile,
+    provider: string,
+    model: string,
+    index: MarketRouteIndex,
+  ): readonly string[] | undefined {
     const entries = Object.entries(records.installs);
     for (const [, install] of entries) {
       if (install.kind === 'custom' && install.route === provider && install.modelCodes?.includes(model)) return undefined;
     }
     const market = entries.filter(([key, install]) => install.kind !== 'custom' && this.assetIdOf(key, install) !== undefined);
-    const matched = market.find(([, install]) => install.route === provider && install.modelCode === model)
-      ?? market.find(([, install]) => install.modelCode === model);
-    return matched ? this.assetIdOf(matched[0], matched[1]) : undefined;
+    const exact = market.filter(([, install]) => install.route === provider && install.modelCode === model);
+    const matched = exact.length ? exact : market.filter(([, install]) => install.modelCode === model);
+    const ids = new Set(matched.flatMap(([key, install]) => {
+      const id = this.assetIdOf(key, install);
+      return id === undefined ? [] : [id];
+    }));
+    if (ids.size) return [...ids];
+    // 跨账号：共享配置里残留了别的账号安装的市场模型，当前账号没有安装记录。
+    // 这种情况不能按「用户自建」豁免，否则未授权账号可以直接使用；返回空集合即按未授权处理。
+    if (index.models[routeModelKey(provider, model)]?.source === 'market') return [];
+    return undefined;
   }
 
   /** 市场安装的资产编号：优先 manifest.assetId，老记录没有 manifest 时用数字记录键兜底。 */
@@ -595,6 +710,10 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
    * 来源按既有记录推定：market 记录用 installs 的键作为后台编号；custom 记录记 local。
    */
   async backfillInstallManifests(): Promise<{ scanned: number; written: number; failed: number }> {
+    return this.enqueue(() => this.backfillInstallManifestsInternal());
+  }
+
+  private async backfillInstallManifestsInternal(): Promise<{ scanned: number; written: number; failed: number }> {
     const records = await readMarketRecords(this.recordsFile);
     const entries = Object.entries(records.installs);
     let written = 0;
@@ -694,6 +813,272 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     return this.settings().describe({ redactSecrets: true }).find(item => item.ns === ns);
   }
 
+  /** 用户层 provider 表；视图没有用户层概念时（测试桩）退回解析后的值。 */
+  private userProvidersOf(descriptor: SettingsDescriptorLike | undefined): Record<string, unknown> {
+    if (!descriptor) return {};
+    if (descriptor.user === undefined) return providersOf(descriptor);
+    return record(record(descriptor.user)?.providers) ?? {};
+  }
+
+  /** 用户层默认模型；与 provider 表同一口径，避免把组成层默认值写进账号快照。 */
+  private userDefaultOf(descriptor: SettingsDescriptorLike | undefined): Record<string, unknown> {
+    if (!descriptor) return {};
+    const source = descriptor.user === undefined ? descriptor.value : descriptor.user;
+    return record(source) ?? {};
+  }
+
+  /** 当前账号的配置快照：只含用户层配置，不含组成层默认值与任何密钥。 */
+  private currentModelConfig(): ModelConfigSnapshot {
+    const providers = this.userProvidersOf(this.descriptor(SETTINGS_NS));
+    const defaultModel = this.userDefaultOf(this.descriptor(DEFAULT_MODEL_NS));
+    return {
+      version: 1,
+      providers,
+      defaultModel: Object.keys(defaultModel).length ? defaultModel : null,
+    };
+  }
+
+  /**
+   * 把目标配置写入共享设置：只增删改用户层出现过的 provider，避开组成层默认值，
+   * 因此在只读环境下也能安全跳过。
+   */
+  private async applyModelConfig(target: ModelConfigSnapshot): Promise<void> {
+    const settings = this.settings();
+    if (!settings.writable) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const descriptor = this.descriptor(SETTINGS_NS);
+      if (!descriptor) return;
+      const current = this.userProvidersOf(descriptor);
+      const ops: SettingsPathOp[] = [];
+      for (const route of Object.keys(current)) {
+        if (!(route in target.providers)) ops.push({ op: 'unset', path: ['providers', route] });
+      }
+      for (const [route, value] of Object.entries(target.providers)) {
+        if (JSON.stringify(current[route]) === JSON.stringify(value)) continue;
+        ops.push({ op: 'set', path: ['providers', route], value });
+      }
+      if (ops.length === 0) break;
+      try {
+        await settings.mutate(SETTINGS_NS, ops, descriptor.revision);
+        break;
+      } catch (cause) {
+        if (attempt === 0 && isConflict(cause)) continue;
+        throw cause;
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const descriptor = this.descriptor(DEFAULT_MODEL_NS);
+      if (!descriptor) return;
+      const current = this.userDefaultOf(descriptor);
+      const targetDefault = target.defaultModel ?? {};
+      const ops: SettingsPathOp[] = [];
+      for (const field of ['provider', 'model', 'reasoningEffort'] as const) {
+        const want = targetDefault[field];
+        if (want === undefined) {
+          if (current[field] !== undefined) ops.push({ op: 'unset', path: [field] });
+        } else if (JSON.stringify(current[field]) !== JSON.stringify(want)) {
+          ops.push({ op: 'set', path: [field], value: want });
+        }
+      }
+      if (ops.length === 0) break;
+      try {
+        await settings.mutate(DEFAULT_MODEL_NS, ops, descriptor.revision);
+        break;
+      } catch (cause) {
+        if (attempt === 0 && isConflict(cause)) continue;
+        throw cause;
+      }
+    }
+  }
+
+  /** 无条件把当前共享配置写入账号快照（对齐阶段使用，绕过 configReady 守卫）。 */
+  private async persistModelConfig(): Promise<void> {
+    try {
+      await writeModelConfig(this.currentModelConfig(), this.configFile);
+    } catch (cause) {
+      this.ctx.logger.warn(`模型市场：账号模型配置快照未写入（${cause instanceof Error ? cause.message : String(cause)}）。`);
+    }
+  }
+
+  /**
+   * 把当前共享配置回写为当前账号快照。安装/卸载、官方设置页改动（经防抖事件）都会调用；
+   * 首次对齐完成前不写，避免把别的账号的配置记到自己名下。
+   */
+  async captureAccountConfig(): Promise<void> {
+    if (!this.configReady || this.configSyncing) return;
+    await this.persistModelConfig();
+  }
+
+  private scheduleConfigCapture(): void {
+    if (!this.configReady || this.configSyncing || this.configTimer) return;
+    this.configTimer = setTimeout(() => {
+      this.configTimer = undefined;
+      void this.captureAccountConfig();
+    }, 300);
+    this.configTimer.unref?.();
+  }
+
+  /** 迁移清理：同一模型的重复安装记录与重复 Provider，启动时执行一次且幂等。 */
+  async migrateAccountState(): Promise<void> {
+    const deduped = await this.dedupeInstallRecords();
+    const merged = await this.mergeDuplicateProviders();
+    if (deduped || merged) await this.persistModelConfig();
+  }
+
+  /**
+   * 同一 route + modelCode 因后台重新签发资产编号可能残留多条记录：
+   * 优先保留仍在授权快照里的编号，否则保留最近安装的一条。
+   */
+  private async dedupeInstallRecords(): Promise<boolean> {
+    const records = await readMarketRecords(this.recordsFile);
+    const groups = new Map<string, [string, InstallRecord][]>();
+    for (const [id, install] of Object.entries(records.installs)) {
+      if (install.kind === 'custom') continue;
+      const key = routeModelKey(install.route, install.modelCode);
+      groups.set(key, [...(groups.get(key) ?? []), [id, install]]);
+    }
+    const entitled = this.entitledIds();
+    const dropped = new Set<string>();
+    for (const rows of groups.values()) {
+      if (rows.length < 2) continue;
+      const keep = this.preferredInstall(rows, entitled);
+      for (const [id] of rows) if (id !== keep) dropped.add(id);
+    }
+    if (dropped.size === 0) return false;
+    await writeMarketRecords({
+      ...records,
+      installs: Object.fromEntries(Object.entries(records.installs).filter(([id]) => !dropped.has(id))),
+    }, this.recordsFile);
+    return true;
+  }
+
+  private preferredInstall(rows: readonly [string, InstallRecord][], entitled?: ReadonlySet<string>): string {
+    const authorized = entitled
+      ? rows.filter(([id, install]) => entitled.has(install.manifest?.assetId ?? id))
+      : [];
+    const pool = authorized.length ? authorized : [...rows];
+    pool.sort((left, right) => {
+      const leftAt = left[1].installedAt || '';
+      const rightAt = right[1].installedAt || '';
+      if (leftAt !== rightAt) return leftAt < rightAt ? 1 : -1;
+      return left[0] < right[0] ? 1 : -1;
+    });
+    return pool[0]![0];
+  }
+
+  /**
+   * 合并重复 Provider：同协议 + 同地址下重复出现的同一市场模型只保留一条，
+   * 并同步修正安装记录、路由索引与默认模型指向。
+   */
+  private async mergeDuplicateProviders(): Promise<boolean> {
+    const settings = this.settings();
+    if (!settings.writable) return false;
+    const descriptor = this.descriptor(SETTINGS_NS);
+    if (!descriptor) return false;
+    const records = await readMarketRecords(this.recordsFile);
+    const index = await readMarketRouteIndex(this.routeIndexFile);
+    const providers = providersOf(descriptor);
+    // 本账号登记过的自定义 Provider 由用户显式定义，不参与按端点合并。
+    const customRoutes = new Set(Object.values(records.installs)
+      .flatMap(install => install.kind === 'custom' ? [install.route] : []));
+
+    // 只有同端点（协议 + 地址）下的路由才允许按模型去重：跨端点同 ID 是不同模型。
+    const endpointGroups = new Map<string, string[]>();
+    for (const [route, raw] of Object.entries(providers)) {
+      const provider = record(raw);
+      if (!provider) continue;
+      const key = `${text(provider.api)}\u0000${text(provider.baseURL)}`;
+      endpointGroups.set(key, [...(endpointGroups.get(key) ?? []), route]);
+    }
+
+    const removals = new Map<string, Set<string>>();
+    const remap = new Map<string, string>();
+    for (const routes of endpointGroups.values()) {
+      if (routes.length < 2) continue;
+      const owners = new Map<string, string[]>();
+      for (const route of routes) {
+        if (customRoutes.has(route)) continue;
+        for (const model of modelsOf(providerOf(providers, route))) {
+          const id = text(model.id);
+          if (!id) continue;
+          // 自定义模型由用户显式定义，不参与跨路由合并。
+          if (index.models[routeModelKey(route, id)]?.source === 'custom') continue;
+          owners.set(id, [...(owners.get(id) ?? []), route]);
+        }
+      }
+      for (const [id, candidates] of owners) {
+        if (candidates.length < 2) continue;
+        const keep = this.retainedRouteOf(id, candidates, records);
+        for (const route of candidates) {
+          if (route === keep) continue;
+          removals.set(route, new Set([...(removals.get(route) ?? []), id]));
+          remap.set(routeModelKey(route, id), keep);
+        }
+      }
+    }
+    if (removals.size === 0) return false;
+
+    const defaultSelection = record(this.descriptor(DEFAULT_MODEL_NS)?.value) ?? {};
+    const credentialOf = (route: string): string | undefined => text(providerOf(providers, route).apiKeyEnv) || undefined;
+
+    // 先改共享配置：空 Provider 直接移除，其余只删被合并的模型条目。
+    await this.mutateProvider(providersNow => {
+      const ops: SettingsPathOp[] = [];
+      for (const [route, removed] of removals) {
+        const remaining = modelsOf(providerOf(providersNow, route)).filter(model => !removed.has(text(model.id)));
+        ops.push(remaining.length === 0
+          ? { op: 'unset', path: ['providers', route] }
+          : { op: 'set', path: ['providers', route, 'models'], value: remaining });
+      }
+      return ops;
+    });
+
+    // 安装记录改指保留路由，凭据引用同步为保留路由的引用，卸载时才能清对 Key。
+    let recordsChanged = false;
+    const remappedRecords: Record<string, InstallRecord> = {};
+    for (const [key, install] of Object.entries(records.installs)) {
+      const keep = install.kind === 'custom' ? undefined : remap.get(routeModelKey(install.route, install.modelCode));
+      if (!keep) { remappedRecords[key] = install; continue; }
+      recordsChanged = true;
+      const credentialRef = credentialOf(keep);
+      remappedRecords[key] = { ...install, route: keep, ...(credentialRef ? { credentialRef } : {}) };
+    }
+    if (recordsChanged) await writeMarketRecords({ ...records, installs: remappedRecords }, this.recordsFile);
+
+    // 索引：被删模型的键改指保留路由，分组映射同步替换。
+    const routeReplacements = new Map<string, string>();
+    for (const [key, keep] of remap) {
+      const route = key.slice(0, key.indexOf('\u0000'));
+      if (!routeReplacements.has(route)) routeReplacements.set(route, keep);
+    }
+    await this.updateRouteIndex(current => {
+      const models = { ...current.models };
+      for (const [key, keep] of remap) {
+        delete models[key];
+        models[routeModelKey(keep, key.slice(key.indexOf('\u0000') + 1))] = { source: 'market' as const };
+      }
+      const groups = Object.fromEntries(Object.entries(current.groups)
+        .map(([hash, route]) => [hash, routeReplacements.get(route) ?? route]));
+      return { ...current, groups, models };
+    });
+
+    // 默认模型仍指向被合并的路由时改指保留路由。
+    const defaultProvider = text(defaultSelection.provider);
+    const defaultModel = text(defaultSelection.model);
+    const keep = defaultProvider && defaultModel ? remap.get(routeModelKey(defaultProvider, defaultModel)) : undefined;
+    if (keep) await this.setSessionDefault({ modelCode: defaultModel }, keep);
+    return true;
+  }
+
+  /** 保留路由：优先安装记录指向的路由，其次配置中靠前的路由。 */
+  private retainedRouteOf(modelCode: string, candidates: readonly string[], records: MarketRecordFile): string {
+    for (const [, install] of Object.entries(records.installs)) {
+      if (install.kind === 'custom' || install.modelCode !== modelCode) continue;
+      if (candidates.includes(install.route)) return install.route;
+    }
+    return candidates[0]!;
+  }
+
   private async installedIds(): Promise<readonly string[]> {
     const descriptor = this.descriptor(SETTINGS_NS);
     if (!descriptor) return [];
@@ -741,8 +1126,9 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
         && modelsOf(providerOf(providers, previous.route)).some(item => text(item.id) === previous.modelCode);
 
       const groupHash = groupHashOf(model);
-      const route = this.allocateRoute(model, groupHash, providers, records);
-      const credentialRefName = credentialName(route);
+      const routeIndex = await readMarketRouteIndex(this.routeIndexFile);
+      const route = this.allocateRoute(model, groupHash, providers, records, api, routeIndex);
+      const credentialRefName = credentialName(route, this.accountTag);
       const entry = modelRouteEntry(model);
 
       const changedCredential = await this.writeCredential(credentialRefName, model.apiKey);
@@ -780,15 +1166,30 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
         // 模型没有资产目录：清单写进安装记录值，后台编号显式记在 assetId（不再只当 map 的键）。
         manifest: { assetType: 'model' as const, assetId: id, source: 'market' as const, installedAt },
       };
-      await this.updateRecords(current => ({
+      await this.updateRecords(current => {
+        // 后台重新签发资产编号时，同一 route + modelCode 的旧记录必须清掉：
+        // 否则执行期授权反查可能命中已失效的旧编号，把当前模型误判为未授权。
+        const installs = Object.fromEntries(Object.entries(current.installs).filter(([key, record]) =>
+          key === id || record.kind === 'custom' || record.route !== route || record.modelCode !== entry.id));
+        return {
+          ...current,
+          installs: { ...installs, [id]: install },
+          handledDefaults: model.isDefault ? [...current.handledDefaults, id] : current.handledDefaults,
+          // 用户重新安装某个默认模型后，撤销先前的卸载忽略，允许后续缺失时再次自动补齐。
+          dismissedDefaults: current.dismissedDefaults.filter(value => value !== id),
+        };
+      });
+
+      // 记录设备级索引：跨账号重装时复用同一路由，并标记来源供授权兜底使用。
+      await this.updateRouteIndex(current => ({
         ...current,
-        installs: { ...current.installs, [id]: install },
-        handledDefaults: model.isDefault ? [...current.handledDefaults, id] : current.handledDefaults,
-        // 用户重新安装某个默认模型后，撤销先前的卸载忽略，允许后续缺失时再次自动补齐。
-        dismissedDefaults: current.dismissedDefaults.filter(value => value !== id),
+        groups: { ...current.groups, [groupHash]: route },
+        models: { ...current.models, [routeModelKey(route, entry.id)]: { source: 'market' as const } },
       }));
 
       if (setDefault && model.isDefault) await this.setSessionDefault(model, route);
+      // 共享配置已变化：立刻回写当前账号快照，换账号后能原样恢复。
+      await this.captureAccountConfig();
       // 覆盖安装不算一次新的安装：不上报 install。
       if (!alreadyInstalled) await this.reportOperation(id, assetName, eventId, 'install', { result: 'success' });
       return { installed: true, route, modelCode: entry.id };
@@ -820,7 +1221,18 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
       handledDefaults: [...new Set([...current.handledDefaults, id])],
       dismissedDefaults: [...new Set([...current.dismissedDefaults, id])],
     }));
+    // 同步清理共享索引：模型键移除；路由已无任何安装记录时连同分组映射一起删掉。
+    await this.updateRouteIndex(current => {
+      const models = Object.fromEntries(Object.entries(current.models)
+        .filter(([key]) => key !== routeModelKey(install.route, install.modelCode)));
+      const stillUsed = Object.entries(records.installs).some(([key, row]) => key !== id && row.route === install.route);
+      const groups = stillUsed
+        ? current.groups
+        : Object.fromEntries(Object.entries(current.groups).filter(([, route]) => route !== install.route));
+      return { ...current, groups, models };
+    });
     await this.clearSessionDefault(install.route, install.modelCode);
+    await this.captureAccountConfig();
   }
 
   private async customInstallInternal(input: unknown): Promise<CustomModelEntry> {
@@ -834,7 +1246,7 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     }
 
     const route = draft.providerId;
-    const credentialRefName = credentialName(route);
+    const credentialRefName = credentialName(route, this.accountTag);
     const changedCredential = await this.writeCredential(credentialRefName, draft.apiKey);
     try {
       await this.mutateProvider(providersNow => {
@@ -869,7 +1281,17 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
         },
       },
     }));
+    // 自定义模型同样登记到共享索引：来源记 custom，跨账号不会被误判成市场模型。
+    await this.updateRouteIndex(current => ({
+      ...current,
+      groups: { ...current.groups, [key]: route },
+      models: Object.fromEntries([
+        ...Object.entries(current.models),
+        ...draft.models.map(model => [routeModelKey(route, model.id), { source: 'custom' as const }]),
+      ]),
+    }));
     if (draft.setDefault) await this.setSessionDefault({ modelCode: draft.models[0]!.id }, route);
+    await this.captureAccountConfig();
     return {
       key,
       providerId: route,
@@ -919,6 +1341,13 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
         [recordKey]: { ...install, modelCodes: draft.models.map(model => model.id) },
       },
     }));
+    // 索引里同步删掉被移除的模型，补上新增模型，来源保持 custom。
+    await this.updateRouteIndex(current => {
+      const models = { ...current.models };
+      for (const modelCode of install.modelCodes ?? []) delete models[routeModelKey(install.route, modelCode)];
+      for (const model of draft.models) models[routeModelKey(install.route, model.id)] = { source: 'custom' as const };
+      return { ...current, models };
+    });
 
     // 会话默认指向被删掉的模型时回落到第一个模型，避免默认模型悬空。
     const selection = record(this.descriptor(DEFAULT_MODEL_NS)?.value) ?? {};
@@ -927,6 +1356,7 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     if (defaultRoute === install.route && defaultModel && !draft.models.some(model => model.id === defaultModel)) {
       await this.setSessionDefault({ modelCode: draft.models[0]!.id }, install.route);
     }
+    await this.captureAccountConfig();
     return {
       key: recordKey,
       providerId: install.route,
@@ -958,7 +1388,15 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
       ...current,
       installs: Object.fromEntries(Object.entries(current.installs).filter(([id]) => id !== recordKey)),
     }));
+    // 自定义模型卸载：清掉该路由的全部模型键与分组映射。
+    await this.updateRouteIndex(current => ({
+      ...current,
+      groups: Object.fromEntries(Object.entries(current.groups).filter(([hash]) => hash !== recordKey)),
+      models: Object.fromEntries(Object.entries(current.models)
+        .filter(([key]) => !(install.modelCodes ?? []).some(modelCode => key === routeModelKey(install.route, modelCode)))),
+    }));
     await this.clearSessionDefault(install.route);
+    await this.captureAccountConfig();
     return { uninstalled: true, reported: true };
   }
 
@@ -1038,15 +1476,41 @@ export class ModelMarketService extends Service implements ModelMarketServiceApi
     groupHash: string,
     providers: Record<string, unknown>,
     records: MarketRecordFile,
+    api: string,
+    index: MarketRouteIndex,
   ): string {
+    // 1. 设备级索引优先：跨账号安装同一组模型时复用同一路由，避免生成 workdsh-xxx-2。
+    const indexed = index.groups[groupHash];
+    if (indexed !== undefined && providers[indexed] !== undefined) return indexed;
+    // 2. 回退到当前账号的安装记录（索引缺失的老数据）。
     for (const install of Object.values(records.installs)) {
       if (install.groupHash === groupHash && providers[install.route] !== undefined) return install.route;
+    }
+    // 3. 兼容历史共享配置：同端点且已包含同名模型时复用现有路由，不再新增副本。
+    for (const [route, provider] of Object.entries(providers)) {
+      const row = record(provider);
+      if (!row) continue;
+      if (text(row.api) !== api || text(row.baseURL) !== model.apiUrl) continue;
+      if (modelsOf(row).some(item => text(item.id) === model.modelCode)) return route;
     }
     const base = routeBase(model.provider);
     let candidate = base;
     let suffix = 2;
     while (providers[candidate] !== undefined) candidate = `${base}-${suffix++}`;
     return candidate;
+  }
+
+  /**
+   * 更新设备级共享路由索引。失败只记日志：
+   * 索引用于跨账号去重与来源判定，不应因为写盘失败阻断安装/卸载主流程。
+   */
+  private async updateRouteIndex(mutate: (index: MarketRouteIndex) => MarketRouteIndex): Promise<void> {
+    try {
+      const current = await readMarketRouteIndex(this.routeIndexFile);
+      await writeMarketRouteIndex(mutate(current), this.routeIndexFile);
+    } catch (cause) {
+      this.ctx.logger.warn(`模型市场：路由索引写入失败（${cause instanceof Error ? cause.message : String(cause)}）。`);
+    }
   }
 
   /** 写入 Key；由启动环境提供的只读凭据只在值与后台一致时接受。 */

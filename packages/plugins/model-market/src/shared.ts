@@ -304,6 +304,10 @@ export function installActionLabel(model: ModelMarketModel, result: ModelMarketI
 /**
  * 后台上下文长度是自由文本（例如 128K、1M、131072）。
  * 解析失败时返回 undefined，让 pi-ai 使用路由默认值，不伪造容量。
+ *
+ * K/M 按十进制换算（K=1000、M=1000000），与官方上下文面板的显示基准一致
+ * （官方 formatTokens 以 1e3/1e6 换算），避免"填 800K 显示 819K"的错位。
+ * token 是计数单位，用 1024 会得出偏大的声明值，进而推迟自动压缩。
  */
 export function parseContextWindow(value: string | undefined): number | undefined {
   const text = value?.trim().replace(/,/g, '');
@@ -313,7 +317,7 @@ export function parseContextWindow(value: string | undefined): number | undefine
   const amount = Number(match[1]);
   if (!Number.isFinite(amount) || amount <= 0) return undefined;
   const unit = match[2]?.toLowerCase();
-  return Math.round(amount * (unit === 'k' ? 1024 : unit === 'm' ? 1024 * 1024 : 1));
+  return Math.round(amount * (unit === 'k' ? 1e3 : unit === 'm' ? 1e6 : 1));
 }
 
 export interface ModelRouteEntry {
@@ -372,11 +376,15 @@ export function modelRouteEntry(model: ModelMarketModel): ModelRouteEntry {
   };
 }
 
-/** 把 token 数格式化为官方界面的 K/M 简写（无法整除时保留原数字）。 */
+/**
+ * 把 token 数格式化为官方界面的 K/M 简写（十进制，与 parseContextWindow 对称）。
+ * 只有能整除时才缩写，保证回填输入框后再次解析得到同一个值；
+ * 无法整除的旧值（例如按 1024 写入的 131072）保留原数字，不做有损四舍五入。
+ */
 export function formatCapacity(value: number | undefined): string {
   if (value === undefined) return '';
-  if (value >= 1024 * 1024 && value % (1024 * 1024) === 0) return `${value / (1024 * 1024)}M`;
-  if (value >= 1024 && value % 1024 === 0) return `${value / 1024}K`;
+  if (value >= 1e6 && value % 1e6 === 0) return `${value / 1e6}M`;
+  if (value >= 1e3 && value % 1e3 === 0) return `${value / 1e3}K`;
   return String(value);
 }
 

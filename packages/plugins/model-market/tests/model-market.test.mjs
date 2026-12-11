@@ -22,15 +22,17 @@ test('输入模态保留原始取值并翻译，未知取值原样展示', () =>
   assert.deepEqual(inputTypes(''), []);
 });
 
-test('上下文长度按 K/M 归一化为 token 数', () => {
-  assert.equal(parseContextWindow('128K'), 131072);
-  assert.equal(parseContextWindow('1M'), 1048576);
+test('上下文长度按十进制 K/M 归一化为 token 数', () => {
+  assert.equal(parseContextWindow('128K'), 128000);
+  assert.equal(parseContextWindow('1M'), 1000000);
   assert.equal(parseContextWindow('131,072'), 131072);
   assert.equal(parseContextWindow('未知'), undefined);
   assert.equal(parseContextWindow(undefined), undefined);
-  assert.equal(formatCapacity(262144), '256K');
-  assert.equal(formatCapacity(1048576), '1M');
-  assert.equal(formatCapacity(32768), '32K');
+  assert.equal(formatCapacity(800000), '800K');
+  assert.equal(formatCapacity(1000000), '1M');
+  assert.equal(formatCapacity(32000), '32K');
+  // 旧配置里按 1024 写入的值不做有损缩写，保持原样回显。
+  assert.equal(formatCapacity(262144), '262144');
   assert.equal(formatCapacity(undefined), '');
 });
 
@@ -77,7 +79,7 @@ test('重新获取可用模型时按 id 合并：新增追加、同 id 更新、
 
 test('pi-ai 模型条目携带容量与输入类型', () => {
   assert.deepEqual(modelRouteEntry(model), {
-    id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 131072, input: ['text'],
+    id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 128000, input: ['text'],
   });
   assert.deepEqual(modelRouteEntry({ ...model, modelType: 'MLLM' }).input, ['text', 'image']);
 });

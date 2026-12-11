@@ -187,7 +187,7 @@ test('纯函数：开启时 modelRouteEntry 携带档位，且容量/输入类�
   const entry = modelRouteEntry(normalized({ reasoningLevels: levels }));
   // Assert
   assert.deepEqual(entry, {
-    id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 131072,
+    id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 128000,
     reasoningEfforts: EFFORTS, input: ['text'],
   });
   assert.equal('maxTokens' in entry, false, '本次修复不得改动 maxTokens');
@@ -244,7 +244,7 @@ test('纯函数：向后兼容，不带推理字段的模型输出与旧版完�
   assert.doesNotThrow(() => reasoningEffortsOf(legacy));
   assert.equal(reasoningEffortsOf(legacy), undefined);
   assert.deepEqual(modelRouteEntry(legacy), {
-    id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 131072, input: ['text'],
+    id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', contextWindow: 128000, input: ['text'],
   });
 });
 
