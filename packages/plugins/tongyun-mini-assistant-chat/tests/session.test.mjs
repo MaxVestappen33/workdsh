@@ -41,6 +41,7 @@ function makePort(options = {}) {
     getStored: () => state.stored,
     setStored: (sessionId) => { state.stored = sessionId },
     clearStored: () => { state.stored = null },
+    isNamed: () => state.named,
     clearNamed: () => { state.named = false },
     sleep: async () => {},
   }
@@ -58,6 +59,7 @@ test('按标题找回时同时识别 title 与 displayTitle', () => {
 test('优先复用已保存的会话，不新建', async () => {
   const { port, state } = makePort({
     stored: 'kept',
+    named: true,
     snapshot: snapshot('ready', [['kept', { title: '旧标题' }]]),
   })
   assert.equal(await ensureAssistantSessionWith(port), true)
@@ -66,6 +68,19 @@ test('优先复用已保存的会话，不新建', async () => {
   assert.equal(state.created, 0)
   assert.equal(state.stored, 'kept')
   assert.equal(state.refreshed, 1)
+})
+
+test('遗留的普通会话 id 不被改名占用，改为新建独立的悬浮球会话', async () => {
+  const { port, state } = makePort({
+    stored: 'legacy',
+    named: false,
+    snapshot: snapshot('ready', [['legacy', { title: '普通会话' }]]),
+    create: () => 'fresh',
+  })
+  assert.equal(await ensureAssistantSessionWith(port), true)
+  assert.deepEqual(state.opened, [{ sessionId: 'fresh', forceRename: true }])
+  assert.equal(state.created, 1)
+  assert.equal(state.stored, 'fresh')
 })
 
 test('已保存会话标题正确时不再重复改名', async () => {

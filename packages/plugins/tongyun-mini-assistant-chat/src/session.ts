@@ -28,6 +28,8 @@ export interface AssistantSessionPort {
   getStored(): string | null
   setStored(sessionId: string): void
   clearStored(): void
+  /** 该会话是否由本插件命名过（自动标题可能随后覆盖标题）。 */
+  isNamed(): boolean
   clearNamed(): void
   sleep(milliseconds: number): Promise<void>
 }
@@ -46,6 +48,20 @@ export function assistantTitleMismatch(
   sessionId: string,
 ): boolean {
   return snapshot.byId[sessionId]?.title !== ASSISTANT_SESSION_TITLE
+}
+
+/**
+ * 可安全复用的已保存会话：标题仍是固定名称，或此前由本插件命名过
+ * （自动标题可能覆盖固定名称，这类会话需要补写标题）。
+ * 其它情况视为遗留/他人的普通会话，不复用也不改名。
+ */
+export function isAdoptableStoredSession(
+  snapshot: AssistantSessionSnapshot,
+  sessionId: string,
+  named: boolean,
+): boolean {
+  if (snapshot.byId[sessionId] === undefined) return false
+  return named || !assistantTitleMismatch(snapshot, sessionId)
 }
 
 /** 当前主视图绑定的会话；用于发现启动恢复竞态把输入框切到了别的会话。 */
@@ -72,11 +88,17 @@ export async function ensureAssistantSessionWith(
     const snapshot = port.snapshot()
     const stored = port.getStored()
     if (stored !== null && snapshot.byId[stored] !== undefined) {
-      // 自动标题可能覆盖固定名称，打开前按当前标题决定是否补写一次。
-      if (await port.open(stored, assistantTitleMismatch(snapshot, stored))) return true
-      // 会话引用已失效：清掉旧记录，继续按标题找回或重建。
-      port.clearStored()
-      port.clearNamed()
+      if (isAdoptableStoredSession(snapshot, stored, port.isNamed())) {
+        // 自动标题可能覆盖固定名称，打开前按当前标题决定是否补写一次。
+        if (await port.open(stored, assistantTitleMismatch(snapshot, stored))) return true
+        // 会话引用已失效：清掉旧记录，继续按标题找回或重建。
+        port.clearStored()
+        port.clearNamed()
+      } else {
+        // 遗留或他人的普通会话：不改名抢占，清掉记录后新建独立的悬浮球会话。
+        port.clearStored()
+        port.clearNamed()
+      }
     }
     if (snapshot.phase === 'ready') {
       const titled = findAssistantSession(snapshot)

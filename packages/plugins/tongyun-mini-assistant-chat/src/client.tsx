@@ -151,8 +151,9 @@ function delay(ms: number): Promise<void> {
 async function renameAssistantSession(reference: SessionRef, force: boolean): Promise<void> {
   if (!force && window.localStorage.getItem(SESSION_NAMED_KEY) === '1') return;
   try {
-    await reference.binding.session.rename(ASSISTANT_SESSION_TITLE);
-    window.localStorage.setItem(SESSION_NAMED_KEY, '1');
+    const result = await reference.binding.session.rename(ASSISTANT_SESSION_TITLE);
+    // 只有 Host 接受改名才记录已命名，失败时下次打开会重试补写。
+    if (result.ok) window.localStorage.setItem(SESSION_NAMED_KEY, '1');
   } catch (error) {
     // 改名失败不影响会话使用，保留原标题继续。
     console.warn('[tongyun-mini-assistant] rename session failed', error);
@@ -185,7 +186,18 @@ function assistantSessionPort(ctx: Context, sessions: ISessions): AssistantSessi
     snapshot: () => sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot,
     open: (sessionId, forceRename) => openAssistantSession(ctx, sessions, sessionId as SessionId, forceRename),
     create: async () => {
-      const workspace = ctx.workspaces.list.getSnapshot().items[0];
+      // 面板窗口的工作区列表可能仍在加载；为空时补一次默认工作区初始化，
+      // 避免面板首屏停在「请选择工作区」。
+      const workspaces = ctx.workspaces;
+      type WorkspaceRow = NonNullable<Awaited<ReturnType<typeof workspaces.initializeDefault>>>;
+      let workspace: WorkspaceRow | undefined = workspaces.list.getSnapshot().items[0];
+      if (workspace === undefined) {
+        try {
+          workspace = await workspaces.initializeDefault();
+        } catch {
+          return undefined;
+        }
+      }
       if (workspace === undefined) return undefined;
       try {
         return String(await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path }));
@@ -197,6 +209,7 @@ function assistantSessionPort(ctx: Context, sessions: ISessions): AssistantSessi
     getStored: () => window.localStorage.getItem(SESSION_KEY),
     setStored: (sessionId) => window.localStorage.setItem(SESSION_KEY, sessionId),
     clearStored: () => window.localStorage.removeItem(SESSION_KEY),
+    isNamed: () => window.localStorage.getItem(SESSION_NAMED_KEY) === '1',
     clearNamed: () => window.localStorage.removeItem(SESSION_NAMED_KEY),
     sleep: delay,
   };
@@ -210,7 +223,7 @@ function assistantSessionPort(ctx: Context, sessions: ISessions): AssistantSessi
 async function holdAssistantBinding(ctx: Context, sessions: ISessions): Promise<void> {
   const generation = ++bindingGeneration;
   const expected = activeAssistantSessionId;
-  if (expected === null) return;
+  if (expected === undefined) return;
   const checkpoints = [250, 500, 750, 1000, 1500, 2000];
   let rebound = false;
   for (const wait of checkpoints) {
