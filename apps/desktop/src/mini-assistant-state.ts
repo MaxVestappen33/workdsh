@@ -22,6 +22,12 @@ export interface MiniAssistantState {
   readonly panel?: Point
   /** 用户是否启用悬浮球；缺省视为启用，兼容旧版状态文件。 */
   readonly ballEnabled?: boolean
+  /** 可见白底圆形的显示比例（百分比）；缺省为 100%。 */
+  readonly ballScale?: number
+  /** 面板是否置顶；缺省为置顶，保持旧行为。 */
+  readonly panelPinned?: boolean
+  /** 上次使用的面板模式，用于按模式还原窗口宽度。 */
+  readonly panelMode?: PanelMode
 }
 
 export interface Size {
@@ -30,6 +36,66 @@ export interface Size {
 }
 
 export const MINI_ASSISTANT_STATE_FILENAME = 'mini-assistant-state.json'
+
+/** 面板模式：三种模式共用同一窗口，各自记住宽度。 */
+export const PANEL_MODES = ['assistant', 'task', 'web'] as const
+export type PanelMode = (typeof PANEL_MODES)[number]
+
+export function normalizePanelMode(value: unknown): PanelMode {
+  return value === 'assistant' || value === 'task' || value === 'web' ? value : 'task'
+}
+
+/** 悬浮球显示比例范围与默认值：100% 即原始尺寸。 */
+export const MIN_BALL_SCALE = 60
+export const MAX_BALL_SCALE = 150
+export const DEFAULT_BALL_SCALE = 100
+/** 100% 时可见白底圆形的直径（DIP）。 */
+export const BALL_BASE_TILE = 42
+/** 圆形四周透明留白：容纳投影，同时作为拖拽热区。 */
+export const BALL_MARGIN = 5
+/** 图标相对圆形的比例：100% 时 42 直径对应 30 图标。 */
+const BALL_ICON_RATIO = 30 / 42
+
+export interface BallMetrics {
+  /** 可见白底圆形直径。 */
+  readonly tile: number
+  /** 悬浮球窗口边长（圆形 + 两侧留白）。 */
+  readonly window: number
+  /** 球内品牌标识边长。 */
+  readonly icon: number
+}
+
+/** 把外部输入（滑杆、旧状态文件）收敛到合法比例，非法值回落默认。 */
+export function normalizeBallScale(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_BALL_SCALE
+  return Math.min(MAX_BALL_SCALE, Math.max(MIN_BALL_SCALE, Math.round(value)))
+}
+
+/** 读取悬浮球比例；状态文件缺省或损坏时用默认值。 */
+export function readBallScale(state: MiniAssistantState): number {
+  return normalizeBallScale(state.ballScale)
+}
+
+/** 面板置顶开关：默认不置顶，只有用户显式开启过才置顶。 */
+export function readPanelPinned(state: MiniAssistantState): boolean {
+  return state.panelPinned === true
+}
+
+/** 上次使用的面板模式，缺省按任务面板处理（旧版本只有任务面板）。 */
+export function readPanelMode(state: MiniAssistantState): PanelMode {
+  return normalizePanelMode(state.panelMode)
+}
+
+/** 窗口、圆形与图标按同一比例联动，避免只放大点击热区而图形不变。 */
+export function ballMetrics(scale: number): BallMetrics {
+  const normalized = normalizeBallScale(scale)
+  const tile = Math.round(BALL_BASE_TILE * normalized / 100)
+  return {
+    tile,
+    window: tile + BALL_MARGIN * 2,
+    icon: Math.max(12, Math.round(tile * BALL_ICON_RATIO)),
+  }
+}
 
 function parsePoint(value: unknown): Point | undefined {
   if (typeof value !== 'object' || value === null) return undefined
@@ -55,6 +121,9 @@ export function readMiniAssistantState(directory: string): MiniAssistantState {
       ...(ball === undefined ? {} : { ball }),
       ...(panel === undefined ? {} : { panel }),
       ...(typeof record.ballEnabled === 'boolean' ? { ballEnabled: record.ballEnabled } : {}),
+      ...(typeof record.ballScale === 'number' ? { ballScale: normalizeBallScale(record.ballScale) } : {}),
+      ...(typeof record.panelPinned === 'boolean' ? { panelPinned: record.panelPinned } : {}),
+      ...(record.panelMode === undefined ? {} : { panelMode: normalizePanelMode(record.panelMode) }),
     }
   } catch {
     return {}

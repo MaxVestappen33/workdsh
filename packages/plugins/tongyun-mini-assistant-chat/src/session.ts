@@ -8,6 +8,7 @@ export const ASSISTANT_SESSION_TITLE = '悬浮球会话'
 export interface AssistantSessionRow {
   readonly title?: string
   readonly displayTitle?: string
+  readonly workspaceId?: string
   readonly retainedBy?: { readonly mainView?: number }
 }
 
@@ -18,11 +19,15 @@ export interface AssistantSessionSnapshot {
 }
 
 export interface AssistantSessionPort {
+  /** 该模式固定使用的会话标题；缺省为旧的悬浮球会话名。 */
+  readonly title?: string
   /** 重新拉取 Host 侧会话列表；预热期失败属于正常情况。 */
   refresh(): Promise<void>
   snapshot(): AssistantSessionSnapshot
-  /** 打开会话；forceRename 用于新建后写入固定标题。 */
-  open(sessionId: string, forceRename: boolean): Promise<boolean>
+  /** 打开会话；fresh 表示刚新建，用于写入该面板的默认设置。 */
+  open(sessionId: string, fresh: boolean): Promise<boolean>
+  /** 已保存会话是否仍可复用（例如是否仍在本面板的工作区里）。 */
+  isReusable?(sessionId: string): boolean
   /** 创建工作区内的新会话；没有可用工作区或创建失败时返回 undefined。 */
   create(): Promise<string | undefined>
   getStored(): string | null
@@ -34,10 +39,13 @@ export interface AssistantSessionPort {
   sleep(milliseconds: number): Promise<void>
 }
 
-export function findAssistantSession(snapshot: AssistantSessionSnapshot): string | undefined {
+export function findAssistantSession(
+  snapshot: AssistantSessionSnapshot,
+  title = ASSISTANT_SESSION_TITLE,
+): string | undefined {
   for (const id of snapshot.ids) {
     const row = snapshot.byId[id]
-    if (row?.title === ASSISTANT_SESSION_TITLE || row?.displayTitle === ASSISTANT_SESSION_TITLE) return id
+    if (row?.title === title || row?.displayTitle === title) return id
   }
   return undefined
 }
@@ -46,8 +54,9 @@ export function findAssistantSession(snapshot: AssistantSessionSnapshot): string
 export function assistantTitleMismatch(
   snapshot: AssistantSessionSnapshot,
   sessionId: string,
+  title = ASSISTANT_SESSION_TITLE,
 ): boolean {
-  return snapshot.byId[sessionId]?.title !== ASSISTANT_SESSION_TITLE
+  return snapshot.byId[sessionId]?.title !== title
 }
 
 /**
@@ -59,9 +68,10 @@ export function isAdoptableStoredSession(
   snapshot: AssistantSessionSnapshot,
   sessionId: string,
   named: boolean,
+  title = ASSISTANT_SESSION_TITLE,
 ): boolean {
   if (snapshot.byId[sessionId] === undefined) return false
-  return named || !assistantTitleMismatch(snapshot, sessionId)
+  return named || !assistantTitleMismatch(snapshot, sessionId, title)
 }
 
 /** 当前主视图绑定的会话；用于发现启动恢复竞态把输入框切到了别的会话。 */
@@ -73,7 +83,8 @@ export function mainViewSessionId(snapshot: AssistantSessionSnapshot): string | 
 }
 
 /**
- * 依次尝试复用、按标题找回、新建；失败只返回 false，不向上抛错。
+ * 依次尝试复用已保存会话，没有可复用的才新建；失败只返回 false，不向上抛错。
+ * 复用只认 sessionId，不依赖标题：标题完全交给 Host 自动命名。
  * @param port - 会话、存储与时钟的注入端口。
  * @param attempts - 最大尝试次数，默认 60 次（每次间隔由 port.sleep 决定）。
  */
@@ -85,41 +96,29 @@ export async function ensureAssistantSessionWith(
     try {
       await port.refresh()
     } catch { /* Host 仍在预热，按原节奏继续重试 */ }
-    const snapshot = port.snapshot()
-    const stored = port.getStored()
+    const snapshot = port.snapshot();
+    const stored = port.getStored();
     if (stored !== null && snapshot.byId[stored] !== undefined) {
-      if (isAdoptableStoredSession(snapshot, stored, port.isNamed())) {
-        // 自动标题可能覆盖固定名称，打开前按当前标题决定是否补写一次。
-        if (await port.open(stored, assistantTitleMismatch(snapshot, stored))) return true
-        // 会话引用已失效：清掉旧记录，继续按标题找回或重建。
-        port.clearStored()
-        port.clearNamed()
-      } else {
-        // 遗留或他人的普通会话：不改名抢占，清掉记录后新建独立的悬浮球会话。
-        port.clearStored()
-        port.clearNamed()
-      }
+      const reusable = port.isReusable?.(stored) ?? true;
+      if (reusable && await port.open(stored, false)) return true;
+      // 会话已失效或不在悬浮球工作区：丢弃记录后重建。
+      port.clearStored();
+      port.clearNamed();
     }
     if (snapshot.phase === 'ready') {
-      const titled = findAssistantSession(snapshot)
-      if (titled !== undefined) {
-        port.setStored(titled)
-        if (await port.open(titled, false)) return true
-        port.clearStored()
-      }
-      let created: string | undefined
+      let created: string | undefined;
       try {
-        created = await port.create()
+        created = await port.create();
       } catch {
-        created = undefined
+        created = undefined;
       }
       if (created !== undefined) {
-        port.setStored(created)
-        port.clearNamed()
-        if (await port.open(created, true)) return true
+        port.setStored(created);
+        port.clearNamed();
+        if (await port.open(created, true)) return true;
       }
     }
-    await port.sleep(200)
+    await port.sleep(200);
   }
-  return false
+  return false;
 }

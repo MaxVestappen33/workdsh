@@ -42,7 +42,8 @@ import { launchMacInstaller } from './update-install-mac.ts'
 import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, hasMiniAssistantWindow, isMiniAssistantBallEnabled, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { normalizePanelMode } from './mini-assistant-state.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, isMiniAssistantBallEnabled, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 const PROFILE_NAME = 'workdsh'
 /**
@@ -2717,6 +2718,28 @@ function installMiniAssistantHandlers(): void {
     if (typeof enabled !== 'boolean') return isMiniAssistantBallEnabled()
     applyMiniAssistantBallEnabled(enabled)
     return isMiniAssistantBallEnabled()
+  })
+  // 悬浮球显示比例（60%–150%）：窗口、圆形与图标由载体按同一比例同步重建。
+  ipcMain.handle('workdsh:mini-assistant-ball-scale', () => getMiniAssistantBallScale())
+  ipcMain.handle('workdsh:mini-assistant-ball-set-scale', (_event, scale: unknown) => {
+    if (typeof scale !== 'number' || !Number.isFinite(scale)) return getMiniAssistantBallScale()
+    return setMiniAssistantBallScale(scale)
+  })
+  // 面板置顶：默认开启，可从面板 header 切换。
+  ipcMain.handle('workdsh:mini-assistant-panel-pinned', () => getMiniAssistantPanelPinned())
+  ipcMain.handle('workdsh:mini-assistant-panel-set-pinned', (_event, pinned: unknown) => {
+    if (typeof pinned !== 'boolean') return getMiniAssistantPanelPinned()
+    return setMiniAssistantPanelPinned(pinned)
+  })
+  // 面板模式：三种模式共用同一窗口与同一默认尺寸，这里只持久化当前模式。
+  ipcMain.handle('workdsh:mini-assistant-panel-mode', () => getMiniAssistantPanelMode())
+  ipcMain.handle('workdsh:mini-assistant-panel-set-mode', (_event, mode: unknown) =>
+    setMiniAssistantPanelMode(normalizePanelMode(mode)))
+  // 悬浮面板会话统一放在这个目录：渲染进程拿不到 userData，只能由载体提供路径并保证目录存在。
+  ipcMain.handle('workdsh:floating-workspace-dir', () => {
+    const directory = join(app.getPath('userData'), 'floating-ball')
+    mkdirSync(directory, { recursive: true })
+    return directory
   })
 }
 

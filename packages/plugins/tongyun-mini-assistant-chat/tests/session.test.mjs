@@ -56,55 +56,44 @@ test('按标题找回时同时识别 title 与 displayTitle', () => {
   assert.equal(findAssistantSession(snapshot('ready', [['c', { title: '其他会话' }]])), undefined)
 })
 
-test('优先复用已保存的会话，不新建', async () => {
+test('优先复用已保存的会话，不新建也不改名', async () => {
   const { port, state } = makePort({
     stored: 'kept',
-    named: true,
-    snapshot: snapshot('ready', [['kept', { title: '旧标题' }]]),
+    snapshot: snapshot('ready', [['kept', { title: '你好' }]]),
   })
   assert.equal(await ensureAssistantSessionWith(port), true)
-  // 标题被自动生成覆盖过，复用时要补写一次固定名称。
-  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: true }])
+  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: false }])
   assert.equal(state.created, 0)
   assert.equal(state.stored, 'kept')
   assert.equal(state.refreshed, 1)
 })
 
-test('遗留的普通会话 id 不被改名占用，改为新建独立的悬浮球会话', async () => {
+test('已保存会话被判定不可复用（如不在悬浮球工作区）时新建', async () => {
   const { port, state } = makePort({
     stored: 'legacy',
-    named: false,
     snapshot: snapshot('ready', [['legacy', { title: '普通会话' }]]),
     create: () => 'fresh',
   })
+  port.isReusable = () => false
   assert.equal(await ensureAssistantSessionWith(port), true)
   assert.deepEqual(state.opened, [{ sessionId: 'fresh', forceRename: true }])
   assert.equal(state.created, 1)
   assert.equal(state.stored, 'fresh')
 })
 
-test('已保存会话标题正确时不再重复改名', async () => {
-  const { port, state } = makePort({
-    stored: 'kept',
-    snapshot: snapshot('ready', [['kept', { title: ASSISTANT_SESSION_TITLE }]]),
-  })
-  assert.equal(await ensureAssistantSessionWith(port), true)
-  assert.deepEqual(state.opened, [{ sessionId: 'kept', forceRename: false }])
-  assert.equal(state.created, 0)
-})
-
-test('保存的会话不存在时按标题找回并写回存储', async () => {
+test('保存的会话不存在时直接新建，不再按标题找回', async () => {
   const { port, state } = makePort({
     stored: 'deleted',
     snapshot: snapshot('ready', [['titled', { displayTitle: ASSISTANT_SESSION_TITLE }]]),
+    create: () => 'created-1',
   })
   assert.equal(await ensureAssistantSessionWith(port), true)
-  assert.deepEqual(state.opened, [{ sessionId: 'titled', forceRename: false }])
-  assert.equal(state.created, 0)
-  assert.equal(state.stored, 'titled')
+  assert.deepEqual(state.opened, [{ sessionId: 'created-1', forceRename: true }])
+  assert.equal(state.created, 1)
+  assert.equal(state.stored, 'created-1')
 })
 
-test('会话被删除后自动新建并强制写入标题', async () => {
+test('会话被删除后自动新建并写回存储', async () => {
   const { port, state } = makePort({
     stored: 'deleted',
     named: true,
@@ -136,21 +125,20 @@ test('保存的会话引用失效时清掉记录并在下次尝试中重建', as
   assert.equal(state.stored, 'rebuilt')
   assert.equal(state.named, false)
   assert.deepEqual(state.opened, [
-    { sessionId: 'stale', forceRename: true },
+    { sessionId: 'stale', forceRename: false },
     { sessionId: 'rebuilt', forceRename: true },
   ])
 })
 
-test('Host 预热期间按节奏重试，就绪后复用已有会话', async () => {
+test('Host 预热期间按节奏重试，就绪后新建会话', async () => {
   const { port, state } = makePort({
     snapshot: snapshot('loading', []),
-    onRefresh: (refreshed) => (refreshed >= 3
-      ? snapshot('ready', [['warm', { title: ASSISTANT_SESSION_TITLE }]])
-      : snapshot('loading', [])),
+    onRefresh: (refreshed) => (refreshed >= 3 ? snapshot('ready', []) : snapshot('loading', [])),
+    create: () => 'warm',
   })
   assert.equal(await ensureAssistantSessionWith(port), true)
   assert.equal(state.refreshed, 3)
-  assert.deepEqual(state.opened, [{ sessionId: 'warm', forceRename: false }])
+  assert.deepEqual(state.opened, [{ sessionId: 'warm', forceRename: true }])
 })
 
 test('无法创建也不抛错，用尽次数后返回 false', async () => {

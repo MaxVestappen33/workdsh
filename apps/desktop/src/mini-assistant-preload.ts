@@ -11,4 +11,8 @@ contextBridge.exposeInMainWorld('workdshMiniAssistant', Object.freeze({
     ipcRenderer.on('workdsh:mini-assistant-shown', listener)
     return () => ipcRenderer.off('workdsh:mini-assistant-shown', listener)
   },
+  getPanelPinned: () => ipcRenderer.invoke('workdsh:mini-assistant-panel-pinned'),
+  setPanelPinned: (pinned: boolean) => ipcRenderer.invoke('workdsh:mini-assistant-panel-set-pinned', pinned),
+  setPanelMode: (mode: string) => ipcRenderer.invoke('workdsh:mini-assistant-panel-set-mode', mode),
+  getFloatingWorkspaceDir: () => ipcRenderer.invoke('workdsh:floating-workspace-dir'),
 }))

@@ -109,9 +109,7 @@ export const modelSelectCss = `
 .wd-ms-state button:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .wd-ms-error{margin:6px 10px 0;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:17px}
 
-@media (max-width:560px){
-.wd-ms-main{width:calc(100vw - 16px)}
-/* 二级面板在 <720px 时本就不渲染，这里不再放大宽度，避免出现「面板占满整屏」的观感。 */
-}
-}
+/* 宽度只由 .wd-ms-main 的 348px + max-width 决定：
+   定位脚本按 min(348, 100vw - 16px) 计算 left，任何媒体查询再改宽度都会让两者失配、
+   把浮层推出窗口右边缘（悬浮面板 500px 宽时尤其明显），因此这里不再按视口放大。 */
 `;

@@ -3,12 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import {
+  ballMetrics,
   clampToBounds,
   defaultBallPosition,
   fitPanelSize,
   isMiniAssistantBallEnabled,
   MINI_ASSISTANT_STATE_FILENAME,
+  normalizeBallScale,
+  normalizePanelMode,
+  readBallScale,
   readMiniAssistantState,
+  readPanelMode,
   updateMiniAssistantState,
   writeMiniAssistantState,
 } from '../src/mini-assistant-state.ts'
@@ -95,9 +100,42 @@ it('keeps the preferred panel size on a normal work area', () => {
   expect(fitPanelSize(PRIMARY, PANEL_PREFERRED, PANEL_MIN)).toEqual(PANEL_PREFERRED)
 })
 
+it('defaults the panel mode to task and rejects unknown values', () => {
+  expect(readPanelMode({})).toBe('task')
+  expect(readPanelMode({ panelMode: 'web' })).toBe('web')
+  expect(normalizePanelMode('assistant')).toBe('assistant')
+  expect(normalizePanelMode('unknown')).toBe('task')
+  expect(normalizePanelMode(undefined)).toBe('task')
+})
+
 it('shrinks the panel to fit a small work area without crossing the minimum', () => {
   expect(fitPanelSize({ x: 0, y: 0, width: 1024, height: 600 }, PANEL_PREFERRED, PANEL_MIN))
     .toEqual({ width: 420, height: 600 })
   expect(fitPanelSize({ x: 0, y: 0, width: 800, height: 400 }, PANEL_PREFERRED, PANEL_MIN))
     .toEqual({ width: 420, height: 480 })
+})
+
+it('maps 100% to the original ball size and keeps window/icon in sync', () => {
+  expect(ballMetrics(100)).toEqual({ tile: 42, window: 52, icon: 30 })
+  expect(ballMetrics(60)).toEqual({ tile: 25, window: 35, icon: 18 })
+  expect(ballMetrics(150)).toEqual({ tile: 63, window: 73, icon: 45 })
+})
+
+it('clamps the ball scale to 60-150 and falls back to 100%', () => {
+  expect(normalizeBallScale(200)).toBe(150)
+  expect(normalizeBallScale(10)).toBe(60)
+  expect(normalizeBallScale('big')).toBe(100)
+  expect(normalizeBallScale(Number.NaN)).toBe(100)
+  expect(normalizeBallScale(112.6)).toBe(113)
+  expect(readBallScale({})).toBe(100)
+  expect(readBallScale({ ballScale: 75 })).toBe(75)
+})
+
+it('round-trips the ball scale through the state file', () => {
+  withDirectory((directory) => {
+    writeMiniAssistantState(directory, { ballScale: 130, ballEnabled: true })
+    expect(readMiniAssistantState(directory)).toEqual({ ballScale: 130, ballEnabled: true })
+    writeMiniAssistantState(directory, { ballScale: 999 })
+    expect(readMiniAssistantState(directory)).toEqual({ ballScale: 150 })
+  })
 })

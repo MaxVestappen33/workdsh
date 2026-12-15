@@ -1,7 +1,7 @@
 /** M0-1/M1: floating assistant windows (ball + workbench panel). */
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { fileURLToPath } from 'node:url'
-import { clampToBounds, defaultBallPosition, fitPanelSize, isMiniAssistantBallEnabled as readBallEnabled, readMiniAssistantState, updateMiniAssistantState, type Point } from './mini-assistant-state.ts'
+import { clampToBounds, ballMetrics, defaultBallPosition, fitPanelSize, isMiniAssistantBallEnabled as readBallEnabled, normalizeBallScale, normalizePanelMode, readBallScale, readMiniAssistantState, readPanelMode, readPanelPinned, updateMiniAssistantState, type BallMetrics, type PanelMode, type Point, type Size } from './mini-assistant-state.ts'
 
 export type MiniAssistantLog = (scope: string, detail: unknown) => void
 
@@ -13,6 +13,8 @@ export interface MiniAssistantWindowOptions {
 
 let miniAssistantWindow: BrowserWindow | undefined
 let miniAssistantBall: BrowserWindow | undefined
+/** 记住悬浮球的创建参数，改尺寸时按同一参数原地重建。 */
+let miniAssistantBallOptions: { ballPreloadPath: string, log: MiniAssistantLog } | undefined
 let miniAssistantTaskPill: BrowserWindow | undefined
 let miniAssistantTaskCount = 0
 let miniAssistantTaskCountSeen = false
@@ -49,8 +51,9 @@ function clampPanelToWorkArea(point: Point, width: number, height: number): Poin
   return clampToBounds(point, width, height, screen.getDisplayNearestPoint(point).workArea)
 }
 
-const PANEL_PREFERRED_SIZE = { width: 420, height: 720 }
-const PANEL_MIN_SIZE = { width: 360, height: 480 }
+const PANEL_MIN_SIZE = { width: 400, height: 480 }
+/** 三种面板模式统一尺寸：顶部图标与控制已压缩，任务面板不再需要额外宽度。 */
+const PANEL_DEFAULT_SIZE: Size = { width: 500, height: 720 }
 
 /**
  * 透明窗口没有跨平台一致的原生阴影；统一用页面内 12px 圆角 + 1px 描边勾勒面板边界。
@@ -96,14 +99,15 @@ function stopMiniAssistantBallRaiseTimer(): void {
 /** 应用内品牌标识（packages/ui LogoMark），不依赖安装包 logo 文件。 */
 const LOGO_MARK = `<svg viewBox="22 22 214 214" width="30" height="30" aria-hidden="true" focusable="false"><defs><linearGradient id="mini-cool" x1="0.12" y1="0.02" x2="0.5" y2="1"><stop offset="0" stop-color="#D6F8FE"/><stop offset="0.26" stop-color="#8FDBFA"/><stop offset="0.58" stop-color="#3E82F8"/><stop offset="1" stop-color="#2138CE"/></linearGradient><linearGradient id="mini-warm" x1="0.85" y1="0.06" x2="0.22" y2="0.94"><stop offset="0" stop-color="#FBB8F7"/><stop offset="0.38" stop-color="#D97BF7"/><stop offset="0.72" stop-color="#9B3FEE"/><stop offset="1" stop-color="#6B27D6"/></linearGradient><linearGradient id="mini-warm-top" x1="0.55" y1="0.2" x2="1" y2="0.8"><stop offset="0" stop-color="#F9AEF6"/><stop offset="0.6" stop-color="#C86BF4"/><stop offset="1" stop-color="#7B34E4"/></linearGradient></defs><circle cx="128" cy="128" r="106" fill="url(#mini-cool)"/><path d="M174 126C178 130 188 136 191 152C194 174 178 200 152 216C138 226 122 230 116 226C100 224 76 214 56 198C40 185 30 168 31 166C45 178 68 192 90 195C116 197 142 184 158 165C170 150 173 133 174 126Z" fill="url(#mini-warm)"/><path d="M177 63C196 62 218 72 228 90C238 108 238 132 227 142C218 149 204 148 201 158C199 148 196 128 180 106C168 90 160 88 157 88C162 82 170 72 177 63Z" fill="url(#mini-warm-top)"/><path d="M148 53C170 48 196 54 210 68C198 61 178 59 166 61C150 64 134 76 127 88C140 92 166 96 178 107C189 118 185 142 175 158C165 174 146 183 129 184C109 185 88 171 78 149C68 127 72 101 90 81C108 61 128 56 148 53Z" fill="#050B22"/></svg>`
 
-function ballHtml(): string {
+function ballHtml(metrics: BallMetrics): string {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
 *{outline:none!important;box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;border:0}
 .stage{width:100%;height:100%;display:flex;align-items:center;justify-content:center;cursor:grab;-webkit-user-select:none;user-select:none}
 .stage:active{cursor:grabbing}
-.tile{width:42px;height:42px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid rgba(15,18,30,.06);box-shadow:0 2px 6px rgba(20,20,40,.16)}
-.icon{width:30px;height:30px;display:flex;align-items:center;justify-content:center;pointer-events:none;animation:mini-spin 14s linear infinite}
+.tile{width:${metrics.tile}px;height:${metrics.tile}px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#fff;border:1px solid rgba(15,18,30,.06);box-shadow:0 2px 6px rgba(20,20,40,.16)}
+.icon{width:${metrics.icon}px;height:${metrics.icon}px;display:flex;align-items:center;justify-content:center;pointer-events:none;animation:mini-spin 14s linear infinite}
+.icon svg{width:100%;height:100%;display:block}
 @keyframes mini-spin{to{transform:rotate(360deg)}}
 </style></head><body><div class="stage"><div class="tile"><div class="icon">${LOGO_MARK}</div></div></div><script>
 const stage=document.querySelector('.stage');
@@ -248,6 +252,7 @@ export function setMiniAssistantTaskCount(count: number, log: MiniAssistantLog):
 export function showMiniAssistantBall(options: { ballPreloadPath: string, log: MiniAssistantLog }): void {
   ensureAppRegular()
   miniAssistantLog = options.log
+  miniAssistantBallOptions = options
   const existing = miniAssistantBall
   if (existing !== undefined && !existing.isDestroyed()) {
     existing.showInactive()
@@ -256,9 +261,10 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     syncMiniAssistantTaskPill()
     return
   }
+  const metrics = ballMetrics(readBallScale(readMiniAssistantState(miniAssistantUserData())))
   const ball = new BrowserWindow({
-    width: 52,
-    height: 52,
+    width: metrics.window,
+    height: metrics.window,
     frame: false,
     transparent: true,
     resizable: false,
@@ -285,8 +291,8 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
   const { workArea } = screen.getPrimaryDisplay()
   const savedBall = readMiniAssistantState(miniAssistantUserData()).ball
   const ballPosition = savedBall === undefined
-    ? defaultBallPosition(workArea, 52, 52)
-    : clampToDisplay(savedBall, 52, 52)
+    ? defaultBallPosition(workArea, metrics.window, metrics.window)
+    : clampToDisplay(savedBall, metrics.window, metrics.window)
   ball.setPosition(ballPosition.x, ballPosition.y)
   ball.once('ready-to-show', () => {
     if (ball.isDestroyed()) return
@@ -303,9 +309,66 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     options.log('mini-assistant', 'ball closed')
   })
   ball.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  void ball.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(ballHtml())}`).catch(error => {
+  void ball.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(ballHtml(metrics))}`).catch(error => {
     options.log('mini-assistant', `ball load failed ${error instanceof Error ? error.message : String(error)}`)
   })
+}
+
+/** 面板是否置顶。 */
+export function getMiniAssistantPanelPinned(): boolean {
+  return readPanelPinned(readMiniAssistantState(miniAssistantUserData()))
+}
+
+/** 切换面板置顶：立即生效并落盘，下次打开沿用。 */
+export function setMiniAssistantPanelPinned(pinned: boolean): boolean {
+  updateMiniAssistantState(miniAssistantUserData(), { panelPinned: pinned })
+  const page = miniAssistantWindow
+  if (page !== undefined && !page.isDestroyed()) page.setAlwaysOnTop(pinned)
+  return pinned
+}
+
+/** 读取上次使用的面板模式。 */
+export function getMiniAssistantPanelMode(): PanelMode {
+  return readPanelMode(readMiniAssistantState(miniAssistantUserData()))
+}
+
+/**
+ * 切换面板模式：三种模式共用同一窗口与同一默认尺寸，这里只记录模式，
+ * 用户手动调整过的窗口大小不会被切换模式重置。
+ */
+export function setMiniAssistantPanelMode(mode: PanelMode): PanelMode {
+  const next = normalizePanelMode(mode)
+  updateMiniAssistantState(miniAssistantUserData(), { panelMode: next })
+  return next
+}
+
+/** 读取用户设置的悬浮球显示比例（百分比）。 */
+export function getMiniAssistantBallScale(): number {
+  return readBallScale(readMiniAssistantState(miniAssistantUserData()))
+}
+
+/**
+ * 设置悬浮球比例：落盘后按新尺寸原地重建窗口（圆形、窗口、图标同步变化），
+ * 并保持球的中心点不跳位。悬浮球未显示时只记录，下次显示生效。
+ */
+export function setMiniAssistantBallScale(scale: number): number {
+  const next = normalizeBallScale(scale)
+  updateMiniAssistantState(miniAssistantUserData(), { ballScale: next })
+  const ball = miniAssistantBall
+  const saved = miniAssistantBallOptions
+  if (ball === undefined || ball.isDestroyed() || saved === undefined) return next
+  const bounds = ball.getBounds()
+  // 尺寸没变就不重建窗口，避免无谓闪烁。
+  if (bounds.width === ballMetrics(next).window) return next
+  const centerX = Math.round(bounds.x + bounds.width / 2)
+  const centerY = Math.round(bounds.y + bounds.height / 2)
+  ball.destroy()
+  showMiniAssistantBall(saved)
+  const created = miniAssistantBall
+  if (created === undefined || created.isDestroyed()) return next
+  const nextWindow = ballMetrics(next).window
+  created.setPosition(centerX - Math.round(nextWindow / 2), centerY - Math.round(nextWindow / 2))
+  return next
 }
 
 /** 悬浮球整颗可拖动：按下时记录指针与窗口位置，移动时按屏幕坐标换算。 */
@@ -364,7 +427,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   const icon = fileURLToPath(new URL('../build/app-icon.png', import.meta.url))
   const { workArea } = screen.getPrimaryDisplay()
   // 小屏/低分辨率机器（如 1024×600 的信创笔记本）不撑出工作区。
-  const size = fitPanelSize(workArea, PANEL_PREFERRED_SIZE, PANEL_MIN_SIZE)
+  const size = fitPanelSize(workArea, PANEL_DEFAULT_SIZE, PANEL_MIN_SIZE)
   const page = new BrowserWindow({
     width: size.width,
     height: size.height,
@@ -388,7 +451,10 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     },
   })
   miniAssistantWindow = page
-  const savedPanel = readMiniAssistantState(miniAssistantUserData()).panel
+  const savedState = readMiniAssistantState(miniAssistantUserData())
+  const savedPanel = savedState.panel
+  // 三种模式共用同一默认尺寸；置顶状态由用户决定，默认不置顶。
+  page.setAlwaysOnTop(readPanelPinned(savedState))
   if (savedPanel !== undefined) {
     const position = clampPanelToWorkArea(savedPanel, size.width, size.height)
     page.setPosition(position.x, position.y)
