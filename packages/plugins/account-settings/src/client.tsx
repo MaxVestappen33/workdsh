@@ -14,6 +14,10 @@ export const inject = ['slots'];
 const ACCOUNT_PATH = '/api/auth/me';
 const LOGOUT_PATH = '/api/auth/logout';
 const ACCOUNT_TIMEOUT_MS = 8_000;
+/** 「刷新缓存」：让宿主立即回源后台刷新用户信息快照（`/api/auth/me` 只读本机快照，不会回源）。 */
+const ACCOUNT_REFRESH_PATH = '/api/auth/refresh';
+/** 回源链路是「宿主 → 本机回环 → 后台」，后端慢时比读快照慢得多，单独放宽超时。 */
+const ACCOUNT_REFRESH_TIMEOUT_MS = 30_000;
 /** 积分接口要经 Host 访问 Higress 用量网关，实测 8 秒左右，单独给更长的超时，避免慢请求被误判为失败。 */
 const POINTS_TIMEOUT_MS = 30_000;
 /** 退出登录的最短点击间隔：请求失败（如后端无响应）后仍保持锁定，避免被连点反复打请求。 */
@@ -161,14 +165,19 @@ export function apply(ctx: Context): void {
 
 /** 读取当前登录账号；失败或不存在时保持 undefined，由入口退化为「设置」。
  *  首次在挂载时读取，之后可由调用方（打开菜单）触发刷新，避免后端改了头像/组织名却要重启才生效。 */
-function useAccountProfile(): { profile?: AccountProfile, desktop: boolean, refresh: () => void } {
+function useAccountProfile(): { profile?: AccountProfile, desktop: boolean, refresh: (force?: boolean) => void } {
   const [profile, setProfile] = useState<AccountProfile>();
   // 桌面身份提供方在 /api/auth/me 里带 desktop: true；浏览器形态没有这条路由。
   const [desktop, setDesktop] = useState(false);
   const pending = useRef<AbortController | undefined>(undefined);
-  const read = useCallback((): void => {
+  const read = useCallback((force = false): void => {
     // 已有请求在途时忽略本次触发，避免连点菜单产生并发请求。
-    if (pending.current) return;
+    if (pending.current) {
+      // 强制刷新（「刷新缓存」）：中断在途读取，确保读到刚被宿主回源刷新过的快照。
+      if (!force) return;
+      pending.current.abort();
+      pending.current = undefined;
+    }
     const controller = new AbortController();
     pending.current = controller;
     void (async () => {
@@ -415,7 +424,7 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const version = brandVersion();
 
   /**
-   * 刷新缓存：重新拉取用户信息（/api/auth/me 每次都会回源后台），
+   * 刷新缓存：先让宿主回源后台刷新用户信息快照（姓名/头像/组织），再重读账号档案，
    * 并让宿主重拉闸门策略与资产授权快照：主闸门/子闸门的开关变化立即反映到后续列表与判定，
    * 撤权/授权变更也不用等到下一轮轮询。策略拉取失败会按 failClosed 语义生效，并如实提示失败。
    */
@@ -425,7 +434,20 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
     // 行内先显示蓝色「正在刷新...」，结束后替换为成功/失败标签。
     window.clearTimeout(cacheTimer.current);
     setCacheResult('busy');
-    refresh();
+    let profileOk = false;
+    try {
+      // /api/auth/me 只返回本机登录时的快照、不产生后台请求；不先回源，菜单里永远是旧姓名。
+      const refreshed = await fetch(ACCOUNT_REFRESH_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(ACCOUNT_REFRESH_TIMEOUT_MS),
+      });
+      profileOk = refreshed.ok;
+    } catch { profileOk = false; }
+    // 快照刷新后再重读账号档案，姓名/头像才会立刻更新。
+    refresh(true);
     let listOk = false;
     let policyOk = true;
     try {
@@ -446,7 +468,7 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
     } catch { listOk = false; policyOk = false; }
     finally { setCacheBusy(false); }
     // 用户需要明确知道刷新有没有生效：成功/失败直接在菜单行内给一个状态标签。
-    showCacheResult(!listOk ? 'fail' : policyOk ? 'ok' : 'policy-fail');
+    showCacheResult(!profileOk || !listOk ? 'fail' : policyOk ? 'ok' : 'policy-fail');
   };
 
   /**

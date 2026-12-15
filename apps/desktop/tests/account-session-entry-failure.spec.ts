@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn(), execFile: vi.fn() }))
 vi.mock('../src/owned-process.ts', () => ({
   stopOwnedProcess: vi.fn(async () => {}),
+  stopOwnedProcessNow: vi.fn(async () => ({ confirmed: true, waitedMs: 0, detail: '根进程已消失' })),
   cleanOwnedProcessTree: vi.fn(async () => {}),
   terminateOwnedProcessImmediately: vi.fn(),
   reclaimOrphanedToolProcesses: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock('electron', async () => {
   class Window extends EventEmitter {
     destroyed = false; url = ''; shown = false
     webContents = Object.assign(new EventEmitter(), {
-      getURL: () => this.url, setWindowOpenHandler: vi.fn(),
+      getURL: () => this.url, setWindowOpenHandler: vi.fn(), send: vi.fn(), isDestroyed: () => this.destroyed,
       session: { setSpellCheckerLanguages: vi.fn(), closeAllConnections: vi.fn(async () => {}), clearStorageData: vi.fn(async () => {}), clearCache: vi.fn(async () => {}) },
     })
     constructor(readonly options: any) { super(); state.windows.push(this) }

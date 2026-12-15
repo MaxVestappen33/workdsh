@@ -102,6 +102,17 @@ export class DesktopAuthority {
       role: value.role as MembershipRole, mustChangePassword: false, deviceId: this.config.deviceId, backendUrl: value.backendUrl,
     };
   }
+  /**
+   * 「刷新缓存」：让 Main 立即回源后台重新校验会话并刷新用户信息快照。
+   *
+   * `/api/auth/me` 读的是 Main 里的内存快照，本身不产生后台请求；不先走这里，
+   * 后台刚改的姓名/头像要等 syncIntervalSeconds 的周期同步才会出现。
+   */
+  async refreshProfile(signal?: AbortSignal): Promise<{ changed: boolean }> {
+    const value = await this.request('/auth/refresh', 'POST', {}, signal) as { ok?: unknown, changed?: unknown };
+    if (value?.ok !== true) throw new DesktopAuthorityError('Account Desktop profile refresh failed');
+    return { changed: value.changed === true };
+  }
   async verify(signal?: AbortSignal): Promise<VerifiedAccount> {
     const account = await this.account(signal);
     return { principalId: account.id, organizationId: account.organizationId, organizationName: account.organizationName,

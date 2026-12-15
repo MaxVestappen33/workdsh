@@ -38,6 +38,20 @@ export default class AccountDesktopIdentity extends Service implements IdentityS
         return denied();
       }
     });
+    // 「刷新缓存」：先让 Main 回源后台刷新用户信息快照，再让调用方重读 /api/auth/me。
+    register('/api/auth/refresh', ['POST'], async request => {
+      try {
+        const { changed } = await this.authority.refreshProfile(request.signal);
+        return Response.json({ ok: true, changed }, { headers: { 'cache-control': 'no-store' } });
+      } catch (error) {
+        // 与 /api/auth/me 一致：瞬时失败不回 401，避免把一次抖动放大成整场会话失效。
+        if (!isDefinitiveIdentityFailure(error)) {
+          return Response.json({ local: true, error: '账号信息刷新暂时不可用，请稍后重试。' }, { status: 503, headers: { 'cache-control': 'no-store' } });
+        }
+        this.identity?.revoke();
+        return denied();
+      }
+    });
     register('/api/auth/logout', ['POST'], async request => {
       try {
         const value = await this.authority.logout(request.signal); this.identity?.revoke();

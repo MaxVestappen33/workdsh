@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanOwnedProcessTree, stopOwnedProcess, trackOwnedProcess, selectOwnedWindowsProcesses, reclaimOrphanedToolProcesses, type WindowsProcessIdentity } from '../src/owned-process.ts'
+import { cleanOwnedProcessTree, stopOwnedProcess, stopOwnedProcessNow, trackOwnedProcess, selectOwnedWindowsProcesses, reclaimOrphanedToolProcesses, type WindowsProcessIdentity } from '../src/owned-process.ts'
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn() }))
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
@@ -62,6 +62,28 @@ it('reclaims a leftover host by launcher path on Windows without scanning every 
     expect(script).toContain('Stop-Process')
     expect(options).toEqual({ windowsHide: true, stdio: 'ignore' })
   } finally { Object.defineProperty(process, 'platform', descriptor) }
+})
+
+it('ends the tree with one taskkill and no PowerShell snapshot when logging out', async () => {
+  // 退出登录现场回归：原来的 stopOwnedProcess 每次退出都要冷启动 PowerShell 抓快照并逐个 PID
+  // 复核，实测 14~58 秒。退出登录改走 stopOwnedProcessNow：一次 taskkill /T，不查快照。
+  const { child } = fixture([])
+  const result = await stopOwnedProcessNow(child)
+  expect(result.confirmed).toBe(true)
+  expect(spawn).not.toHaveBeenCalled()
+  const [command, args] = vi.mocked(spawnSync).mock.calls.at(-1)!
+  expect(String(command)).toContain('taskkill')
+  expect(args).toEqual(['/PID', '424242', '/T', '/F'])
+})
+
+it('reports an unconfirmed Windows stop instead of blocking the logout until the cleanup deadline', async () => {
+  const { child } = fixture([], { osPresent: true })
+  let clock = 1000
+  vi.spyOn(Date, 'now').mockImplementation(() => { clock += 400; return clock })
+  const result = await stopOwnedProcessNow(child, { verifyMs: 1_500 })
+  expect(result.confirmed).toBe(false)
+  expect(result.detail).toContain('交由下次启动回收')
+  expect(spawn).not.toHaveBeenCalled()
 })
 
 it('cleans living descendants even when their owned root has already exited', async () => {

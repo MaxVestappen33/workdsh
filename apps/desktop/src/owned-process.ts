@@ -165,6 +165,35 @@ export async function stopOwnedProcess(child: ChildProcess): Promise<void> {
   })
 }
 
+export interface ImmediateStopResult { confirmed: boolean, waitedMs: number, detail: string }
+
+/**
+ * 退出登录/切换账号专用：同步发出结束动作，再对根进程做一次廉价的有界确认。
+ *
+ * 与 `stopOwnedProcess` 的差别只在“证明方式”。后者为了证明归属要反复冷启动 PowerShell
+ * 抓 Win32_Process 快照并逐个 PID 复核，现场机器上一次退出登录会拖到 14~58 秒（用户看到
+ * 的是点完没反应）。这里结束动作是一次系统 taskkill（/T 在系统侧同步遍历整棵子树），
+ * 确认只用 OpenProcess 轮询根 PID。未确认时只把结论交回调用方记日志，遗漏进程由下次
+ * 启动的 `reclaimOrphanedToolProcesses` 兜底。
+ */
+export async function stopOwnedProcessNow(child: ChildProcess, options: { killTimeoutMs?: number, verifyMs?: number } = {}): Promise<ImmediateStopResult> {
+  const startedAt = Date.now()
+  const pid = child.pid
+  if (pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+    if (pid !== undefined) cleaned.set(child, Promise.resolve())
+    return { confirmed: true, waitedMs: 0, detail: '根进程已退出' }
+  }
+  // 结束动作必须同步发出：调用方紧接着就要清渲染器存储并销毁窗口，异步再杀会留下竞争窗口。
+  if (process.platform === 'win32') windowsDirectTreeKill(pid, options.killTimeoutMs ?? 3_000)
+  else { try { process.kill(-pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } } }
+  // 预先登记回收结果，避免随后到达的 exit 回调再触发一轮 PowerShell 校验。
+  cleaned.set(child, Promise.resolve())
+  const deadline = Date.now() + (options.verifyMs ?? 1_500)
+  while (!processMissing(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50))
+  const confirmed = processMissing(pid)
+  return { confirmed, waitedMs: Date.now() - startedAt, detail: confirmed ? '根进程已消失' : '根进程仍在，交由下次启动回收' }
+}
+
 /**
  * 关闭软件专用：直接结束本机进程树，不做 PowerShell 快照校验。
  *

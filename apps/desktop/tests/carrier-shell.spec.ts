@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({ spawn: vi.fn(), spawnSync: vi.fn(), execFile: vi.fn() }))
 vi.mock('../src/owned-process.ts', () => ({
   stopOwnedProcess: vi.fn(async () => {}),
+  stopOwnedProcessNow: vi.fn(async () => ({ confirmed: true, waitedMs: 0, detail: '根进程已消失' })),
   cleanOwnedProcessTree: vi.fn(async () => {}),
   terminateOwnedProcessImmediately: vi.fn(),
   reclaimOrphanedToolProcesses: vi.fn(),

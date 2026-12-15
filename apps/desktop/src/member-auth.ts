@@ -351,6 +351,22 @@ export async function startAccountAuthority(login: AccountLogin, onLogout: () =>
       res.end(JSON.stringify({ ...login.user, principalId: login.user.userId, backendUrl: login.origin, mustChangePassword: false, desktop: true }))
       return
     }
+    // 「刷新缓存」专用：立即回源后台重新校验会话并刷新用户信息快照。
+    // `/auth/me` 只返回这份内存快照、不产生任何后台请求，所以渲染层想拿到后台刚改的
+    // 姓名/头像，必须先走这里；否则只能等 syncIntervalSeconds 的周期同步。
+    if (url.pathname === '/auth/refresh' && req.method === 'POST' && !url.search) {
+      const result = await login.syncProfile()
+      if (result.outcome === 'unauthorized') {
+        // 与轮询一致：只在后台明确失效时收尾（提示 + 退回登录页），且只做一次。
+        reject(401, result.message)
+        if (!unauthorizedNotified) { unauthorizedNotified = true; setImmediate(() => onUnauthorized?.()) }
+        return
+      }
+      if (result.outcome !== 'ok') { reject(503, result.message); return }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, changed: result.changed }))
+      return
+    }
     // 只读的业务后台绑定：登录 JWT 只在 Main 内存里按需取用，绝不下发给渲染层，也不落盘。
     // 会话是否有效由后台判定（后台以 Redis 白名单为准，可在 token 字符串不变的前提下持续续期），
     // 本地不再按 JWT exp 拒绝，避免把仍在线的会话提前踢下线。

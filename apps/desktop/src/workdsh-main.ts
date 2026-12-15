@@ -27,7 +27,7 @@ import { manageCommand } from './command-management.ts'
 import { ACCOUNT_ONLY } from './carrier-policy.ts'
 import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName, startupTimeoutDetail, startupTimeoutLog } from './runtime-diagnostics.ts'
 import { hostDiagnosticsNodeOptions, prepareHostDiagnostics } from './host-diagnostics.ts'
-import { cleanOwnedProcessTree, reclaimOrphanedToolProcesses, stopOwnedProcess, terminateOwnedProcessImmediately, trackOwnedProcess } from './owned-process.ts'
+import { cleanOwnedProcessTree, reclaimOrphanedToolProcesses, stopOwnedProcess, stopOwnedProcessNow, terminateOwnedProcessImmediately, trackOwnedProcess } from './owned-process.ts'
 import { prepareRuntimePort, runtimePortConflict } from './runtime-port.ts'
 import { hostNodeArguments, runSessionPreflight, sessionPreflightEnabled, sessionPreflightSummary } from './session-preflight.ts'
 import { buildRuntimeLogBundle } from './runtime-log-export.ts'
@@ -54,6 +54,11 @@ const READY_TIMEOUT_MS = 120_000
 
 let runtime: ChildProcess | undefined
 let runtimeStarting = false
+/**
+ * 退出登录时在后台结束的本机进程树。下一次拉起 Host 前必须先等它收尾：旧 Host 还没死就
+ * 重新探测端口，会把「刚刚退出」误判成「被其它应用占用」而拒绝启动。
+ */
+let pendingRuntimeStop: Promise<unknown> | undefined
 /** 运行中崩溃后已经自动重启的次数；Host 稳定运行一段时间后清零。 */
 let runtimeRestarts = 0
 /** 崩溃记录序号：只增不减，避免一次重启把上一次的现场覆盖掉。 */
@@ -444,7 +449,9 @@ function refreshTrayMenu(): void {
   ]
   if (updater !== undefined) {
     items.push({
-      label: trayUpdateLabel ?? '检查更新…',
+      // 无更新状态时把当前版本号带在菜单上：托盘是常驻入口，用户不用打开工作台就能确认装的是哪一版。
+      // 有新版本/下载/安装进度时仍用动态文案（本身就含目标版本）。
+      label: trayUpdateLabel ?? `检查更新 v${app.getVersion()}`,
       click: () => {
         // 有更新时只保证左下角提醒条可见（已显示则不重复）；更新窗口只由提醒条的
         // “更新日志”打开。无更新或检查失败才用窗口告知结果。
@@ -1807,6 +1814,10 @@ let lastRuntimeDiagnostic = ''
 async function startRuntime(home: string, connection: DesktopConnection, patches: string[] = [], existingHome = false, onReady?: () => void, modelStateDir?: string, assetGateStateDir?: string, assetGatePolicyDir?: string, attempt = 0): Promise<void> {
   rememberCommandSpace(home)
   if (quitRequested) throw new Error('启动已取消')
+  // 退出登录的进程树回收在后台收尾：拉起新 Host 前必须等它结束，否则旧 Host 仍占着
+  // Home 记录的地址，端口探测会把「刚刚退出」误判成「被其它应用占用」而拒绝启动。
+  await awaitPendingRuntimeStop()
+  if (quitRequested) throw new Error('启动已取消')
   const executable = bundledNodeExecutable()
   if (!existsSync(executable)) throw new Error(`Bundled Node.js runtime is missing: ${executable}`)
   const basePatch = join(bundledProfileDirectory(), 'cordis.patch.yml')
@@ -2042,6 +2053,29 @@ async function startRuntime(home: string, connection: DesktopConnection, patches
   child.once('exit', () => clearTimeout(readyTimeout))
 }
 
+/**
+ * 退出登录时把「结束本机进程树」移到后台。
+ *
+ * Windows 上 stopOwnedProcess 的校验要反复冷启动 PowerShell（现场实测 14~58 秒），而用户
+ * 点「退出登录」只该等待清账号态。这里同步发出 taskkill 结束整棵树、后台做有界确认，
+ * 结论写进 [exit-timing]，现场据此判断是否需要人工清理残留进程。
+ */
+function trackRuntimeStop(child: ChildProcess, scope: string): void {
+  const startedAt = Date.now()
+  pendingRuntimeStop = stopOwnedProcessNow(child).then(
+    result => recordCarrier('exit-timing', `本机进程树后台回收：${result.confirmed ? '已确认停止' : '未确认停止'}（${result.detail}，${result.waitedMs}ms，距发起 ${Date.now() - startedAt}ms）`),
+    error => recordCleanupFailure(scope, error),
+  )
+}
+
+/** 拉起新 Host 前等待上一次退出登录的进程树回收收尾；没有待处理任务时开销为零。 */
+async function awaitPendingRuntimeStop(): Promise<void> {
+  const pending = pendingRuntimeStop
+  if (pending === undefined) return
+  pendingRuntimeStop = undefined
+  try { await pending } catch { /* trackRuntimeStop 已记录失败原因 */ }
+}
+
 function stopRuntime(): void {
   quitting = true
   // 退出途中的二次回收也用立即结束，避免关窗时再起一轮 PowerShell 校验。
@@ -2100,9 +2134,11 @@ async function leaveAccountWorkspace(options: { keepSession?: boolean } = {}): P
   stepAt = exitTimingStep('关闭回环授权', stepAt, exitOrigin)
   session?.login.cancelRequests()
   const child = runtime
-  // 同 leaveWorkspace：账号切换/退出登录也不能被进程回收卡死。
-  if (child) { await stopOwnedProcess(child).catch(error => recordCleanupFailure('leave-account-workspace', error)); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
-  stepAt = exitTimingStep('停止本机进程树', stepAt, exitOrigin)
+  // 退出登录不等进程树校验：Windows 那套 PowerShell 快照在现场机器上要 14~58 秒，用户点完
+  // 「退出登录」会一直停在原工作台。这里同步发出 taskkill 结束整棵树，确认动作放后台；
+  // 下一次拉起 Host 前由 awaitPendingRuntimeStop 兜口，避免与旧 Host 争端口和 Home。
+  if (child) { trackRuntimeStop(child, 'leave-account-workspace'); if (runtime === child) { runtime = undefined; runtimeStarting = false } }
+  stepAt = exitTimingStep('派发本机进程树终止', stepAt, exitOrigin)
   account = undefined
   closeMiniAssistant('leave-account-workspace')
   rememberCommandSpace()
@@ -2744,6 +2780,15 @@ function installMiniAssistantHandlers(): void {
 }
 
 function installLoginHandlers(): void {
+  /**
+   * 登录页状态推送：认证成功与后续切过场页几乎同时发生，invoke 的返回值会落在已被替换的
+   * 页面上，所以成功提示必须在这里主动送达，并短暂停留让用户看到。
+   */
+  const notifyLoginState = (kind: 'ok', text: string): void => {
+    const contents = window?.webContents
+    if (contents === undefined || contents.isDestroyed()) return
+    contents.send('workdsh:account-login-state', { kind, text })
+  }
   ipcMain.handle('workdsh:account-login', async (event, input: unknown) => {
     if (!entrySurface || event.sender !== window?.webContents || switching || enterprise) return { error: '此页面不能发起登录' }
     switching = true
@@ -2762,6 +2807,9 @@ function installLoginHandlers(): void {
       const login = await AccountLogin.login(config.server, value.username.trim(), value.password)
       admitted = login
       markStartup(`账号服务登录成功（耗时 ${Date.now() - loginStartedAt}ms）`)
+      // 先给登录页一个明确的成功反馈；过场页随后接管本机 DSH 的启动等待。
+      notifyLoginState('ok', '登录成功，正在进入工作台…')
+      await new Promise(resolve => setTimeout(resolve, 400))
       const store = new AccountStore(app.getPath('userData'))
       store.write(login.seal())
       account = { login, store, deviceId: '' }

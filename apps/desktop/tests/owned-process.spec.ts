@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { expect, it } from 'vitest'
-import { reclaimOrphanedToolProcesses, stopOwnedProcess, cleanOwnedProcessTree, trackOwnedProcess } from '../src/owned-process.ts'
+import { reclaimOrphanedToolProcesses, stopOwnedProcess, stopOwnedProcessNow, cleanOwnedProcessTree, trackOwnedProcess } from '../src/owned-process.ts'
 
 it.skipIf(process.platform === 'win32')('kills a real tool descendant that ignores SIGTERM even after its parent exits', async () => {
   const fixture = `const {spawn}=require('node:child_process');
@@ -18,6 +18,17 @@ tool.stdout.on('data',x=>process.stdout.write(x));process.on('SIGTERM',()=>proce
     await new Promise(resolve => setTimeout(resolve, 100))
     expect(() => process.kill(descendant, 0)).toThrow()
     await cleanOwnedProcessTree(parent) // Repeated cleanup cannot target a newly reused group.
+  } finally { await cleanOwnedProcessTree(parent) }
+}, 15000)
+
+it.skipIf(process.platform === 'win32')('ends a real detached tree on logout and confirms the root is gone', async () => {
+  const startedAt = Date.now()
+  const parent = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' })
+  trackOwnedProcess(parent, startedAt)
+  try {
+    const result = await stopOwnedProcessNow(parent)
+    expect(result.confirmed).toBe(true)
+    expect(() => process.kill(parent.pid!, 0)).toThrow()
   } finally { await cleanOwnedProcessTree(parent) }
 }, 15000)
 

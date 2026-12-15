@@ -65,8 +65,10 @@ async function availablePort(port: number): Promise<number | undefined> {
 /**
  * 刚被回收的遗留 Host 可能还没释放监听套接字：给系统一点时间再判定“地址被占用”。
  * 只用于已有 Home 的既有地址，避免把“刚结束”误判成“被其它应用占用”而拒绝启动。
+ * 退出登录改成后台强杀后，套接字释放与下一次登录之间可能只隔几百毫秒，因此宽限放到 1.5 秒；
+ * 地址本来就空闲时第一次探测就返回，不增加任何启动耗时。
  */
-async function availablePortSoon(port: number, timeoutMs = 800): Promise<number | undefined> {
+async function availablePortSoon(port: number, timeoutMs = 1_500): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const selected = await availablePort(port)

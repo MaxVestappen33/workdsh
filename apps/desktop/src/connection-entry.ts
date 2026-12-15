@@ -54,21 +54,56 @@ export function accountSplashHtml(logo: string | undefined, copy: { title: strin
 }
 
 /**
- * Account login page (参考 WorkBuddy 登录页): light surface, centred line-art logo,
- * large bold title, black pill button and bottom legal links. Credentials are submitted
- * to the main process over IPC by connection-preload; the backend address is not rendered.
+ * Account login page: light surface, centred logo (原比例不变), 一行标题、两枚带图标输入框
+ * 与渐变主按钮。登录中/失败的反馈全部由 #status 的 class 驱动（preload 只写 className 与
+ * textContent），因此页面内不含任何脚本；密码显隐由 connection-preload 绑定。
+ * Credentials are submitted to the main process over IPC; the backend address is not rendered.
  */
 export function accountLoginHtml(logo: string | undefined, title: string): string {
   const mark = logo !== undefined ? `<img src="${logo}" alt="logo" class="logo">` : BRAND_MARK
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>登录 · ${escapeHtml(title)}</title>
-<style>:root{color-scheme:light;--text:#17181c;--muted:#8b9099;--border:#e4e7ec;--field:#f6f7f9}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;grid-template-rows:1fr auto;background:#fff;color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}main{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px}.logo{width:clamp(180px,calc(100vh - 450px),400px);height:auto;object-fit:contain;margin:0 0 18px}.title{font-size:32px;font-weight:700;letter-spacing:.5px;margin:0 0 34px}form{display:flex;flex-direction:column;width:min(336px,100%)}input{width:100%;padding:13px 16px;margin-bottom:12px;border:1px solid var(--border);border-radius:12px;background:var(--field);color:var(--text);font:inherit;outline:none}input::placeholder{color:#a8aeb8}input:focus{border-color:#111;background:#fff}button{margin:10px auto 0;width:186px;padding:13px 0;border:0;border-radius:999px;background:#111;color:#fff;font:inherit;font-weight:600;letter-spacing:2px;cursor:pointer}button:active{transform:translateY(1px)}button:disabled{opacity:.5;cursor:default}#status{display:none;margin:16px 0 0;font-size:13px;line-height:1.5;text-align:center}#status.show{display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 14px;border:1px solid transparent;border-radius:10px;font-weight:500}#status.show::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}#status.pending{color:#5b6472;background:#f3f4f6;border-color:#e5e7eb}#status.ok{color:#0f7a4d;background:#e8f7ef;border-color:#c3e9d6}#status.error{color:#c0392b;background:#fdecea;border-color:#f6cdc7}footer{padding:0 0 26px;text-align:center;font-size:13px;color:var(--muted)}footer span{margin:0 17px;cursor:pointer}footer span:hover{color:#111}@media(prefers-color-scheme:dark){:root{color-scheme:light}}</style>
-<main class="login">${mark}<h1 class="title">${escapeHtml(title)}</h1>
-<form id="account-login" autocomplete="on">
-<input id="account" placeholder="请输入账号" aria-label="账号" autocomplete="username" required maxlength="254" spellcheck="false">
-<input id="password" type="password" placeholder="请输入密码" aria-label="密码" autocomplete="current-password" required maxlength="512">
-<button type="submit" id="login-button">登录</button><p id="status" role="status" aria-live="polite"></p>
+<style>:root{color-scheme:light;--ink:#0b1220;--ink-2:#3b4658;--muted:#8b93a7;--line:#e6e9f0;--field:#f7f9fc;--accent:#2563eb;--accent-2:#0ea5e9;--accent-deep:#1e3a8a;--ring:rgba(37,99,235,.14);--ease:cubic-bezier(.22,.61,.36,1)}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;grid-template-rows:1fr auto;background:#fff;color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}main{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:26px 24px 6px}
+.hero{position:relative;display:grid;place-items:center}.hero::after{content:"";position:absolute;inset:-16% -20%;z-index:0;pointer-events:none;background:radial-gradient(50% 52% at 50% 56%,rgba(56,132,255,.17),rgba(56,132,255,0) 70%);filter:blur(4px);animation:breathe 7s ease-in-out infinite}
+.logo{position:relative;z-index:1;width:clamp(180px,calc(100vh - 450px),400px);height:auto;object-fit:contain;filter:drop-shadow(0 16px 24px rgba(28,63,136,.16));animation:float 6.5s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-7px)}}@keyframes breathe{50%{opacity:.6;transform:scale(1.05)}}
+.title{margin:16px 0 24px;text-align:center;font-size:clamp(20px,2.4vw,24px);font-weight:700;letter-spacing:.3px;color:var(--ink)}
+form{display:flex;flex-direction:column;width:min(352px,100%);gap:12px}
+.field{position:relative;display:flex;align-items:center;gap:10px;height:48px;padding:0 14px;border:1px solid var(--line);border-radius:14px;background:var(--field);transition:border-color .18s var(--ease),background .18s var(--ease),box-shadow .18s var(--ease)}
+.field:hover{background:#f3f6fc}.field:focus-within{background:#fff;border-color:var(--accent);box-shadow:0 0 0 4px var(--ring),0 10px 22px -16px rgba(37,99,235,.55)}
+.field.invalid{border-color:#eaa79f;background:#fffafa;box-shadow:0 0 0 3px rgba(217,45,32,.07);animation:shake .42s var(--ease)}
+.field.invalid .ico{color:#d0736a}.field.invalid input::placeholder{color:#cf5a45}
+.field .ico{width:18px;height:18px;flex:none;color:#9aa3b5;transition:color .18s var(--ease),transform .18s var(--ease)}.field:focus-within .ico{color:var(--accent);transform:scale(1.04)}
+.field.invalid:focus-within .ico{color:#d0736a}.field.invalid:focus-within{border-color:#eaa79f;background:#fffafa;box-shadow:0 0 0 3px rgba(217,45,32,.07)}
+.field input{flex:1;min-width:0;height:100%;border:0;outline:none;background:none;font:inherit;color:var(--ink)}.field input::placeholder{color:#a9b0bf}
+.eye{display:grid;place-items:center;width:26px;height:26px;flex:none;padding:0;border:0;border-radius:8px;background:none;color:#9aa3b5;cursor:pointer;transition:color .16s,background .16s}.eye:hover{color:var(--ink-2);background:#eef1f7}.eye:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring)}.eye svg{width:17px;height:17px}
+.submit{position:relative;height:48px;margin-top:0;padding:0;overflow:hidden;cursor:pointer;border:0;border-radius:14px;color:#fff;font:inherit;font-weight:600;letter-spacing:.08em;background:linear-gradient(135deg,var(--accent-deep),var(--accent) 52%,var(--accent-2));background-size:170% 100%;box-shadow:0 10px 22px -12px rgba(30,58,138,.65),inset 0 1px 0 rgba(255,255,255,.18);transition:background-position .45s var(--ease),box-shadow .22s var(--ease),transform .14s var(--ease)}
+.submit:hover{background-position:100% 0;box-shadow:0 15px 30px -14px rgba(30,58,138,.72),inset 0 1px 0 rgba(255,255,255,.24)}.submit:active{transform:translateY(1px) scale(.996)}.submit:focus-visible{outline:none;box-shadow:0 0 0 4px var(--ring),0 15px 30px -14px rgba(30,58,138,.72)}.submit:disabled{cursor:default}
+.submit .label{display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:opacity .18s,visibility .18s}.submit .label svg{width:16px;height:16px;transition:transform .22s var(--ease)}.submit:hover .label svg{transform:translateX(3px)}
+.spinner{position:absolute;inset:0;display:none;align-items:center;justify-content:center;gap:9px;letter-spacing:.04em;font-weight:600}.spinner .ring{width:15px;height:15px;border-radius:50%;border:2px solid rgba(255,255,255,.32);border-top-color:#fff;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+form:has(#status.pending) .submit .label{opacity:0;visibility:hidden}form:has(#status.pending) .submit .spinner{display:flex}
+form:has(#status.pending) .field{opacity:.7}form:has(#status.pending) .eye{opacity:.5;pointer-events:none}
+.progress{position:absolute;left:0;right:0;bottom:0;height:2px;overflow:hidden;opacity:0;transition:opacity .2s}.progress b{display:block;height:100%;width:36%;transform:translateX(-100%);background:linear-gradient(90deg,transparent,rgba(255,255,255,.92),transparent)}
+form:has(#status.pending) .progress{opacity:1}form:has(#status.pending) .progress b{animation:slide 1.15s ease-in-out infinite}
+@keyframes slide{to{transform:translateX(280%)}}
+#status{margin:0;display:none}#status.show{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid transparent;border-radius:12px;font-size:13px;line-height:1.5;font-weight:500;animation:pop .26s var(--ease) both}
+#status.show::before{content:"";flex:none;width:16px;height:16px;margin-top:2px;background:currentColor;-webkit-mask:var(--ico) center/contain no-repeat;mask:var(--ico) center/contain no-repeat}
+#status.pending{display:none}
+#status.ok{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.3 14.2-4-4 1.4-1.4 2.6 2.6 5.2-5.2 1.4 1.4-6.6 6.6z'/%3E%3C/svg%3E");color:#0b7a4b;background:#ecfdf5;border-color:#c9efdd}
+#status.error{--ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z'/%3E%3C/svg%3E");color:#b42318;background:#fef3f2;border-color:#fbe0dd;animation:pop .26s var(--ease) both,shake .46s .02s var(--ease)}
+@keyframes pop{from{opacity:0;transform:translateY(-5px) scale(.99)}}@keyframes shake{10%,90%{transform:translateX(-1.5px)}30%,70%{transform:translateX(3px)}50%{transform:translateX(-3px)}}
+footer{padding:0 0 18px;text-align:center;font-size:13px;color:var(--muted)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}@media(prefers-color-scheme:dark){:root{color-scheme:light}}</style>
+<main class="login">
+<div class="hero">${mark}</div>
+<h1 class="title">${escapeHtml(title)}</h1>
+<form id="account-login" autocomplete="on" novalidate>
+<label class="field"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c1.5-3.6 4-5.4 7.2-5.4s5.7 1.8 7.2 5.4"/></svg><input id="account" placeholder="请输入账号" aria-label="账号" autocomplete="username" required maxlength="254" spellcheck="false"></label>
+<label class="field"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4.6" y="10.2" width="14.8" height="10" rx="3"/><path d="M8.2 10.2V7.8a3.8 3.8 0 0 1 7.6 0v2.4"/></svg><input id="password" type="password" placeholder="请输入密码" aria-label="密码" autocomplete="current-password" required maxlength="512"><button type="button" class="eye" id="password-eye" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2.6 12S6 5.6 12 5.6 21.4 12 21.4 12S18 18.4 12 18.4 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.9"/></svg></button></label>
+<button type="submit" id="login-button" class="submit"><span class="label">登录<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="M12.5 5.5 19 12l-6.5 6.5"/></svg></span><span class="spinner"><i class="ring"></i>正在登录…</span><i class="progress"><b></b></i></button>
+<p id="status" role="status" aria-live="polite"></p>
 </form>
 </main><footer></footer></html>`
 }
