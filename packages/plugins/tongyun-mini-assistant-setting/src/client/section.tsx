@@ -9,12 +9,12 @@
 
 import * as React from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import { EMPTY_CATALOG, expertPatch, fetchPanelCatalog, type PanelCatalog } from './catalog.js'
+import { EMPTY_CATALOG, fetchPanelCatalog, type PanelCatalog } from './catalog.js'
 import {
   BALL_SCALE_DEFAULT, BALL_SCALE_MAX, BALL_SCALE_MIN, PANEL_MODES, clampBallScale,
   evaluateWebModeAvailability, isPanelMode, readDefaultPanelMode, readWebModeConfig,
   writeDefaultPanelMode, writeWebModeConfig,
-  type PanelMode, type WebApproach, type WebModeConfig,
+  type PanelMode, type WebModeConfig,
 } from '../settings-contract.js'
 
 declare global {
@@ -112,33 +112,6 @@ function SettingsSelect(props: {
   )
 }
 
-function SettingsSegmented(props: {
-  readonly value: WebApproach
-  readonly disabled?: boolean
-  readonly onChange: (value: WebApproach) => void
-}): React.ReactElement {
-  const options: readonly { readonly value: WebApproach; readonly label: string }[] = [
-    { value: 'skill', label: '技能' },
-    { value: 'expert', label: '专家' },
-  ]
-  return (
-    <div className="tset-seg" role="group" aria-label="默认方式">
-      {options.map(option => (
-        <button
-          key={option.value}
-          className="tset-seg-item"
-          type="button"
-          data-active={option.value === props.value}
-          disabled={props.disabled}
-          onClick={() => props.onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 /** 目录一次读取；失败原因交给可用性判定逐条展示。 */
 async function loadCatalog(): Promise<PanelCatalog> {
   try {
@@ -146,7 +119,7 @@ async function loadCatalog(): Promise<PanelCatalog> {
   } catch (error) {
     return {
       ...EMPTY_CATALOG,
-      error: error instanceof Error ? error.message : '无法读取本地技能、专家与模型列表。',
+      error: error instanceof Error ? error.message : '无法读取本地技能与模型列表。',
     }
   }
 }
@@ -213,12 +186,8 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
     setWebConfig(writeWebModeConfig(window.localStorage, patch))
   }
   const skillOptions: SelectOption[] = [
-    { value: '', label: '未选择技能' },
+    { value: '', label: '不使用技能' },
     ...catalog.skills.map(skill => ({ value: skill.name, label: skill.label, note: '本地技能' })),
-  ]
-  const expertOptions: SelectOption[] = [
-    { value: '', label: '未选择专家' },
-    ...catalog.experts.map(expert => ({ value: expert.id, label: expert.label, note: '本地专家' })),
   ]
   const modelOptions: SelectOption[] = [
     { value: '', label: '未选择模型' },
@@ -317,49 +286,24 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
               <div className="tset-group">
                 <div className="tset-row">
                   <div className="tset-row-text">
-                    <div className="tset-row-title">默认方式</div>
-                    <div className="tset-row-desc">决定页面分析模式绑定本地技能还是本地专家</div>
+                    <div className="tset-row-title">
+                      分析技能
+                      <JumpLink label="去技能页" onClick={jumps.skills} />
+                    </div>
+                    <div className="tset-row-desc">可选：为页面分析预填固定流程；不选也能直接分析页面</div>
                   </div>
-                  <SettingsSegmented value={webConfig.approach} onChange={approach => patchWeb({ approach })} />
+                  <SettingsSelect
+                    value={webConfig.skillName}
+                    placeholder={catalog.loaded ? '不使用技能' : '正在读取本地技能…'}
+                    options={skillOptions}
+                    onChange={value => patchWeb({ skillName: value })}
+                  />
                 </div>
-
-                {webConfig.approach === 'skill' ? (
-                  <div className="tset-row">
-                    <div className="tset-row-text">
-                      <div className="tset-row-title">
-                        默认技能
-                        <JumpLink label="去技能页" onClick={jumps.skills} />
-                      </div>
-                      <div className="tset-row-desc">来自「专家 · 技能 · 连接器 → 本地技能」</div>
-                    </div>
-                    <SettingsSelect
-                      value={webConfig.skillName}
-                      placeholder={catalog.loaded ? '未选择技能' : '正在读取本地技能…'}
-                      options={skillOptions}
-                      onChange={value => patchWeb({ skillName: value })}
-                    />
-                  </div>
-                ) : (
-                  <div className="tset-row">
-                    <div className="tset-row-text">
-                      <div className="tset-row-title">
-                        默认专家
-                        <JumpLink label="去专家页" onClick={jumps.experts} />
-                      </div>
-                      <div className="tset-row-desc">来自「专家 · 技能 · 连接器 → 专家」的本地专家</div>
-                    </div>
-                    <SettingsSelect
-                      value={webConfig.expertId}
-                      placeholder={catalog.loaded ? '未选择专家' : '正在读取本地专家…'}
-                      options={expertOptions}
-                      onChange={value => patchWeb(expertPatch(value, catalog.experts))}
-                    />
-                  </div>
-                )}
 
                 <div className="tset-row">
                   <div className="tset-row-text">
                     <div className="tset-row-title">
+                      <span className="tset-required" aria-hidden="true">*</span>
                       多模态模型
                       <JumpLink label="去模型管理" onClick={jumps.models} />
                     </div>
@@ -377,25 +321,26 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
                 </div>
               </div>
 
-              <div className="tset-banner" data-state={availability.available ? 'ok' : 'bad'}>
-                {availability.available ? (
-                  <div>
-                    页面分析助手可用：
-                    {webConfig.approach === 'skill'
-                      ? `默认技能「${webConfig.skillName}」`
-                      : `默认专家「${webConfig.expertName || webConfig.expertId}」`}
-                    {' · '}
-                    多模态模型「{selectedModel?.label ?? webConfig.modelLabel}」
-                  </div>
-                ) : (
-                  <div>
-                    <div className="tset-banner-title">页面分析助手当前不可用</div>
-                    <ul>
-                      {availability.reasons.map(reason => <li key={reason}>{reason}</li>)}
-                    </ul>
-                  </div>
-                )}
-              </div>
+              {/* 目录还在读取时整块不渲染：先闪一下「不可用」再消失比不提示更糟。 */}
+              {availability.pending ? null : (
+                <div className="tset-banner" data-state={availability.available ? 'ok' : 'bad'}>
+                  {availability.available ? (
+                    <div>
+                      页面分析助手可用：
+                      {webConfig.skillName.length === 0 ? '未绑定技能' : `技能「${webConfig.skillName}」`}
+                      {' · '}
+                      多模态模型「{selectedModel?.label ?? webConfig.modelLabel}」
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="tset-banner-title">页面分析助手当前不可用</div>
+                      <ul>
+                        {availability.reasons.map(reason => <li key={reason}>{reason}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           ) : null}
         </>

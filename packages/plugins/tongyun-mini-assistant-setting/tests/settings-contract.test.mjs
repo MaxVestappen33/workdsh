@@ -17,7 +17,6 @@ function memoryStorage(initial = {}) {
 const catalog = {
   loaded: true,
   skills: [{ name: 'web-analyze', label: '页面分析' }],
-  experts: [{ id: 'web-expert', label: '页面分析专家' }],
   models: [
     { key: 'market:1', label: '视觉模型', multimodal: true },
     { key: 'market:2', label: '文本模型', multimodal: false },
@@ -45,21 +44,29 @@ test('悬浮球设置页与悬浮面板使用同一组存储键', () => {
   const storage = memoryStorage()
   writeDefaultPanelMode(storage, 'assistant')
   assert.equal(storage.getItem('workdsh.tongyun-mini.defaultPanelMode'), 'assistant')
-  writeWebModeConfig(storage, { approach: 'expert', expertId: 'web-expert' })
-  assert.equal(JSON.parse(storage.getItem('workdsh.tongyun-mini.webMode')).expertId, 'web-expert')
+  writeWebModeConfig(storage, { skillName: 'web-analyze' })
+  assert.equal(JSON.parse(storage.getItem('workdsh.tongyun-mini.webMode')).skillName, 'web-analyze')
 })
 
 test('页面分析配置可读写，损坏内容回退空配置', () => {
   const storage = memoryStorage()
   assert.deepEqual(readWebModeConfig(storage), EMPTY_WEB_MODE_CONFIG)
   const written = writeWebModeConfig(storage, {
-    approach: 'expert', expertId: 'web-expert', expertName: '页面分析专家', modelKey: 'market:1',
+    skillName: 'web-analyze', modelKey: 'market:1', modelLabel: '视觉模型',
   })
-  assert.equal(written.approach, 'expert')
+  assert.equal(written.skillName, 'web-analyze')
   assert.deepEqual(readWebModeConfig(storage), written)
   storage.setItem('workdsh.tongyun-mini.webMode', '{not json')
   assert.deepEqual(readWebModeConfig(storage), EMPTY_WEB_MODE_CONFIG)
   assert.deepEqual(parseWebModeConfig({ approach: 'whatever', skillName: 7 }), EMPTY_WEB_MODE_CONFIG)
+})
+
+test('旧版 expert 配置迁移后只保留技能与模型', () => {
+  const migrated = parseWebModeConfig({
+    approach: 'expert', expertId: 'web-expert', expertName: '页面分析专家',
+    skillName: 'web-analyze', modelKey: 'market:1', modelLabel: '视觉模型',
+  })
+  assert.deepEqual(migrated, { skillName: 'web-analyze', modelKey: 'market:1', modelLabel: '视觉模型' })
 })
 
 test('配置齐全且模型支持多模态时可用', () => {
@@ -80,30 +87,20 @@ test('所选模型不支持多模态时不可用', () => {
   assert.match(result.reasons[0], /不支持多模态/u)
 })
 
-test('未选择默认技能或默认专家时分别给出原因', () => {
-  const noSkill = evaluateWebModeAvailability({ ...readyConfig, skillName: '' }, catalog)
-  assert.equal(noSkill.available, false)
-  assert.match(noSkill.reasons[0], /未选择默认技能/u)
-  const noExpert = evaluateWebModeAvailability({ ...readyConfig, skillName: '', approach: 'expert' }, catalog)
-  assert.equal(noExpert.available, false)
-  assert.match(noExpert.reasons[0], /未选择默认专家/u)
-})
-
-test('专家模式配置齐全时可用', () => {
-  const result = evaluateWebModeAvailability(
-    { ...readyConfig, skillName: '', approach: 'expert', expertId: 'web-expert' },
-    catalog,
-  )
+test('未选择技能不影响可用性，技能是可选增强', () => {
+  const result = evaluateWebModeAvailability({ ...readyConfig, skillName: '' }, catalog)
   assert.equal(result.available, true)
+  assert.deepEqual(result.reasons, [])
 })
 
-test('目录读取失败或仍在读取时不误判为缺配置', () => {
+test('目录读取失败时不误判为缺配置，读取中保持未定', () => {
   const failed = evaluateWebModeAvailability(readyConfig, { ...catalog, loaded: false, error: '连接超时' })
   assert.equal(failed.available, false)
   assert.match(failed.reasons[0], /连接超时/u)
   const pending = evaluateWebModeAvailability(readyConfig, { ...catalog, loaded: false })
-  assert.equal(pending.available, false)
-  assert.match(pending.reasons[0], /正在读取/u)
+  assert.equal(pending.pending, true)
+  assert.equal(pending.available, true)
+  assert.deepEqual(pending.reasons, [])
 })
 
 test('配置项已不在本机列表中时提示重新选择', () => {

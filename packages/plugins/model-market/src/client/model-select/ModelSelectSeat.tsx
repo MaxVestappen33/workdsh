@@ -13,6 +13,7 @@ import {
   AUTO_ENTRY, TIERS, busyOf, fallbackDescription, familyOf, formatMultiplier, monogramOf, presentationOf,
   type TierDefinition,
 } from './meta.js';
+import { ensureMultimodalIndex, type MultimodalIndex } from './multimodal.js';
 import { modelSelectCss } from './styles.js';
 
 /** 会话座位注入面 + 座位自身 owner props。 */
@@ -108,6 +109,51 @@ function effortName(model: CatalogModel, effort: string | undefined): string {
   return model.reasoning?.efforts.find(level => level.id === effort)?.name ?? effort;
 }
 
+/* ---------------------------------------------------------------- 页面分析模式 */
+
+/** 悬浮面板在 html 上打 `data-workdsh-panel-mode`，web 即页面分析模式。 */
+const PANEL_MODE_ATTRIBUTE = 'data-workdsh-panel-mode';
+/** 页面分析模式下档位与文本模型的统一提示。 */
+const WEB_MODE_PICK_HINT = '页面分析需要选择支持图片输入的模型';
+
+function readPanelMode(): string {
+  return document.documentElement.getAttribute(PANEL_MODE_ATTRIBUTE) ?? '';
+}
+
+/** 跟随面板模式属性变化：面板里切换模式时，选择器要立刻改变可选范围。 */
+function usePanelMode(): string {
+  const [mode, setMode] = useState(readPanelMode);
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = (): void => setMode(current => {
+      const next = readPanelMode();
+      return current === next ? current : next;
+    });
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: [PANEL_MODE_ATTRIBUTE] });
+    return () => observer.disconnect();
+  }, []);
+  return mode;
+}
+
+/**
+ * 多模态判定表：只在页面分析模式下拉取（内部已有缓存）。
+ * 拉不到时保持 undefined，行与档位都不做限制，避免选择器整体点不动。
+ */
+function useMultimodalIndex(active: boolean): MultimodalIndex | undefined {
+  const [index, setIndex] = useState<MultimodalIndex | undefined>(undefined);
+  useEffect(() => {
+    if (!active) return undefined;
+    let live = true;
+    void ensureMultimodalIndex().then((value) => {
+      if (live && value !== undefined) setIndex(value);
+    });
+    return () => { live = false; };
+  }, [active]);
+  return index;
+}
+
 /* ---------------------------------------------------------------- 主体 */
 
 /** 授权状态表键：provider 与模型标识用不可见分隔符拼接，避免拼接歧义。 */
@@ -122,6 +168,10 @@ export function ModelSelectSeat(props: ModelSelectSeatProps) {
   /** 市场模型授权状态：只用来隐藏未授权市场模型；自建模型恒为 authorized，不受影响。 */
   const market = useMemo(() => createModelMarketClient(), []);
   const [authStates, setAuthStates] = useState<Readonly<Record<string, ModelAuthorizationState>>>({});
+
+  /** 页面分析模式：必须选多模态模型，其它模式不做任何限制。 */
+  const webMode = usePanelMode() === 'web';
+  const multimodal = useMultimodalIndex(webMode);
 
   const state = useSyncExternalStore(
     useCallback(notify => directory.subscribe(notify), [directory]),
@@ -560,19 +610,22 @@ export function ModelSelectSeat(props: ModelSelectSeatProps) {
                 const meta = presentationOf(model.id);
                 const selected = sameSelection(state.current, selectionOf(group, model));
                 const pending = state.pending !== null && state.pending.provider === group.id && state.pending.model === model.id;
+                // 页面分析模式：判定表明确说不支持图片输入的模型才置灰；结论未知一律放行。
+                const imageUnsupported = webMode && multimodal?.supports(group.id, model.id) === false;
                 return (
                   <button
                     key={model.id}
                     type="button"
-                    className={`wd-ms-row${selected ? ' is-selected' : ''}${pending ? ' is-busy' : ''}`}
+                    className={`wd-ms-row${selected ? ' is-selected' : ''}${pending ? ' is-busy' : ''}${imageUnsupported ? ' is-blocked' : ''}`}
                     data-selected={selected ? 'true' : undefined}
                     data-hover-row="true"
-                    disabled={state.pending !== null}
+                    disabled={state.pending !== null || imageUnsupported}
                     onClick={() => void chooseModel(group, model)}
                     onMouseEnter={event => showDetail({ kind: 'model', provider: group.id, model: model.id }, event.currentTarget)}
                   >
                     <span className="wd-ms-model-glyph" data-family={familyOf(model.id)}>{monogramOf(model.name, model.id)}</span>
                     <span className="wd-ms-name">{model.name}</span>
+                    {imageUnsupported ? <span className="wd-ms-tag" data-tone="gray">不支持图片输入</span> : null}
                     {meta.tag ? <span className="wd-ms-tag" data-tone={meta.tag.tone}>{meta.tag.text}</span> : null}
                     <span className="wd-ms-mult">{formatMultiplier(meta.multiplier)}</span>
                     {/* 勾选列固定在最右侧并始终占位：标签、徽标、勾选都不再影响倍率列对齐。 */}
@@ -640,6 +693,7 @@ export function ModelSelectSeat(props: ModelSelectSeatProps) {
             aria-checked={false}
             aria-disabled="true"
             data-hover-row="true"
+            onClick={webMode ? () => setError(WEB_MODE_PICK_HINT) : undefined}
             onMouseEnter={event => showDetail({ kind: 'auto' }, event.currentTarget)}
             onFocus={event => showDetail({ kind: 'auto' }, event.currentTarget)}
             onBlur={hideAside}
@@ -658,6 +712,7 @@ export function ModelSelectSeat(props: ModelSelectSeatProps) {
               className="wd-ms-row is-static"
               aria-disabled="true"
               data-hover-row="true"
+              onClick={webMode ? () => setError(WEB_MODE_PICK_HINT) : undefined}
               onMouseEnter={event => showDetail({ kind: 'tier', id: item.id }, event.currentTarget)}
               onFocus={event => showDetail({ kind: 'tier', id: item.id }, event.currentTarget)}
               onBlur={hideAside}
@@ -670,6 +725,8 @@ export function ModelSelectSeat(props: ModelSelectSeatProps) {
             </button>
           ))}
         </div>
+        {/* 页面分析模式：档位不可用，只有支持图片输入的模型能选，这里先说明原因。 */}
+        {webMode ? <p className="wd-ms-web-note" role="note">{WEB_MODE_PICK_HINT}</p> : null}
         {auto ? <p className="wd-ms-auto-desc">{AUTO_ENTRY.inline}</p> : catalogPanel}
       </div>
     </div>

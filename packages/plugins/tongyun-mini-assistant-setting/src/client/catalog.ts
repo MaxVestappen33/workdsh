@@ -1,12 +1,11 @@
 /**
- * 悬浮面板模式需要的目录数据：本地技能、本地专家、本机已安装模型。
+ * 悬浮面板模式需要的目录数据：本地技能与本机已安装模型。
  * 只走各插件已经公开的同源 HTTP 端点，不跨插件引用实现。
  */
 
 import type { WebModeCatalogView } from '../settings-contract.js'
 
 const SKILLS_PATH = '/api/workdsh-skills'
-const EXPERTS_PATH = '/api/workdsh-experts'
 const MODELS_PATH = '/api/workdsh-model-market'
 const TIMEOUT_MS = 20_000
 
@@ -21,7 +20,6 @@ export interface PanelCatalog extends WebModeCatalogView {
 export const EMPTY_CATALOG: PanelCatalog = {
   loaded: false,
   skills: [],
-  experts: [],
   models: [],
 }
 
@@ -77,21 +75,6 @@ function parseSkills(value: unknown): PanelCatalog['skills'] {
     if (item.state !== 'enabled') continue
     const title = text(item.title)
     rows.push({ name, label: title.length > 0 ? title : name })
-  }
-  return rows
-}
-
-function parseExperts(value: unknown): PanelCatalog['experts'] {
-  const items = isRecord(value) && Array.isArray(value.items) ? value.items : []
-  const rows: PanelCatalog['experts'][number][] = []
-  for (const item of items) {
-    if (!isRecord(item)) continue
-    const id = text(item.id)
-    if (id.length === 0) continue
-    if (item.canUse === false) continue
-    const display = text(item.displayName)
-    const name = text(item.name)
-    rows.push({ id, label: display.length > 0 ? display : (name.length > 0 ? name : id) })
   }
   return rows
 }
@@ -154,13 +137,12 @@ function orderModels(rows: PanelCatalog['models'][number][]): PanelCatalog['mode
  * 但会把失败原因上抛给可用性判定，避免把「读不到」误判成「没配置」。
  */
 export async function fetchPanelCatalog(signal?: AbortSignal): Promise<PanelCatalog> {
-  const [skills, experts, market, custom] = await Promise.allSettled([
+  const [skills, market, custom] = await Promise.allSettled([
     call<unknown>(SKILLS_PATH, 'list', {}, signal),
-    call<unknown>(EXPERTS_PATH, 'list', {}, signal),
     call<unknown>(MODELS_PATH, 'list', { pageNo: 1, pageSize: 200 }, signal),
     call<unknown>(MODELS_PATH, 'custom-list', {}, signal),
   ])
-  const failures = [skills, experts, market, custom]
+  const failures = [skills, market, custom]
     .map(result => (result.status === 'rejected' ? messageOf(result.reason) : ''))
     .filter(message => message.length > 0)
   const models = orderModels([
@@ -171,16 +153,6 @@ export async function fetchPanelCatalog(signal?: AbortSignal): Promise<PanelCata
     loaded: failures.length === 0,
     ...(failures.length === 0 ? {} : { error: failures[0] }),
     skills: skills.status === 'fulfilled' ? parseSkills(skills.value) : [],
-    experts: experts.status === 'fulfilled' ? parseExperts(experts.value) : [],
     models,
   }
-}
-
-/** 没有选择任何专家时清空绑定，避免把上一次的专家带到新配置。 */
-export function expertPatch(expertId: string, experts: PanelCatalog['experts']): {
-  expertId: string
-  expertName: string
-} {
-  const found = experts.find(expert => expert.id === expertId)
-  return { expertId, expertName: found?.label ?? '' }
 }

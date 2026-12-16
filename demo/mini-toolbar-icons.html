@@ -1,0 +1,1288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>警务助手悬浮面板 · 顶部图标重设计</title>
+<style>
+/* ============================================================
+   1. 页面基础
+   ============================================================ */
+:root {
+  --ink: #16181d;
+  --ink-2: #4b5262;
+  --muted: #8b92a0;
+  --line: #e8eaf0;
+  --blue: #2f6bff;
+  --blue-soft: #eef3ff;
+  --tip-bg: #1e1f26;
+  --pin-on: #2f6bff;
+  --isw: 1.9;
+}
+body[data-weight="thin"] { --isw: 1.55; }
+body[data-weight="bold"] { --isw: 2.2; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(900px 420px at 10% -8%, #e5edff 0%, rgba(229, 237, 255, 0) 62%),
+    radial-gradient(780px 400px at 98% 0%, #f6e9ff 0%, rgba(246, 233, 255, 0) 58%),
+    #f4f5f9;
+}
+.page { max-width: 1200px; margin: 0 auto; padding: 42px 30px 72px; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* ============================================================
+   2. 页头与说明
+   ============================================================ */
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 4px 10px; border-radius: 999px;
+  background: #fff; border: 1px solid #e6e9f1;
+  color: #5b6478; font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+}
+.eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); display: block; }
+h1 { margin: 16px 0 10px; font-size: 27px; line-height: 1.28; letter-spacing: -.01em; }
+.lede { margin: 0; max-width: 780px; font-size: 13.5px; line-height: 1.75; color: #626b7c; }
+.lede b { color: #2c3242; font-weight: 600; }
+
+.intro {
+  display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px;
+  margin-top: 26px;
+}
+.panel {
+  padding: 18px 20px 16px;
+  border: 1px solid #e9ebf2; border-radius: 16px;
+  background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(8px);
+}
+.panel h2 {
+  margin: 0 0 10px; font-size: 12px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: #8b92a0;
+}
+.panel ol, .panel ul { margin: 0; padding-left: 18px; }
+.panel li { font-size: 12.8px; line-height: 1.72; color: #4a5263; }
+.panel li + li { margin-top: 5px; }
+.panel li b { color: #1d2130; font-weight: 600; }
+
+.controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+  margin: 24px 0 18px;
+}
+.switch {
+  display: inline-flex; align-items: center; gap: 9px;
+  height: 34px; padding: 0 14px 0 8px;
+  border: 1px solid #dfe3ec; border-radius: 999px;
+  background: #fff; color: #333a4a;
+  font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+  box-shadow: 0 1px 2px rgba(20, 26, 48, .04);
+  transition: border-color .15s, box-shadow .15s;
+}
+.switch:hover { border-color: #c8d3e8; box-shadow: 0 4px 12px -6px rgba(20, 26, 48, .25); }
+.switch .track {
+  position: relative; width: 30px; height: 18px; border-radius: 999px;
+  background: #e3e7ef; transition: background .16s;
+}
+.switch .track::after {
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 14px; height: 14px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px rgba(20, 26, 48, .3);
+  transition: transform .16s;
+}
+.switch[data-on="true"] .track { background: var(--blue); }
+.switch[data-on="true"] .track::after { transform: translateX(12px); }
+.controls .hint { font-size: 12px; color: #8b92a0; }
+
+/* ============================================================
+   2.1 图标方案选择器
+   ============================================================ */
+.picker {
+  margin: 4px 0 22px; padding: 16px 18px;
+  border: 1px solid #e9ebf2; border-radius: 16px; background: #fff;
+  box-shadow: 0 18px 40px -34px rgba(20, 26, 48, .5);
+}
+.picker-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.picker-head h2 { margin: 0; font-size: 13px; font-weight: 650; color: #232936; }
+.picker-head p { margin: 0; font-size: 11.5px; color: #8b92a0; }
+.weight { display: inline-flex; margin-left: auto; padding: 2px; border-radius: 999px; background: #f2f3f7; }
+.weight button {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 999px;
+  background: transparent; color: #6b7280; font: inherit; font-size: 11.5px; cursor: pointer;
+}
+.weight button[data-active="true"] { background: #fff; color: #1b1e27; box-shadow: 0 1px 3px rgba(20, 26, 48, .16); }
+.picker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.pick-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pick-label { font-size: 11px; color: #98a0ad; }
+.pick {
+  display: flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 10px;
+  border: 1px solid #e6e9f1; border-radius: 9px; background: #fff;
+  color: #3c4250; font: inherit; font-size: 11.5px; cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.pick .i { width: 17px; height: 17px; color: #4b5263; }
+.pick:hover { border-color: #cfd9ee; background: #f8fafd; }
+.pick[data-active="true"] { border-color: var(--blue); background: #f2f6ff; color: #1d3f9e; }
+.pick[data-active="true"] .i { color: var(--blue); }
+
+/* ============================================================
+   3. 方案卡片
+   ============================================================ */
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.card {
+  display: flex; flex-direction: column; gap: 14px;
+  padding: 20px 20px 22px;
+  border: 1px solid #e9ebf2; border-radius: 22px;
+  background: #fff;
+  box-shadow: 0 24px 48px -38px rgba(20, 26, 48, .5);
+  min-width: 0;
+}
+.card-head { display: flex; align-items: flex-start; gap: 11px; }
+.letter {
+  display: grid; place-items: center; flex: none;
+  width: 26px; height: 26px; margin-top: 1px;
+  border-radius: 8px; background: #f0f3f9; color: #545d6f;
+  font-size: 12px; font-weight: 700;
+}
+.card-head h3 { margin: 0; font-size: 15.5px; font-weight: 650; letter-spacing: -.01em; }
+.card-head h3 em {
+  margin-left: 6px; font-style: normal; font-size: 11.5px; font-weight: 500;
+  color: #8b92a0;
+}
+.card-head p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.62; color: #6b7383; }
+.rec {
+  margin-left: auto; flex: none;
+  padding: 3px 8px; border-radius: 999px;
+  background: var(--blue-soft); color: var(--blue);
+  font-size: 10.5px; font-weight: 600; letter-spacing: .02em;
+}
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -4px; }
+.tags span {
+  padding: 3px 8px; border-radius: 6px;
+  background: #f5f6fa; color: #6b7383;
+  font-size: 11px; line-height: 1.3;
+}
+.stage {
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 2px 0;
+}
+.bullets { margin: 0; padding: 0 2px; list-style: none; }
+.bullets li {
+  position: relative; padding-left: 13px;
+  font-size: 12px; line-height: 1.68; color: #6b7383;
+}
+.bullets li + li { margin-top: 3px; }
+.bullets li::before {
+  content: ""; position: absolute; left: 2px; top: 8px;
+  width: 4px; height: 4px; border-radius: 50%; background: #c2c8d4;
+}
+
+/* ============================================================
+   4. 模拟窗口（真实默认 500 × 500，最小宽度 400）
+   ============================================================ */
+.mock {
+  position: relative; container-type: inline-size;
+  display: flex; flex-direction: column;
+  width: 500px; max-width: 100%; height: 500px;
+  border-radius: 24px;
+  background: #fff;
+  box-shadow:
+    0 30px 60px -32px rgba(22, 26, 45, .5),
+    0 2px 8px rgba(22, 26, 45, .07);
+  overflow: hidden;
+  transition: width .22s ease;
+  font-size: 13px;
+}
+.mini-head {
+  position: relative; z-index: 20; flex: none;
+  display: flex; align-items: center;
+  height: 40px; padding: 0 12px;
+}
+.bar { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.grp { display: flex; flex: none; align-items: center; gap: 6px; }
+.grp.right { margin-left: auto; }
+/* 品牌在左右两组之间的剩余空间里居中，避免和模式胶囊贴在一起 */
+.brand {
+  position: relative;
+  display: flex; flex: 1 1 auto; align-items: center; justify-content: center;
+  min-width: 0; height: 24px; overflow: hidden;
+  color: #18181b; font-size: 13px; font-weight: 600; line-height: 1.2;
+  white-space: nowrap; pointer-events: none;
+}
+.brand-inner {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  max-width: 100%; min-width: 0;
+}
+.brand .logo { width: 20px; height: 20px; flex: none; display: block; }
+.brand-text { overflow: hidden; text-overflow: ellipsis; }
+
+.mini-body {
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 8px 16px 0;
+}
+.bubble-user {
+  align-self: flex-end; max-width: 80%;
+  padding: 9px 12px;
+  border-radius: 16px 16px 4px 16px;
+  background: #eef1f7; color: #22252c;
+  font-size: 12.5px; line-height: 1.5;
+}
+.lines { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.lines i { display: block; height: 9px; border-radius: 5px; background: #f2f4f8; }
+.lines i:nth-child(1) { width: 82%; }
+.lines i:nth-child(2) { width: 93%; }
+.lines i:nth-child(3) { width: 64%; }
+.lines i:nth-child(4) { width: 74%; }
+.composer {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  margin: 10px 12px 12px; padding: 8px 9px 8px 12px;
+  border: 1px solid #e8ebf2; border-radius: 16px; background: #fff;
+}
+.composer .ph { flex: 1; color: #a3a9b4; font-size: 12.5px; }
+.send {
+  display: grid; place-items: center; flex: none;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--blue); color: #fff;
+  box-shadow: 0 4px 10px -3px rgba(47, 107, 255, .55);
+}
+.toast {
+  position: absolute; left: 50%; bottom: 74px; z-index: 80;
+  padding: 6px 12px; border-radius: 999px;
+  background: rgba(24, 26, 34, .9); color: #fff;
+  font-size: 11.5px; line-height: 1.3; white-space: nowrap;
+  opacity: 0; transform: translate(-50%, 6px);
+  transition: opacity .18s ease, transform .18s ease;
+  pointer-events: none;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ============================================================
+   5. 工具条通用部件
+   ============================================================ */
+.ibtn {
+  position: relative;
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 7px; background: transparent;
+  color: #4b5563; cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+.ibtn .i { width: 18px; height: 18px; }
+/* 工具条图标统一：外层 svg 18px，内部 use 16px（见 icon 生成函数） */
+.ibtn .i-lg { width: 18px; height: 18px; }
+/* 新建任务：参考图里的气泡加号，无底色 */
+.ibtn.new { background: transparent; }
+.ibtn:hover { background: rgba(17, 20, 28, .06); color: #111114; }
+.ibtn[data-active="true"] { background: rgba(47, 107, 255, .12); color: var(--blue); }
+/* 置顶：未置顶斜放灰色线框图钉，置顶后换成正放实心绿色图钉 */
+.ibtn .pin-off { display: block; fill: currentColor; stroke: none; }
+.ibtn .pin-on { display: none; fill: currentColor; stroke: none; }
+.ibtn[data-act="pin"][data-active="true"] { background: transparent; color: var(--pin-on); }
+.ibtn[data-act="pin"][data-active="true"] .pin-off { display: none; }
+.ibtn[data-act="pin"][data-active="true"] .pin-on { display: block; }
+.ibtn[data-act="pin"][data-active="true"]:hover { background: rgba(47, 107, 255, .1); color: var(--pin-on); }
+/* 所有线性图标共用描边参数，粗细由 --isw 统一控制 */
+.i {
+  display: block; flex: none; width: 16px; height: 16px;
+  fill: none; stroke: currentColor; stroke-width: var(--isw);
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.logo { display: block; }
+
+.tip {
+  position: absolute; top: calc(100% + 8px); left: 50%; z-index: 60;
+  padding: 5px 9px; border-radius: 8px;
+  background: var(--tip-bg); color: #fff;
+  font-size: 11.5px; font-weight: 400; line-height: 1.2; white-space: nowrap;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translate(-50%, -3px);
+  transition: opacity .13s ease, transform .13s ease, visibility .13s;
+}
+.tip::before {
+  content: ""; position: absolute; top: -3px; left: 50%;
+  width: 6px; height: 6px; border-radius: 1px; background: var(--tip-bg);
+  transform: translateX(-50%) rotate(45deg);
+}
+.ibtn:hover .tip, .ibtn:focus-visible .tip, .sbtn:hover .tip, .mode-chip:hover .tip {
+  opacity: 1; visibility: visible; transform: translate(-50%, 0);
+}
+.grp.right .tip { left: auto; right: -2px; transform: translateY(-3px); }
+.grp.right .tip::before { left: auto; right: 12px; transform: rotate(45deg); }
+.grp.right .ibtn:hover .tip { transform: translateY(0); }
+
+/* 模式触发器 */
+.mode-wrap { position: relative; flex: none; }
+.mode-chip {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 7px 0 6px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: #3c4250; font: inherit; font-size: 12px; font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+  transition: background .14s, color .14s, border-color .14s, box-shadow .14s;
+}
+.mode-chip > .i { width: 15px; height: 15px; opacity: .45; stroke-width: 2.6; }
+.glyph-stack { display: inline-flex; align-items: center; }
+.glyph-stack > span { display: none; }
+.glyph-stack .i { width: 16px; height: 16px; opacity: 1; }
+.mode-label { line-height: 1; }
+.mock[data-mode="assistant"] .glyph-stack > span[data-glyph="assistant"],
+.mock[data-mode="task"] .glyph-stack > span[data-glyph="task"],
+.mock[data-mode="web"] .glyph-stack > span[data-glyph="web"] { display: inline-flex; }
+/* 任务列表仅在任务面板出现（与现网一致） */
+.mock:not([data-mode="task"]) .ibtn[data-act="drawer"] { display: none; }
+
+/* ============================================================
+   6. 下拉菜单通用
+   ============================================================ */
+.menu {
+  position: absolute; top: calc(100% + 8px); right: 0; left: auto; z-index: 70;
+  width: 278px; padding: 6px;
+  border: 1px solid #e9ebf1; border-radius: 14px; background: #fff;
+  box-shadow: 0 24px 48px -20px rgba(20, 26, 48, .38), 0 2px 6px rgba(20, 26, 48, .05);
+  opacity: 0; visibility: hidden;
+  transform: translateY(-4px) scale(.985); transform-origin: top right;
+  transition: opacity .15s ease, transform .15s ease, visibility .15s;
+}
+.mock[data-open-menu="true"] .menu { opacity: 1; visibility: visible; transform: none; }
+.menu-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px 6px;
+  color: #a2a8b3; font-size: 11px;
+}
+.menu-hint { font-size: 10px; color: #aeb4bf; }
+.menu-item {
+  position: relative;
+  display: flex; align-items: flex-start; gap: 9px;
+  width: 100%; padding: 8px;
+  border: 0; border-radius: 10px; background: transparent;
+  font: inherit; text-align: left; cursor: pointer;
+  transition: background .12s ease;
+}
+.menu-item:hover { background: #f5f6f9; }
+.menu-item:disabled { opacity: .5; cursor: not-allowed; }
+.glyph {
+  display: grid; place-items: center; flex: none;
+  width: 30px; height: 30px;
+  border-radius: 9px; background: #f4f5f8; color: #545b69;
+  transition: background .12s, color .12s, box-shadow .12s;
+}
+.glyph .i { width: 17px; height: 17px; }
+.m-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.m-name {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; line-height: 1.3; color: #17181c;
+}
+.m-desc { font-size: 11.5px; line-height: 1.45; color: #8b9099; }
+.badge {
+  display: none; align-items: center; height: 16px; padding: 0 5px;
+  border-radius: 4px; background: #e9f0ff; color: var(--blue);
+  font-size: 10px; font-weight: 500; line-height: 1;
+}
+.menu-item[data-active="true"] .badge { display: inline-flex; }
+.check { display: none; flex: none; align-self: center; width: 16px; height: 16px; margin-left: auto; color: var(--blue); }
+.menu-item[data-active="true"] .check { display: block; }
+.menu-foot {
+  margin-top: 4px; padding: 8px 9px 3px;
+  border-top: 1px solid #f1f3f7;
+  font-size: 10.5px; line-height: 1.4; color: #a5abb6;
+}
+
+/* ============================================================
+   7. 方案 A：极简线框
+   ============================================================ */
+.vA .mode-chip { background: #f3f4f7; color: #3c4250; }
+.vA .mode-chip:hover { background: #eceef3; }
+.vA .mode-chip .i { color: #6b7280; }
+.vA .mode-label { font-size: 11.5px; }
+.mock.vA[data-open-menu="true"] .mode-chip { background: #e9ecf2; }
+.vA .menu { width: 272px; }
+.vA .menu-item[data-active="true"] { background: #f4f6fb; }
+.vA .menu-item[data-active="true"] .glyph { background: #fff; color: var(--blue); box-shadow: 0 1px 3px rgba(20, 26, 48, .1); }
+
+/* ============================================================
+   8. 方案 B：胶囊分段
+   ============================================================ */
+.vB .seg {
+  display: flex; align-items: center; gap: 2px;
+  flex: none; padding: 2px;
+  border-radius: 999px; background: #f2f3f7;
+}
+.sbtn {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 24px; padding: 0;
+  border: 0; border-radius: 999px; background: transparent;
+  color: #6b7280; cursor: pointer;
+  transition: background .14s, color .14s, box-shadow .14s;
+}
+.sbtn .i { width: 16px; height: 16px; }
+.sbtn:hover { background: rgba(255, 255, 255, .72); color: #22252c; }
+.vB[data-mode="assistant"] .sbtn[data-pick="assistant"],
+.vB[data-mode="task"] .sbtn[data-pick="task"],
+.vB[data-mode="web"] .sbtn[data-pick="web"] {
+  background: #fff; color: var(--blue);
+  box-shadow: 0 1px 3px rgba(20, 26, 48, .16), 0 0 0 .5px rgba(20, 26, 48, .03);
+}
+.vB .brand { font-size: 12.5px; }
+.vB .brand .logo { width: 18px; height: 18px; }
+.tip.rich { width: 168px; padding: 7px 9px; white-space: normal; text-align: left; }
+.tip.rich b { display: block; font-size: 11.5px; font-weight: 600; }
+.tip.rich i { display: block; margin-top: 2px; font-style: normal; font-size: 10.5px; line-height: 1.45; color: #c8ccd6; }
+
+/* ============================================================
+   9. 方案 C：品牌蓝语义（推荐）
+   ============================================================ */
+.vC .ibtn { border-radius: 8px; }
+.vC .ibtn:hover { background: #f1f3f8; }
+.vC .mode-chip {
+  padding: 0 6px 0 6px;
+  border: 1px solid #e6eaf3; background: #f4f6fb; color: #2a3a5c;
+  box-shadow: 0 1px 2px rgba(20, 26, 48, .03);
+}
+.vC .mode-chip .i { color: var(--blue); }
+.vC .glyph-stack .i { color: var(--blue); }
+.vC .mode-chip:hover { border-color: #cfdcf7; background: #eef3fd; }
+.mock.vC[data-open-menu="true"] .mode-chip {
+  border-color: var(--blue); background: var(--blue); color: #fff;
+  box-shadow: 0 7px 16px -7px rgba(47, 107, 255, .75);
+}
+.mock.vC[data-open-menu="true"] .mode-chip .i,
+.mock.vC[data-open-menu="true"] .glyph-stack .i { color: #fff; opacity: 1; }
+.mock.vC[data-open-menu="true"] .mode-chip .i:last-child { opacity: .8; }
+.vC .menu { width: 286px; border-radius: 16px; padding: 6px; }
+.vC .menu-head { padding: 6px 9px 7px; color: #98a0ad; }
+.vC .menu-hint {
+  padding: 1px 6px; border-radius: 999px;
+  background: #f2f5fa; color: #7d8595;
+  font-size: 10px;
+}
+.vC .menu-item { padding: 9px; border-radius: 11px; }
+.vC .menu-item:hover { background: #f6f8fc; }
+.vC .glyph { width: 32px; height: 32px; border-radius: 10px; }
+.vC .menu-item[data-pick="assistant"] .glyph { background: #eaf1ff; color: #2f6bff; }
+.vC .menu-item[data-pick="task"] .glyph { background: #eaf1ff; color: #2f6bff; }
+.vC .menu-item[data-pick="web"] .glyph { background: #eaf1ff; color: #2f6bff; }
+.vC .menu-item[data-active="true"] { background: #f2f6ff; }
+.vC .menu-item[data-active="true"] .glyph { background: #fff; box-shadow: inset 0 0 0 1px rgba(47, 107, 255, .28); }
+.vC .m-desc { color: #838b99; }
+
+/* ============================================================
+   10. 方案 D：玻璃悬浮胶囊
+   ============================================================ */
+.vD { background: #fbfcfe; }
+.vD .mini-head {
+  padding: 0 8px;
+  background: linear-gradient(112deg, rgba(230, 238, 255, .95) 0%, rgba(243, 235, 255, .8) 52%, rgba(229, 245, 255, .9) 100%);
+}
+.glass {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; height: 34px; padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .92);
+  background: rgba(255, 255, 255, .7);
+  box-shadow:
+    0 8px 20px -14px rgba(20, 26, 48, .5),
+    0 1px 0 rgba(255, 255, 255, .9) inset;
+  backdrop-filter: blur(16px) saturate(1.8);
+  -webkit-backdrop-filter: blur(16px) saturate(1.8);
+}
+.vD .glass { position: relative; }
+.vD .ibtn { width: 26px; height: 26px; border-radius: 999px; }
+.vD .ibtn:hover { background: rgba(17, 20, 28, .07); }
+.vD .brand { font-size: 12px; }
+.vD .brand-inner {
+  height: 24px; padding: 0 8px; gap: 5px;
+  border-radius: 999px; background: #fff;
+  box-shadow: 0 1px 2px rgba(20, 26, 48, .09);
+}
+.vD .brand .logo { width: 17px; height: 17px; }
+.vD .mode-chip { border-radius: 999px; }
+.vD .mode-chip:hover { background: rgba(17, 20, 28, .05); }
+.vD .mini-body { background: linear-gradient(180deg, #f7f9fd 0%, #fff 56%); }
+.vD .composer { background: rgba(255, 255, 255, .9); box-shadow: 0 1px 2px rgba(20, 26, 48, .04); }
+.vD .menu {
+  width: 284px; border-radius: 18px; padding: 7px;
+  border-color: rgba(230, 233, 242, .9);
+  background: rgba(255, 255, 255, .94);
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  box-shadow: 0 28px 54px -22px rgba(20, 26, 48, .42);
+}
+.vD .glyph { width: 32px; height: 32px; border-radius: 10px; background: #f4f5f8; }
+.vD .menu-item { padding: 9px; border-radius: 12px; }
+.vD .menu-item:hover { background: rgba(17, 20, 28, .04); }
+.vD .menu-item[data-active="true"] { background: rgba(47, 107, 255, .085); }
+.vD .menu-item[data-active="true"]::before {
+  content: ""; position: absolute; left: 2px; top: 13px; bottom: 13px;
+  width: 3px; border-radius: 3px; background: var(--blue);
+}
+.vD .menu-item[data-active="true"] .glyph { background: #fff; color: var(--blue); box-shadow: 0 1px 3px rgba(20, 26, 48, .12); }
+.vD .check {
+  width: 18px; height: 18px; padding: 3px;
+  border-radius: 50%; background: var(--blue); color: #fff;
+}
+
+/* ============================================================
+   11. 窄窗模拟（400px）
+   ============================================================ */
+body.narrow .mock { width: 400px; }
+body.narrow .vB .seg { gap: 1px; }
+/* 窗口再窄时先藏品牌文字，避免省略号（与现网 460px 规则一致） */
+@container (max-width: 380px) {
+  .brand-text { display: none; }
+}
+@media (max-width: 560px) {
+  .brand-text { display: none; }
+}
+
+/* ============================================================
+   12. 图标对照与结论文案
+   ============================================================ */
+.section { margin-top: 44px; }
+.section > h2 {
+  margin: 0 0 6px; font-size: 17px; font-weight: 650; letter-spacing: -.01em;
+}
+.section > p { margin: 0 0 16px; font-size: 12.8px; line-height: 1.7; color: #6b7383; max-width: 860px; }
+.map {
+  width: 100%; border-collapse: separate; border-spacing: 0;
+  border: 1px solid #e9ebf2; border-radius: 16px; background: #fff; overflow: hidden;
+  font-size: 12.5px;
+}
+.map th, .map td { padding: 12px 14px; text-align: left; vertical-align: middle; }
+.map thead th {
+  background: #f7f8fb; color: #8b92a0;
+  font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  border-bottom: 1px solid #eceef4;
+}
+.map tbody tr + tr td { border-top: 1px solid #f1f3f7; }
+.map td:first-child { white-space: nowrap; font-weight: 600; color: #2c3242; }
+.map .icon-cell { display: flex; align-items: center; gap: 8px; color: #6b7280; }
+.map .old-i { width: 18px; height: 18px; stroke-width: 1.3; }
+.map .new-icons .pin-tilt { width: 18px; height: 18px; fill: currentColor; stroke: none; color: #6b7280; }
+.map .pin-on { color: var(--pin-on); fill: currentColor; }
+.map .new-icons { display: inline-flex; align-items: center; gap: 5px; color: #262a34; }
+.map .new-icons .i { width: 17px; height: 17px; }
+.map .new-icons .chev { width: 11px; height: 11px; opacity: .45; stroke-width: 2.4; }
+.map .why { color: #6b7383; line-height: 1.6; font-size: 12px; }
+.map .chip-icon { display: inline-flex; align-items: center; gap: 4px; }
+.map .chip-icon .i { width: 16px; height: 16px; }
+
+.notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 16px; }
+.note {
+  padding: 15px 16px;
+  border: 1px solid #e9ebf2; border-radius: 14px; background: #fff;
+}
+.note h3 { margin: 0 0 5px; font-size: 12.5px; font-weight: 650; color: #232936; }
+.note p { margin: 0; font-size: 12px; line-height: 1.68; color: #6b7383; }
+.next {
+  margin-top: 26px; padding: 16px 18px;
+  border: 1px dashed #d8ddea; border-radius: 14px;
+  background: rgba(255, 255, 255, .6);
+  font-size: 12.5px; line-height: 1.75; color: #5c6575;
+}
+.next b { color: #262c3a; }
+footer { margin-top: 34px; font-size: 11.5px; color: #a2a8b4; }
+
+@media (max-width: 1140px) {
+  .grid { grid-template-columns: 1fr; }
+  .intro { grid-template-columns: 1fr; }
+  .picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .page { padding: 28px 16px 56px; }
+  .notes { grid-template-columns: 1fr; }
+  .picker-grid { grid-template-columns: 1fr; }
+  .map th:nth-child(2), .map td:nth-child(2) { display: none; }
+}
+</style>
+</head>
+<body data-weight="std">
+
+<!-- 图标与品牌 sprite -->
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="logo-cool" x1="0.12" y1="0.02" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#D6F8FE"/><stop offset="0.26" stop-color="#8FDBFA"/>
+      <stop offset="0.58" stop-color="#3E82F8"/><stop offset="1" stop-color="#2138CE"/>
+    </linearGradient>
+    <linearGradient id="logo-warm" x1="0.85" y1="0.06" x2="0.22" y2="0.94">
+      <stop offset="0" stop-color="#FBB8F7"/><stop offset="0.38" stop-color="#D97BF7"/>
+      <stop offset="0.72" stop-color="#9B3FEE"/><stop offset="1" stop-color="#6B27D6"/>
+    </linearGradient>
+    <linearGradient id="logo-warm-top" x1="0.55" y1="0.2" x2="1" y2="0.8">
+      <stop offset="0" stop-color="#F9AEF6"/><stop offset="0.6" stop-color="#C86BF4"/>
+      <stop offset="1" stop-color="#7B34E4"/>
+    </linearGradient>
+
+    <symbol id="logo-mark" viewBox="22 22 214 214">
+      <circle cx="128" cy="128" r="106" fill="url(#logo-cool)"/>
+      <path d="M174 126C178 130 188 136 191 152C194 174 178 200 152 216C138 226 122 230 116 226C100 224 76 214 56 198C40 185 30 168 31 166C45 178 68 192 90 195C116 197 142 184 158 165C170 150 173 133 174 126Z" fill="url(#logo-warm)"/>
+      <path d="M177 63C196 62 218 72 228 90C238 108 238 132 227 142C218 149 204 148 201 158C199 148 196 128 180 106C168 90 160 88 157 88C162 82 170 72 177 63Z" fill="url(#logo-warm-top)"/>
+      <path d="M148 53C170 48 196 54 210 68C198 61 178 59 166 61C150 64 134 76 127 88C140 92 166 96 178 107C189 118 185 142 175 158C165 174 146 183 129 184C109 185 88 171 78 149C68 127 72 101 90 81C108 61 128 56 148 53Z" fill="#050B22"/>
+    </symbol>
+
+    <!-- 新版图标：24 栅格线性轮廓，描边由 CSS 统一控制 -->
+    <symbol id="i-collapse-sq" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="18" height="18" rx="4.5"/>
+      <path d="M8 12h8"/>
+    </symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24">
+      <path d="m6 9.5 6 6 6-6"/>
+    </symbol>
+    <symbol id="i-chevron-lg" viewBox="0 0 24 24">
+      <path d="M3 8.6 12 17.6 21 8.6"/>
+    </symbol>
+    <symbol id="i-pin-off" viewBox="0 0 256 256">
+      <g transform="translate(128 128) scale(.923) translate(-128 -128)">
+        <path d="M235.32,81.37,174.63,20.69a16,16,0,0,0-22.63,0L98.37,74.49c-10.66-3.34-35-7.37-60.4,13.14a16,16,0,0,0-1.29,23.78L85,159.71,42.34,202.34a8,8,0,0,0,11.32,11.32L96.29,171l48.29,48.29A16,16,0,0,0,155.9,224c.38,0,.75,0,1.13,0a15.93,15.93,0,0,0,11.64-6.33c19.64-26.1,17.75-47.32,13.19-60L235.33,104A16,16,0,0,0,235.32,81.37ZM224,92.69h0l-57.27,57.46a8,8,0,0,0-1.49,9.22c9.46,18.93-1.8,38.59-9.34,48.62L48,100.08c12.08-9.74,23.64-12.31,32.48-12.31A40.13,40.13,0,0,1,96.81,91a8,8,0,0,0,9.25-1.51L163.32,32,224,92.68Z"/>
+      </g>
+    </symbol>
+    <symbol id="i-pin-on" viewBox="0 0 256 256">
+      <g transform="translate(128 128) rotate(-45) scale(.92) translate(-135 -122)">
+        <path d="M235.33,104l-53.47,53.65c4.56,12.67,6.45,33.89-13.19,60A15.93,15.93,0,0,1,157,224c-.38,0-.75,0-1.13,0a16,16,0,0,1-11.32-4.69L96.29,171,53.66,213.66a8,8,0,0,1-11.32-11.32L85,159.71l-48.3-48.3A16,16,0,0,1,38,87.63c25.42-20.51,49.75-16.48,60.4-13.14L152,20.7a16,16,0,0,1,22.63,0l60.69,60.68A16,16,0,0,1,235.33,104Z"/>
+      </g>
+    </symbol>
+    <symbol id="i-list" viewBox="0 0 24 24">
+      <path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>
+      <path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/>
+    </symbol>
+    <symbol id="i-panel-left" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="18" height="18" rx="4.5"/>
+      <path d="M9 3v18"/>
+    </symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+    </symbol>
+    <symbol id="i-tasksq" viewBox="0 0 24 24">
+      <g transform="translate(12 12) scale(.947) translate(-12 -12)">
+        <path d="M21 10.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.5"/>
+        <path d="m9 11 3 3L22 4"/>
+      </g>
+    </symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 3a13 13 0 0 0 0 18 13 13 0 0 0 0-18"/>
+      <path d="M3 12h18"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24">
+      <path d="M3 12h18"/><path d="M12 3v18"/>
+    </symbol>
+    <symbol id="i-msg-plus" viewBox="0 0 24 24">
+      <g transform="translate(12 12) scale(.947) translate(-12 -12)">
+        <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>
+        <path d="M8 12h8"/><path d="M12 8v8"/>
+      </g>
+    </symbol>
+    <symbol id="i-popout" viewBox="0 0 24 24">
+      <path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/>
+      <path d="m21 3-9 9"/>
+      <path d="M15 3h6v6"/>
+    </symbol>
+    <symbol id="i-open-main" viewBox="0 0 24 24">
+      <g transform="translate(12 12) scale(1.059) translate(-12 -12)">
+        <path d="M17.4 12.2V7.2a2.8 2.8 0 0 0-2.8-2.8H6.2a2.8 2.8 0 0 0-2.8 2.8v6.4a2.8 2.8 0 0 0 2.8 2.8h5.8"/>
+        <path d="M11.4 11.7 7.1 7.4"/>
+        <path d="M7.1 10.5V7.4h3.1"/>
+        <rect x="12" y="12.2" width="8.4" height="7.2" rx="2.2"/>
+      </g>
+    </symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24">
+      <path d="M7 7h10v10"/>
+      <path d="M7 17 17 7"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="M3 12.4 9.2 18.6 21 6.8"/>
+    </symbol>
+
+    <!-- 现网图标（仅用于对照） -->
+    <symbol id="c-collapse" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3">
+        <rect x="2.5" y="3" width="11" height="10" rx="2.4"/>
+        <path d="M5.2 8h5.6" stroke-linecap="round"/>
+      </g>
+    </symbol>
+    <symbol id="c-pin" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">
+        <path d="M9.6 2.4 13.6 6.4l-1.5.6-2.3 2.3.3 2.5-1 .9-4.4-4.4.9-1 2.5.3 2.3-2.3.6-1.5Z"/>
+        <path d="M5.3 10.7 2.6 13.4" stroke-linecap="round"/>
+      </g>
+    </symbol>
+    <symbol id="c-list" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3">
+        <rect x="2.4" y="2.6" width="11.2" height="10.8" rx="2.4"/>
+        <path d="M5.6 2.8v10.4"/>
+      </g>
+    </symbol>
+    <symbol id="c-mode" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">
+        <path d="m8 2.4 5.4 2.8L8 8 2.6 5.2 8 2.4Z"/>
+        <path d="m2.6 8.2 5.4 2.8 5.4-2.8"/>
+      </g>
+    </symbol>
+    <symbol id="c-new" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+        <rect x="2.5" y="3.2" width="11" height="9.6" rx="2.4"/>
+        <path d="M8 5.9v4.2M5.9 8h4.2"/>
+      </g>
+    </symbol>
+    <symbol id="c-open" viewBox="0 0 16 16">
+      <g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="4.8" width="8.7" height="8.7" rx="2.2"/>
+        <path d="M8.6 3.4h4v4M12.4 3.6 7.7 8.3"/>
+      </g>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="page">
+  <header>
+    <span class="eyebrow"><i></i>悬浮面板 · 顶部工具条重设计</span>
+    <h1>图标更清楚，强调更节制</h1>
+    <p class="lede">
+      当前工具条里六个按钮中有四个都是「圆角矩形 + 内部小符号」，缩小到 17px 后几乎无法一眼区分；
+      模式按钮又是唯一的蓝色胶囊，抢过了品牌和主要操作的注意力。下面给出四套可交互方案，
+      真实还原 <b>500px 默认宽度 / 400px 最小宽度</b> 的窗口比例，悬停看提示、点击试操作。
+    </p>
+
+    <div class="intro">
+      <div class="panel">
+        <h2>现状诊断</h2>
+        <ol>
+          <li>收起、任务列表、新建任务、打开主窗口<b>共用同一个矩形轮廓</b>，只能靠内部 1px 小符号区分。</li>
+          <li>线宽 <b>1.3px</b>、颜色 <b>#4b5563</b>，在白底 40px 标题条里偏虚；TRAE 的同位图标约 1.6–1.8px 且更深。</li>
+          <li>模式按钮是<b>唯一的蓝色胶囊</b>，视觉权重高于品牌与「新建」，且固定的「层叠」图形不表达当前模式。</li>
+          <li>菜单 246px 宽，标题 11px 灰字与 13px 粗体紧贴，<b>缺少勾选与图标色</b>，扫读成本高。</li>
+          <li>按钮间距 6px、热区 26px 本身合规，但相邻同形图标会「粘」成一条，需要形状差异而不只是间距。</li>
+          <li>收起图标画的是「窗口最小化」，与「收起悬浮面板」的语义有偏差。</li>
+        </ol>
+      </div>
+      <div class="panel">
+        <h2>设计目标</h2>
+        <ul>
+          <li><b>分组清晰：</b>视图控件（收起 / 置顶 / 任务列表）在左，品牌居中，模式与主要操作在右，500px 下不再互相挤压。</li>
+          <li><b>语义唯一：</b>六个图标轮廓互不重复，17px 下也能靠形状认出来。</li>
+          <li><b>图标规范：</b>统一取线性图标集的成熟轮廓，24 栅格、18px 视觉尺寸、1.9px 圆头描边，不再手绘。</li>
+          <li><b>模式可读：</b>触发器直接显示当前模式的图标 + 名称，不再用固定层叠图标。</li>
+          <li><b>强调节制：</b>只保留一处底色用于「当前状态」，蓝色回归状态色而非装饰色。</li>
+          <li><b>菜单可扫读：</b>图标瓦片 + 主副标题 + 右侧勾选，选中行有明确底色。</li>
+          <li><b>窄窗稳健：</b>400px 时优先隐藏品牌文字，热区不缩小、图标不重叠。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="switch" id="widthToggle" type="button" data-on="false">
+        <span class="track"></span>
+        <span id="widthToggleText">模拟 400px 最小宽度</span>
+      </button>
+      <span class="hint">悬停任意图标看提示 · 点「任务模式」展开菜单 · 点图钉切换置顶</span>
+    </div>
+
+    <section class="picker">
+      <div class="picker-head">
+        <h2>图标方案</h2>
+        <p>线性图标统一为 18px 视觉尺寸，描边粗细可调；点选后四套布局同步生效。置顶、新建任务、打开主窗口已按参考图定稿。</p>
+        <div class="weight" role="group" aria-label="图标粗细">
+          <button type="button" data-weight="thin">纤细</button>
+          <button type="button" data-weight="std" data-active="true">标准</button>
+          <button type="button" data-weight="bold">加粗</button>
+        </div>
+      </div>
+      <div class="picker-grid">
+        <div class="pick-group">
+          <span class="pick-label">收起</span>
+          <button class="pick" type="button" data-group="collapse" data-id="sq">
+            <svg class="i"><use href="#i-collapse-sq"/></svg>方框减号
+          </button>
+          <button class="pick" type="button" data-group="collapse" data-id="chev">
+            <svg class="i"><use href="#i-chevron"/></svg>下箭头
+          </button>
+        </div>
+        <div class="pick-group">
+          <span class="pick-label">任务列表</span>
+          <button class="pick" type="button" data-group="tasks" data-id="list">
+            <svg class="i"><use href="#i-list"/></svg>点线列表
+          </button>
+          <button class="pick" type="button" data-group="tasks" data-id="panel">
+            <svg class="i"><use href="#i-panel-left"/></svg>侧栏面板
+          </button>
+        </div>
+        <div class="pick-group">
+          <span class="pick-label">新建任务</span>
+          <button class="pick" type="button" data-group="new" data-id="plus">
+            <svg class="i"><use href="#i-plus"/></svg>纯加号
+          </button>
+          <button class="pick" type="button" data-group="new" data-id="chat">
+            <svg class="i"><use href="#i-msg-plus"/></svg>对话加号
+          </button>
+        </div>
+        <div class="pick-group">
+          <span class="pick-label">打开主窗口</span>
+          <button class="pick" type="button" data-group="open" data-id="main">
+            <svg class="i"><use href="#i-open-main"/></svg>窗口叠加
+          </button>
+          <button class="pick" type="button" data-group="open" data-id="popout">
+            <svg class="i"><use href="#i-popout"/></svg>弹出方框
+          </button>
+        </div>
+      </div>
+    </section>
+  </header>
+
+  <main>
+    <section class="grid" id="variants"></section>
+
+    <section class="section">
+      <h2>图标语义对照</h2>
+      <p>左列是现网图标，右列是建议版本（方案 C 的组合）。核心变化：让每个图标拥有独立轮廓，不再依赖矩形里的 1px 小符号。</p>
+      <table class="map">
+        <thead>
+          <tr>
+            <th style="width:110px">位置</th>
+            <th style="width:120px">现网</th>
+            <th style="width:190px">建议</th>
+            <th>改动理由</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>收起</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-collapse"/></svg></span></td>
+            <td><span class="new-icons"><svg class="i"><use href="#i-chevron"/></svg><span style="color:#aab0bc;font-size:11px">或</span><svg class="i"><use href="#i-collapse-sq"/></svg></span></td>
+            <td class="why">原来画的是「窗口最小化」，与「收起悬浮面板」不一致。主推下箭头（一步到位）；A / D 方案保留最小化方框作备选。</td>
+          </tr>
+          <tr>
+            <td>置顶</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-pin"/></svg></span></td>
+            <td><span class="new-icons"><svg class="i pin-tilt"><use href="#i-pin-off"/></svg><svg class="i pin-on"><use href="#i-pin-on"/></svg></span></td>
+            <td class="why">未置顶时斜放灰色线框，置顶后转正并填充绿色（取自参考图）；方向和颜色同时表达状态。</td>
+          </tr>
+          <tr>
+            <td>任务列表</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-list"/></svg></span></td>
+            <td><span class="new-icons"><svg class="i"><use href="#i-list"/></svg></span></td>
+            <td class="why">去掉「矩形 + 竖线」，改为点线列表，和新建 / 主窗口彻底区分；只在任务面板出现。</td>
+          </tr>
+          <tr>
+            <td>任务模式</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-mode"/></svg></span></td>
+            <td><span class="new-icons chip-icon"><svg class="i"><use href="#i-chat"/></svg><svg class="i"><use href="#i-tasksq"/></svg><svg class="i"><use href="#i-globe"/></svg><svg class="i chev"><use href="#i-chevron"/></svg></span></td>
+            <td class="why">触发器直接显示当前模式图标 + 名称 + 箭头，并移到右侧操作组：品牌居中后与模式胶囊拉开距离，500px 下也不再挤在一起。</td>
+          </tr>
+          <tr>
+            <td>新建任务</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-new"/></svg></span></td>
+            <td><span class="new-icons"><svg class="i"><use href="#i-msg-plus"/></svg></span></td>
+            <td class="why">按参考图改为「圆形气泡 + 加号」，不再套矩形、也不加圆形底色。</td>
+          </tr>
+          <tr>
+            <td>打开主窗口</td>
+            <td><span class="icon-cell"><svg class="i old-i"><use href="#c-open"/></svg></span></td>
+            <td><span class="new-icons"><svg class="i"><use href="#i-open-main"/></svg></span></td>
+            <td class="why">按参考图改为「大窗口 + 左上箭头 + 右下小窗口」的双层结构，直接表达「从小面板打开主窗口」。</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="section">
+      <h2>怎么选</h2>
+      <div class="notes">
+        <div class="note">
+          <h3>想最稳、最像现有 TRAE 观感</h3>
+          <p>选 A：改动最小，只重画图标并把模式按钮改成中性灰胶囊，风险最低，但品牌识别也最弱。</p>
+        </div>
+        <div class="note">
+          <h3>想让三种面板一眼可见</h3>
+          <p>选 B：模式改为三图标分段控件，少一次点击；代价是菜单里的说明文案收进悬停提示，新用户需要引导。</p>
+        </div>
+        <div class="note">
+          <h3>想兼顾品牌与可读（推荐）</h3>
+          <p>选 C：语义图标 + 当前模式胶囊 + 统一蓝色图标瓦片菜单，信息层级最完整，落地时只需替换图标与样式，不动交互逻辑。</p>
+        </div>
+      </div>
+      <div class="next">
+        <b>下一步：</b>确定方案后，我会按选定版本改动
+        <code>packages/plugins/tongyun-mini-assistant-chat/src/client/styles.ts</code> 与 <code>client.tsx</code> 中的图标 SVG（含菜单结构），
+        先跑类型检查与构建，再把可验证的结果交给你在应用内确认。
+        本页仅为设计演示，未改动任何应用代码。
+      </div>
+    </section>
+
+    <footer>警务助手悬浮面板 · 工具条图标探索 · 窗口比例 500 × 500（默认 500 × 720，最小 400 × 480）</footer>
+  </main>
+</div>
+
+<script>
+/* ------------------------------------------------------------------
+   图标与模式数据
+   ------------------------------------------------------------------ */
+/** 统一输出一个线性图标：形状来自 sprite，描边由 CSS 变量控制。 */
+const icon = (id, extraClass) => `<svg class="i${extraClass ? ' ' + extraClass : ''}"><use href="#${id}"/></svg>`;
+
+/** 工具条图标：外层 svg 18×18，内部 use 16×16 居中，保证所有图标尺寸一致。 */
+const barIcon = (id, extraClass) =>
+  `<svg class="i${extraClass ? ' ' + extraClass : ''}" width="18" height="18"><use href="#${id}" width="16" height="16" x="1" y="1"/></svg>`;
+
+/** 可切换的图标候选；用户点选后写入 PICK，再整体重渲染。 */
+const CANDIDATES = {
+  collapse: { sq: 'i-collapse-sq', chev: 'i-chevron-lg' },
+  tasks: { list: 'i-list', panel: 'i-panel-left' },
+  new: { chat: 'i-msg-plus', plus: 'i-plus' },
+  open: { main: 'i-open-main', popout: 'i-popout' },
+};
+const PICK = { collapse: 'sq', tasks: 'list', new: 'chat', open: 'main' };
+
+const I = {
+  check: icon('i-check', 'check'),
+  logo: '<svg class="logo" viewBox="22 22 214 214"><use href="#logo-mark"/></svg>',
+};
+
+const GLYPH = { assistant: icon('i-chat'), task: icon('i-tasksq'), web: icon('i-globe') };
+
+const MODES = {
+  assistant: {
+    name: '助理面板',
+    trigger: '助理模式',
+    desc: '只保留附件、输入与发送，适合快速提问',
+  },
+  task: {
+    name: '任务面板',
+    trigger: '任务模式',
+    desc: '完整对话与工具，可切换工作区、权限与模型',
+  },
+  web: {
+    name: '页面分析助手',
+    trigger: '页面分析',
+    desc: '按技能与多模态模型分析页面',
+  },
+};
+const MODE_KEYS = ['assistant', 'task', 'web'];
+
+/* ------------------------------------------------------------------
+   工具条片段
+   ------------------------------------------------------------------ */
+function modeChip(variant) {
+  const stack = MODE_KEYS
+    .map((key) => `<span data-glyph="${key}">${GLYPH[key]}</span>`)
+    .join('');
+  return `
+    <div class="mode-wrap">
+      <button class="mode-chip" type="button" data-act="mode" aria-haspopup="menu" aria-expanded="false" aria-label="切换面板模式">
+        <span class="glyph-stack">${stack}</span>
+        <span class="mode-label" data-mode-label>任务模式</span>
+        ${icon('i-chevron')}
+      </button>
+      ${variant.menu ? menuMarkup(variant) : ''}
+    </div>`;
+}
+
+function menuMarkup(variant) {
+  const items = MODE_KEYS.map((key) => `
+    <button class="menu-item" type="button" role="menuitemradio" data-pick="${key}" data-active="false">
+      <span class="glyph">${GLYPH[key]}</span>
+      <span class="m-body">
+        <span class="m-name">${MODES[key].name}<span class="badge">当前</span></span>
+        <span class="m-desc">${MODES[key].desc}</span>
+      </span>
+      ${I.check}
+    </button>`).join('');
+  return `
+    <div class="menu" role="menu">
+      <div class="menu-head"><span>选择面板模式</span><span class="menu-hint">独立会话</span></div>
+      ${items}
+      ${variant.footer ? '<div class="menu-foot">切换模式不会中断其它面板已有的会话</div>' : ''}
+    </div>`;
+}
+
+function segmented() {
+  const buttons = MODE_KEYS.map((key) => `
+    <button class="sbtn" type="button" data-pick="${key}" aria-label="${MODES[key].name}">
+      ${GLYPH[key]}
+      <span class="tip rich"><b>${MODES[key].name}</b><i>${MODES[key].desc}</i></span>
+    </button>`).join('');
+  return `<div class="seg" role="group" aria-label="面板模式">${buttons}</div>`;
+}
+
+function toolbar(variant) {
+  const modeArea = variant.mode === 'seg' ? segmented() : modeChip(variant);
+  const newClass = 'ibtn';
+  const collapseIcon = PICK.collapse === 'chev' ? barIcon('i-chevron-lg', 'i-lg') : barIcon('i-collapse-sq');
+  const newIcon = PICK.new === 'plus' ? barIcon('i-plus') : barIcon('i-msg-plus');
+  const inner = `
+    <div class="grp">
+      <button class="ibtn" type="button" data-act="collapse" data-toast="收起悬浮面板" aria-label="收起悬浮助手">
+        ${collapseIcon}<span class="tip">收起</span>
+      </button>
+      <button class="ibtn" type="button" data-act="pin" data-active="true" aria-pressed="true" aria-label="取消置顶">
+        ${barIcon('i-pin-off', 'pin-off')}${barIcon('i-pin-on', 'pin-on')}<span class="tip">取消置顶</span>
+      </button>
+      <button class="ibtn" type="button" data-act="drawer" data-toast="打开任务列表" aria-expanded="false" aria-label="任务列表">
+        ${barIcon(CANDIDATES.tasks[PICK.tasks])}<span class="tip">任务列表</span>
+      </button>
+    </div>
+    <div class="brand"><span class="brand-inner">${I.logo}<span class="brand-text">警务助手</span></span></div>
+    <div class="grp right">
+      ${modeArea}
+      <button class="${newClass}" type="button" data-act="new" data-toast="新建一个任务" aria-label="新建任务">
+        ${newIcon}<span class="tip">新建任务</span>
+      </button>
+      <button class="ibtn" type="button" data-act="open" data-toast="打开主窗口" aria-label="打开主窗口">
+        ${barIcon(CANDIDATES.open[PICK.open])}<span class="tip">打开主窗口</span>
+      </button>
+    </div>`;
+  if (variant.key === 'D') {
+    return `<div class="mini-head"><div class="bar"><div class="glass">${inner}</div></div></div>`;
+  }
+  return `<div class="mini-head"><div class="bar">${inner}</div></div>`;
+}
+
+function mockMarkup(variant) {
+  return `
+    <div class="mock ${variant.cls}" data-mode="task" data-open-menu="false">
+      ${toolbar(variant)}
+      <div class="mini-body">
+        <div class="bubble-user">帮我把这份周报里的重点整理成三条</div>
+        <div class="lines"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="composer">
+        <span class="ph">询问警务助手…</span>
+        <span class="send">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.4V3.8M4.2 7.6 8 3.8l3.8 3.8"/></svg>
+        </span>
+      </div>
+      <div class="toast" data-toast-host></div>
+    </div>`;
+}
+
+/* ------------------------------------------------------------------
+   四套方案
+   ------------------------------------------------------------------ */
+const VARIANTS = [
+  {
+    key: 'A',
+    cls: 'vA',
+    name: '极简线框',
+    ref: '对齐 TRAE',
+    desc: '等宽细线、无底色图标，模式按钮退成中性灰胶囊，蓝色只留给选中态。',
+    tags: ['细线 1.5px', '中性灰胶囊', '无底色图标'],
+    mode: 'menu',
+    menu: true,
+    footer: false,
+    bullets: [
+      '六个图标统一为线性轮廓：任务列表用点线、新建用加号、主窗口用弹出框，形状不再重复。',
+      '模式触发器显示「当前模式图标 + 名称 + 箭头」，去掉固定的层叠图形。',
+      '视觉最接近 TRAE，改动面小，适合作为保守落地版本。',
+    ],
+  },
+  {
+    key: 'B',
+    cls: 'vB',
+    name: '胶囊分段',
+    ref: '模式图标直选',
+    desc: '把模式下拉改成三图标分段控件，三种面板一眼可见，少一次点击。',
+    tags: ['分段胶囊', '一次点击切换', '图标直选'],
+    mode: 'seg',
+    menu: false,
+    footer: false,
+    bullets: [
+      '助理 / 任务 / 页面分析三个图标常驻，选中项在白底胶囊上浮起。',
+      '模式名与说明收进悬停提示，菜单里的长文案不再挤占顶部。',
+      '「新建任务」已按参考图改为气泡加号，四套方案共用。',
+    ],
+  },
+  {
+    key: 'C',
+    cls: 'vC',
+    name: '品牌蓝语义',
+    ref: '推荐',
+    desc: '保留蓝色品牌主张，但只给「当前模式」一处底色；图标语义互不重叠。',
+    tags: ['当前模式胶囊', '统一图标瓦片', '右侧勾选'],
+    mode: 'menu',
+    menu: true,
+    footer: true,
+    rec: true,
+    bullets: [
+      '触发器 = 当前模式图标 + 名称 + 箭头；展开时变成实心蓝，指向明确。',
+      '菜单图标统一用品牌蓝，和胶囊、勾选保持同一套颜色，选中行右侧勾选 + 当前徽标。',
+      '落地只替换图标 SVG 与样式，交互逻辑不变，风险可控。',
+    ],
+  },
+  {
+    key: 'D',
+    cls: 'vD',
+    name: '玻璃悬浮胶囊',
+    ref: '最轻的观感',
+    desc: '工具条变成窗口内的半透明悬浮胶囊，毛玻璃质感，图标圆形热区。',
+    tags: ['backdrop-filter', '圆形热区', '玻璃菜单'],
+    mode: 'menu',
+    menu: true,
+    footer: false,
+    bullets: [
+      '工具条与 24px 圆角窗口更协调，品牌单独成为白色小胶囊。',
+      '菜单同步使用玻璃卡片 + 左侧蓝色选中条，视觉延续。',
+      '依赖 backdrop-filter，低配 Windows 会退化为纯白背景，需加不透明兜底。',
+    ],
+  },
+];
+
+function cardMarkup(variant) {
+  return `
+    <article class="card">
+      <div class="card-head">
+        <span class="letter">${variant.key}</span>
+        <div>
+          <h3>${variant.name}<em>${variant.ref}</em></h3>
+          <p>${variant.desc}</p>
+        </div>
+        ${variant.rec ? '<span class="rec">推荐</span>' : ''}
+      </div>
+      <div class="tags">${variant.tags.map((tag) => `<span>${tag}</span>`).join('')}</div>
+      <div class="stage">${mockMarkup(variant)}</div>
+      <ul class="bullets">${variant.bullets.map((item) => `<li>${item}</li>`).join('')}</ul>
+    </article>`;
+}
+
+/* ------------------------------------------------------------------
+   渲染与交互
+   ------------------------------------------------------------------ */
+const grid = document.getElementById('variants');
+
+function toast(mock, text) {
+  const host = mock.querySelector('[data-toast-host]');
+  if (!host || !text) return;
+  host.textContent = text;
+  host.classList.add('show');
+  window.clearTimeout(host._timer);
+  host._timer = window.setTimeout(() => host.classList.remove('show'), 1500);
+}
+
+function closeAllMenus() {
+  document.querySelectorAll('.mock').forEach((mock) => {
+    mock.dataset.openMenu = 'false';
+    const trigger = mock.querySelector('[data-act="mode"]');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function bindMocks() {
+  document.querySelectorAll('.mock').forEach((mock) => {
+    const label = mock.querySelector('[data-mode-label]');
+
+    /* 切换模式：文字、菜单选中态、分段选中态都由 data-mode 驱动 */
+    const applyMode = (mode) => {
+      mock.dataset.mode = mode;
+      if (label) label.textContent = MODES[mode].trigger;
+      mock.querySelectorAll('.menu-item').forEach((item) => {
+        item.dataset.active = String(item.dataset.pick === mode);
+      });
+    };
+    applyMode(mock.dataset.mode || 'task');
+
+    /* 模式菜单 */
+    const trigger = mock.querySelector('[data-act="mode"]');
+    if (trigger) {
+      trigger.addEventListener('click', () => {
+        const open = mock.dataset.openMenu !== 'true';
+        closeAllMenus();
+        mock.dataset.openMenu = String(open);
+        trigger.setAttribute('aria-expanded', String(open));
+      });
+    }
+
+    /* 菜单项 / 分段按钮 */
+    mock.querySelectorAll('[data-pick]').forEach((button) => {
+      button.addEventListener('click', () => {
+        applyMode(button.dataset.pick);
+        closeAllMenus();
+        toast(mock, `已切换到${MODES[button.dataset.pick].name}`);
+      });
+    });
+
+    /* 置顶 */
+    mock.querySelectorAll('[data-act="pin"]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const next = button.dataset.active !== 'true';
+        button.dataset.active = String(next);
+        button.setAttribute('aria-pressed', String(next));
+        const tip = button.querySelector('.tip');
+        if (tip) tip.textContent = next ? '取消置顶' : '置顶';
+        toast(mock, next ? '面板已置顶' : '已取消置顶');
+      });
+    });
+
+    /* 收起 / 任务列表 / 新建 / 主窗口 */
+    mock.querySelectorAll('[data-act="collapse"], [data-act="drawer"], [data-act="new"], [data-act="open"]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.dataset.act === 'drawer') {
+          const next = button.dataset.active !== 'true';
+          button.dataset.active = String(next);
+          button.setAttribute('aria-expanded', String(next));
+          toast(mock, next ? '展开任务列表' : '收起任务列表');
+          return;
+        }
+        toast(mock, button.dataset.toast || '');
+      });
+    });
+  });
+}
+
+function syncPicker() {
+  document.querySelectorAll('.pick').forEach((button) => {
+    button.dataset.active = String(PICK[button.dataset.group] === button.dataset.id);
+  });
+}
+
+function render() {
+  closeAllMenus();
+  grid.innerHTML = VARIANTS.map(cardMarkup).join('');
+  bindMocks();
+  syncPicker();
+}
+
+/* 图标候选：点选后整体重渲染，四套布局一起更新 */
+document.querySelectorAll('.pick').forEach((button) => {
+  button.addEventListener('click', () => {
+    PICK[button.dataset.group] = button.dataset.id;
+    render();
+  });
+});
+
+/* 描边粗细 */
+document.querySelectorAll('.weight button').forEach((button) => {
+  button.addEventListener('click', () => {
+    document.body.dataset.weight = button.dataset.weight;
+    document.querySelectorAll('.weight button').forEach((item) => {
+      item.dataset.active = String(item === button);
+    });
+  });
+});
+
+render();
+
+/* 点击空白处关闭菜单 */
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.mode-wrap')) closeAllMenus();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeAllMenus();
+});
+
+/* 窄窗模拟 */
+const widthToggle = document.getElementById('widthToggle');
+const widthToggleText = document.getElementById('widthToggleText');
+widthToggle.addEventListener('click', () => {
+  const next = !document.body.classList.contains('narrow');
+  document.body.classList.toggle('narrow', next);
+  widthToggle.dataset.on = String(next);
+  widthToggleText.textContent = next ? '恢复 500px 默认宽度' : '模拟 400px 最小宽度';
+});
+</script>
+</body>
+</html>

@@ -24,6 +24,12 @@ export const SETTING_STYLES = `
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 .tset-row-text { min-width: 0; }
+.tset-required {
+  /* 必填标记：与标题文字同排，红色醒目但不占额外行高。 */
+  margin-right: -4px;
+  color: #e5484d;
+  font-weight: 600;
+}
 .tset-row-title {
   display: flex;
   align-items: center;
@@ -130,8 +136,8 @@ export const SETTING_STYLES = `
   justify-content: space-between;
   gap: 8px;
   height: 32px;
-  min-width: 148px;
-  max-width: 240px;
+  /* 固定宽度：三个下拉保持一致，长文案在按钮内省略，避免被内容撑宽。 */
+  width: 148px;
   padding: 0 10px 0 12px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 9px;
@@ -153,7 +159,8 @@ export const SETTING_STYLES = `
   right: 0;
   top: calc(100% + 6px);
   z-index: 80;
-  min-width: 100%;
+  /* 按钮已固定为窄宽度，菜单按需要放宽，保证长选项能完整显示。 */
+  min-width: max(100%, 200px);
   max-height: 260px;
   overflow: auto;
   padding: 5px;

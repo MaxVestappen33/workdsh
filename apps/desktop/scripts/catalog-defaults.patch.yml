@@ -1,10 +1,13 @@
-# WorkDSH 定制：SkillHub 社区目录（@cocofhu/skillhub）出站请求默认超时 20 秒。
-# 部分环境对 GitHub/raw.githubusercontent 的 TLS 中间人或多跳访问偶发十几秒延迟，
-# 超过默认 20s 会在安装插件时抛 `timeout 20000ms`。这里把出厂默认上调到 5 分钟。
+# WorkDSH 定制：SkillHub 社区目录（@cocofhu/skillhub）出厂默认禁用。
+# 它的技能搜索工具会抢在页面分析之前作答（用户只发一句「分析当前页面」时被它理解成
+# 「找技能」，返回一串技能推荐），因此全局关掉；需要时用户可在插件管理里手动启用。
+# 同时保留出站请求超时上调到 5 分钟：部分环境对 GitHub/raw.githubusercontent 的 TLS
+# 中间人或多跳访问偶发十几秒延迟，超过默认 20s 会在安装插件时抛 `timeout 20000ms`。
 # 该层在打包时由 prepare-workdsh-runtime.mjs 追加进顶层 cordis.patch.yml，
 # 随安装包生效；用户本机 skillhub.json 里显式配置的 timeoutMs 仍可覆盖它。
 - insert:
     - id: skillhub
       name: '@cocofhu/skillhub'
+      disabled: true
       config:
         timeoutMs: 300000

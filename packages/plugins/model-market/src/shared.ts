@@ -363,6 +363,23 @@ export function reasoningEffortsOf(model: ModelMarketModel): CustomReasoningEffo
   return efforts;
 }
 
+/**
+ * 本机路由里声明的输入模态：以后台「输入类型」为准。
+ *
+ * 后台把「模型类别」和「输入类型」分开维护：类别仍是大语言模型（LLM）时也能勾选图片。
+ * 只看 modelType 会把图片能力丢掉，安装后的配置就变成纯文本模型，图片请求会被适配器拒绝。
+ * 只有后台没填输入类型时才退回按类别推断；未知取值不写入，避免官方适配器读到无法识别的模态。
+ */
+export function modelInputModalities(model: ModelMarketModel): readonly string[] {
+  const raw = typeof model.inputTypes === 'string' ? model.inputTypes : '';
+  const declared = [...new Set(splitList(raw).map(item => item.toLowerCase()))]
+    .filter(item => INPUT_TYPES[item] !== undefined);
+  if (declared.length > 0) {
+    return declared.includes('text') ? ['text', ...declared.filter(item => item !== 'text')] : declared;
+  }
+  return model.modelType === 'MLLM' ? ['text', 'image'] : ['text'];
+}
+
 /** 把一个市场模型转换为 pi-ai 路由里的模型条目。 */
 export function modelRouteEntry(model: ModelMarketModel): ModelRouteEntry {
   const contextWindow = parseContextWindow(model.contextLength);
@@ -372,7 +389,7 @@ export function modelRouteEntry(model: ModelMarketModel): ModelRouteEntry {
     name: model.modelName || model.modelCode,
     ...(contextWindow === undefined ? {} : { contextWindow }),
     ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
-    input: model.modelType === 'MLLM' ? ['text', 'image'] : ['text'],
+    input: modelInputModalities(model),
   };
 }
 

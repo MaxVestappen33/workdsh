@@ -14,6 +14,7 @@
     {"name":"workdsh-plugin-tongyun-mini-assistant-chat","directory":"packages/plugins/tongyun-mini-assistant-chat"},
     {"name":"workdsh-plugin-tongyun-mini-assistant-setting","directory":"packages/plugins/tongyun-mini-assistant-setting"},
     {"name":"workdsh-plugin-model-market","directory":"packages/plugins/model-market"},
+    {"name":"workdsh-plugin-page-capture","directory":"packages/plugins/page-capture"},
     {"name":"workdsh-plugin-prompts","directory":"packages/plugins/prompts"},
     {"name":"workdsh-plugin-office","directory":"packages/plugins/office"},
     {"name":"workdsh-plugin-library","directory":"packages/plugins/library"},

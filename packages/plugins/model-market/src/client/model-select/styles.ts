@@ -37,6 +37,10 @@ export const modelSelectCss = `
 .wd-ms-row.is-static{color:var(--dsw-alias-label-tertiary)}
 .wd-ms-row.is-static:hover{background:transparent}
 .wd-ms-row.is-static .wd-ms-name{color:var(--dsw-alias-label-tertiary)}
+/* 页面分析模式：不支持图片输入的模型置灰且不可选，与「占用中」的禁用态区分开。 */
+.wd-ms-row.is-blocked{opacity:.45;cursor:not-allowed}
+.wd-ms-row.is-blocked:hover{background:transparent}
+.wd-ms-web-note{margin:2px 12px 6px;color:var(--dsw-alias-state-warn-primary);font-size:11px;line-height:16px}
 .wd-ms-row .wd-ms-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
 .wd-ms-row.is-selected .wd-ms-name{font-weight:500}
 

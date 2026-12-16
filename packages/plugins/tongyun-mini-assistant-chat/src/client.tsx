@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-api-session-controller/client';
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client';
+import type { SessionInput } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client';
@@ -9,23 +10,41 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots';
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import * as React from 'react';
 import { LogoMark } from 'workdsh-ui';
-import { EMPTY_CATALOG, fetchPanelCatalog, type PanelCatalog } from './client/catalog.js';
+import { EMPTY_CATALOG, fetchPanelCatalog, findCatalogModelBySelection, type PanelCatalog } from './client/catalog.js';
 import { ensureFloatingWorkspace, floatingWorkspaceId, installWorkspaceDeleteGuard } from './client/workspace-guard.js';
 import { MINI_STYLES } from './client/styles.js';
 import {
   PANEL_MODES, evaluateWebModeAvailability, isPanelMode, namedKeyFor, panelModeDefinition,
-  readDefaultPanelMode, readWebModeConfig, sessionKeyFor, webSkillDraft, type PanelMode,
+  readDefaultPanelMode, readWebModeConfig, sessionKeyFor, type PanelMode,
   type WebModeAvailability, type WebModeConfig,
 } from './panel-mode.js';
+import { WEB_MODE_INTRO, composeWebTaskPrompt } from './web-task.js';
 import { ensureAssistantSessionWith, mainViewSessionId, type AssistantSessionPort, type AssistantSessionSnapshot } from './session.js';
 
 export const name = 'workdsh-tongyun-mini-assistant-chat-client';
 // conversation：读写会话输入框草稿；remote：按配置切换会话模型。
 // 缺少注入时 cordis 会在属性访问处直接抛错，整段页面分析配置绑定会被中断。
-export const inject = ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'conversation', 'remote'];
+export const inject = ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'conversation', 'remote', 'remote.session'];
 
 type SessionId = Awaited<ReturnType<ISessions['create']>>;
 type SessionRef = ReturnType<ISessions['retain']>;
+
+/** 载体返回的自动截图结果：成功时带 PNG base64，失败时可能带候选窗口供界面提示。 */
+type PanelCaptureOutcome =
+  | {
+    readonly ok: true;
+    readonly result: {
+      readonly png: string;
+      readonly width: number;
+      readonly height: number;
+      readonly window: { readonly id: string; readonly title: string; readonly app?: string };
+    };
+  }
+  | {
+    readonly ok: false;
+    readonly error: string;
+    readonly candidates?: readonly { readonly id: string; readonly title: string; readonly app?: string }[];
+  };
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
@@ -43,6 +62,7 @@ declare global {
       getPanelPinned?: () => Promise<boolean>;
       setPanelPinned?: (pinned: boolean) => Promise<boolean>;
       setPanelMode?: (mode: string) => Promise<string>;
+      capturePage?: () => Promise<PanelCaptureOutcome>;
     };
     workdshShell?: {
       reportTaskCount?: (count: number) => void;
@@ -61,11 +81,23 @@ const activeSessions = new Map<PanelMode, SessionId>();
 
 /* ------------------------------------------------------------------ 面板模式状态 */
 
+/** 页面分析会话当前生效的模型：多模态结论查不到时为 undefined，此时不提示。 */
+interface WebModelState {
+  readonly sessionId: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly multimodal: boolean | undefined;
+}
+
 interface PanelModeSnapshot {
   readonly mode: PanelMode;
   readonly webConfig: WebModeConfig;
   readonly catalog: PanelCatalog;
   readonly availability: WebModeAvailability;
+  /** 页面分析会话当前生效的模型，用于提示「当前模型不支持图片输入」。 */
+  readonly webModel: WebModelState | undefined;
+  /** 页面分析正在截取当前窗口并组装消息：界面给出「正在处理」反馈，避免按回车后像卡住。 */
+  readonly preparing: boolean;
 }
 
 function initialSnapshot(): PanelModeSnapshot {
@@ -74,7 +106,9 @@ function initialSnapshot(): PanelModeSnapshot {
     mode: readDefaultPanelMode(window.localStorage),
     webConfig,
     catalog: EMPTY_CATALOG,
-    availability: evaluateWebModeAvailability(webConfig, EMPTY_CATALOG),
+    availability: evaluateWebModeAvailability(webConfig, EMPTY_CATALOG, undefined),
+    webModel: undefined,
+    preparing: false,
   };
 }
 
@@ -105,19 +139,155 @@ function applyModeAttribute(mode: PanelMode): void {
 async function refreshCatalog(): Promise<void> {
   try {
     const catalog = await fetchPanelCatalog();
-    publish({ catalog, availability: evaluateWebModeAvailability(snapshot.webConfig, catalog) });
+    publish({ catalog, availability: evaluateWebModeAvailability(snapshot.webConfig, catalog, snapshot.webModel) });
   } catch (error) {
     const catalog: PanelCatalog = {
       ...snapshot.catalog,
       loaded: false,
       error: error instanceof Error ? error.message : '无法读取本地技能、专家与模型列表。',
     };
-    publish({ catalog, availability: evaluateWebModeAvailability(snapshot.webConfig, catalog) });
+    publish({ catalog, availability: evaluateWebModeAvailability(snapshot.webConfig, catalog, snapshot.webModel) });
   }
-  // 目录晚于面板加载时补做一次页面分析会话绑定。
+  // 目录晚于面板加载时补做一次页面分析会话绑定（含模型下发与提示刷新）。
   if (snapshot.mode === 'web' && snapshot.availability.available && sessionContext !== undefined) {
     void applyWebModeBinding(sessionContext, 'web');
+    return;
   }
+  if (sessionContext !== undefined) syncWebSelection(sessionContext);
+}
+
+/* ------------------------------------------------------------------ 页面分析会话的模型 */
+
+/** 会话模型选择的投影值只关心 provider 与 model；投影结构见官方 modelSelection。 */
+interface ModelSelectionLike {
+  readonly provider: string;
+  readonly model: string;
+}
+
+/**
+ * 从投影快照里取当前生效的模型：`next` 是尚未被请求消费的选择，
+ * `lastUsed` 是上一次真正用过的模型，两者都为空说明会话还在用宿主默认模型。
+ */
+function selectionOfProjection(value: unknown): ModelSelectionLike | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const row = value as { readonly lastUsed?: unknown; readonly next?: unknown };
+  for (const candidate of [row.next, row.lastUsed]) {
+    if (typeof candidate !== 'object' || candidate === null) continue
+    const record = candidate as Record<string, unknown>;
+    const provider = typeof record.provider === 'string' ? record.provider : '';
+    const model = typeof record.model === 'string' ? record.model : '';
+    if (provider.length > 0 && model.length > 0) {
+      return { provider, model };
+    }
+  }
+  return undefined
+}
+
+/** 读取会话当前生效的模型；会话未绑定或投影还没就绪时返回 undefined。 */
+function currentSessionSelection(sessions: ISessions, sessionId: string): ModelSelectionLike | undefined {
+  try {
+    const binding = sessions.binding(sessionId as SessionId);
+    const face = binding?.session.projections.faceOf('modelSelection');
+    return selectionOfProjection(face?.getSnapshot());
+  } catch {
+    return undefined
+  }
+}
+
+/** 页面分析会话 id：优先用当前绑定，其次用持久化的会话键。 */
+function webSessionId(): string | undefined {
+  const active = activeSessions.get('web');
+  if (active !== undefined) return String(active);
+  const stored = window.localStorage.getItem(sessionKeyFor('web'));
+  return stored === null || stored.length === 0 ? undefined : stored;
+}
+
+function publishWebModel(next: WebModelState | undefined): void {
+  const current = snapshot.webModel;
+  if (current === next) return;
+  if (current !== undefined && next !== undefined
+    && current.sessionId === next.sessionId
+    && current.provider === next.provider
+    && current.model === next.model
+    && current.multimodal === next.multimodal) {
+    return;
+  }
+  // 可用性跟着会话实际模型联动：在面板里换成多模态模型后，警告框要立刻消失。
+  publish({
+    webModel: next,
+    availability: evaluateWebModeAvailability(snapshot.webConfig, snapshot.catalog, next),
+  });
+}
+
+function publishWebModelOf(selection: ModelSelectionLike | undefined, sessionId: string): void {
+  if (selection === undefined) {
+    publishWebModel(undefined);
+    return;
+  }
+  const entry = findCatalogModelBySelection(snapshot.catalog.capabilities, selection.provider, selection.model);
+  publishWebModel({
+    sessionId,
+    provider: selection.provider,
+    model: selection.model,
+    multimodal: entry?.multimodal,
+  });
+}
+
+/** 已订阅的模型投影：会话切换时换一条，避免重复订阅。 */
+let webSelectionWatch: { readonly sessionId: string; readonly off: () => void } | undefined;
+
+/** 订阅页面分析会话的模型投影：用户在模型选择器里手动换模型时提示立刻跟上。 */
+function watchWebSelection(sessions: ISessions, sessionId: string): void {
+  if (webSelectionWatch?.sessionId === sessionId) return;
+  webSelectionWatch?.off();
+  webSelectionWatch = undefined;
+  try {
+    const face = sessions.binding(sessionId as SessionId)?.session.projections.faceOf('modelSelection');
+    if (face === undefined) return;
+    const sync = (): void => publishWebModelOf(selectionOfProjection(face.getSnapshot()), sessionId);
+    sync();
+    webSelectionWatch = { sessionId, off: () => face.subscribe(sync) };
+  } catch {
+    // 绑定尚未就绪：下一次同步时重新装。
+  }
+}
+
+function clearWebSelectionWatch(): void {
+  webSelectionWatch?.off();
+  webSelectionWatch = undefined;
+}
+
+/** 把「当前会话在用什么模型」同步进快照；非页面分析模式一律清空提示。 */
+function syncWebSelection(ctx: Context): void {
+  if (snapshot.mode !== 'web') {
+    clearWebSelectionWatch();
+    publishWebModel(undefined);
+    return;
+  }
+  const sessionId = webSessionId();
+  if (sessionId === undefined) {
+    clearWebSelectionWatch();
+    publishWebModel(undefined);
+    return;
+  }
+  const sessions = ctx.sessions as unknown as ISessions;
+  publishWebModelOf(currentSessionSelection(sessions, sessionId), sessionId);
+  watchWebSelection(sessions, sessionId);
+}
+
+/**
+ * 设置页可能与面板窗口并存：每次下发前重新读一次存储，
+ * 避免用模块初始化时的旧配置（用户在设置里改了模型不必重开面板）。
+ */
+function refreshWebConfig(): WebModeConfig {
+  const config = readWebModeConfig(window.localStorage);
+  const current = snapshot.webConfig;
+  if (config.modelKey !== current.modelKey
+    || config.modelLabel !== current.modelLabel
+    || config.skillName !== current.skillName) {
+    publish({ webConfig: config, availability: evaluateWebModeAvailability(config, snapshot.catalog, snapshot.webModel) });
+  }
+  return config;
 }
 
 /* ------------------------------------------------------------------ 会话 */
@@ -227,6 +397,8 @@ async function holdAssistantBinding(ctx: Context, sessions: ISessions, mode: Pan
   for (const wait of checkpoints) {
     await delay(wait);
     if (generation !== bindingGeneration) return;
+    // 绑定刚建立时模型投影可能还没就绪：顺带补一次页面分析的模型提示。
+    if (mode === 'web') syncWebSelection(ctx);
     const snapshot = sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot;
     if (mainViewSessionId(snapshot) === expected) continue;
     if (!rebound) {
@@ -234,24 +406,6 @@ async function holdAssistantBinding(ctx: Context, sessions: ISessions, mode: Pan
       console.warn('[tongyun-mini-assistant] rebind assistant session', expected);
     }
     ctx.uiWorkspace.openSession(expected as SessionId);
-  }
-}
-
-/** 页面分析会话切到默认专家：只在会话仍是空白时由 Host 接受，失败不阻断使用。 */
-async function bindWebExpert(sessionId: string, expertId: string): Promise<void> {
-  try {
-    const response = await fetch('/api/workdsh-experts', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ endpoint: 'switch-expert', payload: { sessionId, expertId } }),
-    });
-    const body = await response.json().catch(() => null) as { ok?: boolean; error?: { message?: string } } | null;
-    if (body?.ok !== true) {
-      console.warn('[tongyun-mini-assistant] bind expert failed', body?.error?.message ?? 'unknown');
-    }
-  } catch (error) {
-    console.warn('[tongyun-mini-assistant] bind expert failed', error);
   }
 }
 
@@ -294,92 +448,249 @@ async function modelSelectionFor(key: string): Promise<{ provider: string, model
 }
 
 /** 页面分析会话按配置切换模型；拿不到映射时保留当前模型，不阻断使用。 */
+const WEB_MODEL_RETRY_DELAYS: readonly number[] = [0, 800, 2000];
+/** 已经成功下发过的目标：投影读不到时用它兜底，避免同一目标重复下发。 */
+const webModelApplied = new Map<string, string>();
+/** 同一会话正在下发的目标：并发触发时复用同一个 Promise，不再发第二次请求。 */
+const webModelInflight = new Map<string, Promise<void>>();
+/** 解析或下发失败只提示一次，避免每次绑定都刷同一条警告。 */
+const webModelWarned = new Set<string>();
+
+function warnOnce(key: string, message: string, detail?: unknown): void {
+  if (webModelWarned.has(key)) return;
+  webModelWarned.add(key);
+  console.warn(message, detail);
+}
+
+type SelectModelRemote = { readonly selectModel?: (request: unknown) => Promise<unknown> };
+
+/**
+ * 页面分析会话按配置切换模型。
+ * - 已经是目标模型时直接跳过，不重复下发；
+ * - 宿主路由与模型可能还没就绪：失败按退避重试，仍失败只保留当前模型并提示一次；
+ * - 未配置模型或解析不出 provider/model 时保持现状，不刷错误。
+ */
 async function applyWebModel(ctx: Context, sessionId: string): Promise<void> {
-  const target = await modelSelectionFor(snapshot.webConfig.modelKey);
-  if (target === undefined) {
-    console.warn('[tongyun-mini-assistant] web model skipped', snapshot.webConfig.modelKey);
+  const config = refreshWebConfig();
+  if (config.modelKey.length === 0) {
+    syncWebSelection(ctx);
     return;
   }
-  const remote = (ctx as unknown as {
-    remote?: { session?: { selectModel?: (request: unknown) => Promise<unknown> } };
-  }).remote;
-  try {
-    await remote?.session?.selectModel?.({ sessionId, provider: target.provider, model: target.model });
+  const running = webModelInflight.get(sessionId);
+  if (running !== undefined) {
+    await running;
+    return;
+  }
+  const task = runApplyWebModel(ctx, sessionId, config.modelKey)
+    .finally(() => { webModelInflight.delete(sessionId); });
+  webModelInflight.set(sessionId, task);
+  await task;
+}
+
+async function runApplyWebModel(ctx: Context, sessionId: string, modelKey: string): Promise<void> {
+  const target = await modelSelectionFor(modelKey);
+  if (target === undefined) {
+    warnOnce(`resolve:${sessionId}:${modelKey}`, '[tongyun-mini-assistant] web model skipped', modelKey);
+    syncWebSelection(ctx);
+    return;
+  }
+  const targetKey = `${target.provider}\u0000${target.model}`;
+  const sessions = ctx.sessions as unknown as ISessions;
+  const current = currentSessionSelection(sessions, sessionId);
+  // 投影读不到时用上次成功下发的结果兜底，避免重复 RPC。
+  if (current === undefined && webModelApplied.get(sessionId) === targetKey) {
+    syncWebSelection(ctx);
+    return;
+  }
+  if (current?.provider === target.provider && current.model === target.model) {
+    webModelApplied.set(sessionId, targetKey);
+    syncWebSelection(ctx);
+    return;
+  }
+  const remote = (ctx as unknown as { remote?: { session?: SelectModelRemote } }).remote;
+  const selectModel = remote?.session?.selectModel;
+  if (selectModel === undefined) {
+    warnOnce(`remote:${sessionId}`, '[tongyun-mini-assistant] web model selector unavailable');
+    syncWebSelection(ctx);
+    return;
+  }
+  for (const wait of WEB_MODEL_RETRY_DELAYS) {
+    if (wait > 0) await delay(wait);
+    let outcome: unknown;
+    try {
+      outcome = await selectModel({ sessionId, provider: target.provider, model: target.model });
+    } catch (error) {
+      warnOnce(`select:${sessionId}:${targetKey}`, '[tongyun-mini-assistant] select web model failed', error);
+      continue;
+    }
+    // 远端以 RemoteResult 收敛失败，不抛异常：必须自己判定，否则会把失败当成成功。
+    const boxed = outcome !== null && typeof outcome === 'object'
+      ? outcome as { ok?: unknown; error?: { message?: unknown } }
+      : undefined;
+    if (boxed?.ok === false) {
+      warnOnce(`select:${sessionId}:${targetKey}`, '[tongyun-mini-assistant] web model rejected',
+        typeof boxed.error?.message === 'string' ? boxed.error.message : targetKey);
+      continue;
+    }
+    if (boxed?.ok !== true) {
+      // 没有明确成功（例如该会话不允许切换模型）：重试没有意义。
+      warnOnce(`select:${sessionId}:unavailable`, '[tongyun-mini-assistant] web model selection unavailable', sessionId);
+      break;
+    }
+    webModelApplied.set(sessionId, targetKey);
+    syncWebSelection(ctx);
     console.warn('[tongyun-mini-assistant] web model applied', target.provider, target.model);
+    return;
+  }
+  // 重试仍失败：保留当前模型，提示已经打过一次，这里只刷新界面状态。
+  syncWebSelection(ctx);
+}
+
+/** base64 PNG → 浏览器文件：官方附件入口只认 File，图片会随消息一起发给模型。 */
+function pngFile(png: string, title: string): File {
+  const binary = atob(png);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  const safe = title.replace(/[\\/:*?"<>|]/gu, '_').slice(0, 40);
+  return new File([bytes], `页面截图-${safe === '' ? 'window' : safe}.png`, { type: 'image/png' });
+}
+
+/** 公开的 conversation 门面只暴露发送与取消，附件登记在服务实现上，这里按结构取用。 */
+interface DraftAttachmentCreator {
+  readonly createDrafts?: (sessionId: unknown, files: readonly File[]) => readonly { readonly id: unknown }[];
+}
+
+/**
+ * 客户端自动截图：由载体截取窗口栈顶那屏，挂到当前草稿上。
+ * 只在用户真正要发送时才调用——这样每次分析拿到的都是发送那一刻的屏幕，也避免无意义截图。
+ */
+async function attachAutoScreenshot(
+  ctx: Context,
+  sessionId: SessionId,
+  input: SessionInput,
+): Promise<boolean> {
+  const bridge = window.workdshMiniAssistant;
+  if (bridge?.capturePage === undefined) return false;
+  try {
+    const captured = await bridge.capturePage();
+    if (captured?.ok !== true) {
+      console.warn('[tongyun-mini-assistant] auto capture skipped', captured?.error);
+      return false;
+    }
+    const creator = ctx.conversation as unknown as DraftAttachmentCreator;
+    if (creator.createDrafts === undefined) return false;
+    const drafts = creator.createDrafts(sessionId, [pngFile(captured.result.png, captured.result.window.title)]);
+    const ids = drafts.map(draft => draft.id) as unknown as Parameters<SessionInput['addAttachments']>[0];
+    if (ids.length === 0) return false;
+    const attached = input.addAttachments(ids);
+    console.warn('[tongyun-mini-assistant] auto capture attached', captured.result.window.title, captured.result.width, captured.result.height, attached);
+    return attached;
   } catch (error) {
-    console.warn('[tongyun-mini-assistant] select web model failed', error);
+    console.warn('[tongyun-mini-assistant] auto capture failed', error);
+    return false;
+  }
+}
+
+/** 会话是否已经发过第一个问题：首轮才截屏、才带技能，追问沿用首轮结果。 */
+const WEB_STARTED_PREFIX = 'workdsh.tongyun-mini.webStarted.';
+
+function webStartedKey(sessionId: string): string {
+  return `${WEB_STARTED_PREFIX}${sessionId}`;
+}
+
+function webSessionStarted(sessionId: string): boolean {
+  return window.localStorage.getItem(webStartedKey(sessionId)) === '1';
+}
+
+function markWebSessionStarted(sessionId: string): void {
+  window.localStorage.setItem(webStartedKey(sessionId), '1');
+}
+
+/**
+ * 页面分析模式的发送流程。
+ * 首轮：按草稿组装消息并截取当前窗口作为附件；
+ * 追问：只发用户这句话，不重复截图、不重复带技能命令（沿用首轮已注入的技能上下文）。
+ */
+async function submitWebTask(ctx: Context): Promise<void> {
+  const sessionId = activeSessions.get('web');
+  if (sessionId === undefined) return;
+  const sessions = ctx.sessions as unknown as ISessions;
+  const firstTurn = !webSessionStarted(sessionId);
+  publish({ preparing: firstTurn });
+  try {
+    await sessions.using(sessionId, { source: 'miniAssistant' }, async (reference) => {
+      await reference.ready.catch(() => undefined);
+      const input = ctx.conversation.input.for(reference.binding.ctx);
+      const state = input.state.getSnapshot();
+      if (state.phase !== 'plain') return;
+      const text = state.draft;
+      // 追问没有截图也不能凭空分析：输入框为空时什么都不发。
+      if (!firstTurn && text.trim().length === 0 && state.attachmentIds.length === 0) return;
+      const hasAttachment = state.attachmentIds.length > 0;
+      if (firstTurn && !hasAttachment) await attachAutoScreenshot(ctx, sessionId, input);
+      input.setDraft(composeWebTaskPrompt(snapshot.webConfig, text, firstTurn));
+      input.submit();
+      markWebSessionStarted(sessionId);
+      // 开始对话后说明卡片自动收起，只有新建会话才重新出现。
+      dismissWebIntro();
+    });
+  } finally {
+    publish({ preparing: false });
+  }
+}
+
+/** 已经为哪些页面分析会话预填过技能命令：避免刷新目录时反复把用户清掉的草稿写回去。 */
+const seededSkillSessions = new Set<string>();
+
+/**
+ * 初始化与新建会话时把配置的「分析技能」带进输入框。
+ * 预填的是官方命令令牌（`/技能名`），发送时由官方输入区按命令执行，
+ * 用户也能直接看到当前会话用的是什么技能；草稿非空时一律不覆盖。
+ */
+async function seedWebSkillDraft(ctx: Context, sessionId: string): Promise<void> {
+  const { skillName } = refreshWebConfig();
+  if (skillName.length === 0 || seededSkillSessions.has(sessionId)) return;
+  // 已经在对话中的会话不再补技能：技能只属于首轮，追问时不该出现。
+  if (webSessionStarted(sessionId)) return;
+  seededSkillSessions.add(sessionId);
+  const sessions = ctx.sessions as unknown as ISessions;
+  try {
+    await sessions.using(sessionId as SessionId, { source: 'miniAssistant' }, async (reference) => {
+      await reference.ready.catch(() => undefined);
+      const input = ctx.conversation.input.for(reference.binding.ctx);
+      const state = input.state.getSnapshot();
+      if (state.phase !== 'plain') return;
+      if (state.draft.trim().length > 0 || state.attachmentIds.length > 0) return;
+      // 带一个结尾空格：等价于用户敲完命令后按空格，输入区会结束补全并把令牌收成技能，
+      // 不再停在「需要点一下补全项」的状态。
+      input.setDraft(`/${skillName} `);
+      console.warn('[tongyun-mini-assistant] web skill seeded', skillName);
+    });
+  } catch (error) {
+    console.warn('[tongyun-mini-assistant] seed web skill failed', error);
   }
 }
 
 /**
- * 把默认技能指令写进会话输入框。
- * 只在持有会话引用期间输入框才可寻址，因此整个写入过程包在 using 里；
- * 面板刚打开时输入框可能尚未挂载，按固定节奏重试；被清空时最多补写一次，
- * 用户已经写了内容则不再覆盖。
+ * 打开页面分析会话后切换模型并带出配置的技能。输入框只放一个技能命令，
+ * 固定指令在发送那一刻才拼进消息（见 submitWebTask）。
  */
-async function prefillWebSkill(
-  ctx: Context,
-  sessions: ISessions,
-  sessionId: SessionId,
-  draft: string,
-): Promise<void> {
-  await sessions.using(sessionId, { source: 'miniAssistant' }, async (reference) => {
-    await reference.ready.catch(() => undefined);
-    let written = 0;
-    for (let attempt = 0; attempt < 30; attempt++) {
-      const current = (() => {
-        try {
-          const input = ctx.conversation.input.for(reference.binding.ctx);
-          return { input, text: input.state.getSnapshot().draft };
-        } catch (error) {
-          console.warn('[tongyun-mini-assistant] web skill draft unresolved', error);
-          return undefined;
-        }
-      })();
-      if (current === undefined) {
-        await delay(200);
-        continue;
-      }
-      if (current.text.trim().length > 0) {
-        console.warn('[tongyun-mini-assistant] web skill draft present', JSON.stringify(current.text));
-        return;
-      }
-      if (written >= 2) {
-        console.warn('[tongyun-mini-assistant] web skill draft lost after write');
-        return;
-      }
-      current.input.setDraft(draft);
-      written += 1;
-      console.warn('[tongyun-mini-assistant] web skill draft written', JSON.stringify(draft));
-      // 输入框重新挂载可能把草稿清空，等一下再核验一次。
-      await delay(400);
-    }
-  });
-}
-
-/** 打开页面分析会话后按配置预填技能指令，并在需要时绑定默认专家。 */
 async function applyWebModeBinding(ctx: Context, mode: PanelMode): Promise<void> {
   if (mode !== 'web') return;
-  const sessionId = activeSessions.get('web');
+  // 先按存储刷新配置与「当前模型」提示：即使配置不可用，也要能提示图片输入风险。
+  refreshWebConfig();
+  syncWebSelection(ctx);
+  const sessionId = webSessionId();
   if (sessionId === undefined) return;
-  const { webConfig, availability } = snapshot;
+  const { availability } = snapshot;
   if (!availability.available) {
-    console.warn('[tongyun-mini-assistant] web binding skipped', availability.reasons.join(' | '));
+    // 未配置模型属于常见状态：同一原因只提示一次，避免每次绑定都刷屏。
+    warnOnce(`binding:${availability.reasons.join(' | ')}`, '[tongyun-mini-assistant] web binding skipped',
+      availability.reasons.join(' | '));
     return;
   }
-  const sessions = ctx.sessions as unknown as ISessions;
-  // 技能预填与模型切换互不阻断：任一失败都只记录，不影响另一项。
-  if (webConfig.approach === 'expert' && webConfig.expertId.length > 0) {
-    void bindWebExpert(String(sessionId), webConfig.expertId);
-  } else {
-    const draft = webSkillDraft(webConfig);
-    try {
-      await prefillWebSkill(ctx, sessions, sessionId, draft);
-    } catch (error) {
-      console.warn('[tongyun-mini-assistant] prefill web skill draft failed', error);
-    }
-  }
-  await applyWebModel(ctx, String(sessionId));
+  await applyWebModel(ctx, sessionId);
+  await seedWebSkillDraft(ctx, sessionId);
 }
 
 async function ensureModeSessionInner(ctx: Context, mode: PanelMode): Promise<void> {
@@ -408,6 +719,8 @@ function selectMode(ctx: Context, mode: PanelMode): void {
   if (mode === 'web' && !snapshot.availability.available) return;
   publish({ mode });
   applyModeAttribute(mode);
+  // 切走时清掉图片输入提示，切入时先按现有会话给出提示（下发在会话绑定后完成）。
+  syncWebSelection(ctx);
   void ensureModeSession(ctx, mode);
 }
 
@@ -427,36 +740,124 @@ async function createModeSession(ctx: Context, mode: PanelMode): Promise<void> {
 
 /* ------------------------------------------------------------------ 面板头部 */
 
-function ModeIcon({ mode }: { readonly mode: PanelMode }): React.ReactElement {
-  if (mode === 'assistant') {
-    return (
-      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-        <path d="M2.5 4.5h11v7h-6l-3 2.2v-2.2h-2z" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (mode === 'task') {
-    return (
-      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-        <rect x="2.5" y="2.5" width="11" height="11" rx="2.4" />
-        <path d="M5.5 6h5M5.5 9h3.5" />
-      </svg>
-    );
-  }
+/* ------------------------------------------------------------------ 顶部图标 */
+
+/** 工具条图标统一 24 栅格、18px 视觉盒：描边 1.9、圆头圆角，避免各图标粗细不一。 */
+function StrokeIcon({ children }: { readonly children: React.ReactNode }): React.ReactElement {
   return (
-    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <circle cx="8" cy="8" r="5.4" />
-      <path d="M2.8 8h10.4M8 2.6c1.6 1.6 2.4 3.4 2.4 5.4S9.6 11.8 8 13.4C6.4 11.8 5.6 10 5.6 8S6.4 4.2 8 2.6Z" />
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
     </svg>
   );
 }
 
-function LayersIcon(): React.ReactElement {
+/** 收起：圆角方框 + 减号。 */
+function CollapseIcon(): React.ReactElement {
   return (
-    <svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-      <path d="m8 2.4 5.4 2.8L8 8 2.6 5.2 8 2.4Z" strokeLinejoin="round" />
-      <path d="m2.6 8.2 5.4 2.8 5.4-2.8" strokeLinejoin="round" />
+    <StrokeIcon>
+      <rect x="3" y="3" width="18" height="18" rx="4.5" />
+      <path d="M8 12h8" />
+    </StrokeIcon>
+  );
+}
+
+/** 任务列表：点线列表。 */
+function TasksIcon(): React.ReactElement {
+  return (
+    <StrokeIcon>
+      <path d="M3 6h.01" /><path d="M3 12h.01" /><path d="M3 18h.01" />
+      <path d="M8 6h13" /><path d="M8 12h13" /><path d="M8 18h13" />
+    </StrokeIcon>
+  );
+}
+
+/** 新建任务：气泡 + 加号。 */
+function NewTaskIcon(): React.ReactElement {
+  return (
+    <StrokeIcon>
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      <path d="M8 11h8" />
+      <path d="M12 7v8" />
+    </StrokeIcon>
+  );
+}
+
+/** 打开主窗口：大窗口 + 左上箭头 + 右下小窗口。 */
+function OpenMainIcon(): React.ReactElement {
+  return (
+    <StrokeIcon>
+      <path d="M17.4 12.2V7.2a2.8 2.8 0 0 0-2.8-2.8H6.2a2.8 2.8 0 0 0-2.8 2.8v6.4a2.8 2.8 0 0 0 2.8 2.8h5.8" />
+      <path d="M11.4 11.7 7.1 7.4" />
+      <path d="M7.1 10.5V7.4h3.1" />
+      <rect x="12" y="12.2" width="8.4" height="7.2" rx="2.2" />
+    </StrokeIcon>
+  );
+}
+
+/** 图钉轮廓（Phosphor push-pin）：未置顶用线框，置顶后旋转摆正并实心填充。 */
+const PIN_OUTLINE =
+  'M235.32,81.37,174.63,20.69a16,16,0,0,0-22.63,0L98.37,74.49c-10.66-3.34-35-7.37-60.4,13.14a16,16,0,0,0-1.29,23.78L85,159.71,42.34,202.34a8,8,0,0,0,11.32,11.32L96.29,171l48.29,48.29A16,16,0,0,0,155.9,224c.38,0,.75,0,1.13,0a15.93,15.93,0,0,0,11.64-6.33c19.64-26.1,17.75-47.32,13.19-60L235.33,104A16,16,0,0,0,235.32,81.37ZM224,92.69h0l-57.27,57.46a8,8,0,0,0-1.49,9.22c9.46,18.93-1.8,38.59-9.34,48.62L48,100.08c12.08-9.74,23.64-12.31,32.48-12.31A40.13,40.13,0,0,1,96.81,91a8,8,0,0,0,9.25-1.51L163.32,32,224,92.68Z';
+const PIN_SOLID =
+  'M235.33,104l-53.47,53.65c4.56,12.67,6.45,33.89-13.19,60A15.93,15.93,0,0,1,157,224c-.38,0-.75,0-1.13,0a16,16,0,0,1-11.32-4.69L96.29,171,53.66,213.66a8,8,0,0,1-11.32-11.32L85,159.71l-48.3-48.3A16,16,0,0,1,38,87.63c25.42-20.51,49.75-16.48,60.4-13.14L152,20.7a16,16,0,0,1,22.63,0l60.69,60.68A16,16,0,0,1,235.33,104Z';
+
+function PinIcon({ pinned }: { readonly pinned: boolean }): React.ReactElement {
+  return (
+    <svg viewBox="0 0 256 256" width="18" height="18" fill="currentColor" aria-hidden="true">
+      {pinned ? (
+        <g transform="translate(128 128) rotate(-45) scale(.92) translate(-135 -122)">
+          <path d={PIN_SOLID} />
+        </g>
+      ) : (
+        <g transform="translate(128 128) scale(.923) translate(-128 -128)">
+          <path d={PIN_OUTLINE} />
+        </g>
+      )}
     </svg>
+  );
+}
+
+/** 菜单选中勾选。 */
+function CheckIcon(): React.ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 12.4 9.2 18.6 21 6.8" />
+    </svg>
+  );
+}
+
+/** 三种面板模式的语义图标：助理=气泡、任务=任务卡、页面分析=地球。 */
+function ModeIcon({ mode }: { readonly mode: PanelMode }): React.ReactElement {
+  if (mode === 'assistant') {
+    return (
+      <StrokeIcon>
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </StrokeIcon>
+    );
+  }
+  if (mode === 'task') {
+    return (
+      <StrokeIcon>
+        <path d="M21 10.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.5" />
+        <path d="m9 11 3 3L22 4" />
+      </StrokeIcon>
+    );
+  }
+  return (
+    <StrokeIcon>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a13 13 0 0 0 0 18 13 13 0 0 0 0-18" />
+      <path d="M3 12h18" />
+    </StrokeIcon>
   );
 }
 
@@ -465,7 +866,7 @@ function LayersIcon(): React.ReactElement {
 const MODE_TRIGGER_LABEL: Readonly<Record<PanelMode, string>> = {
   assistant: '助理模式',
   task: '任务模式',
-  web: '页面分析模式',
+  web: '页面分析',
 }
 
 function ModeSwitcher({ ctx }: { readonly ctx: Context }): React.ReactElement {
@@ -474,6 +875,24 @@ function ModeSwitcher({ ctx }: { readonly ctx: Context }): React.ReactElement {
   const [anchor, setAnchor] = React.useState({ left: 8, top: 44 });
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const toggleRef = React.useRef<HTMLButtonElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  /** 菜单宽度上限 286，窗口更窄时按窗口宽度收缩。 */
+  const menuWidth = React.useCallback((): number => Math.min(286, window.innerWidth - 16), []);
+  React.useLayoutEffect(() => {
+    if (!open) return;
+    // 菜单渲染后按实际高度判断是否需要向上翻转，避免底部被窗口裁掉。
+    const menu = menuRef.current;
+    const toggle = toggleRef.current;
+    if (menu === null || toggle === null) return;
+    const rect = toggle.getBoundingClientRect();
+    const margin = 8;
+    const height = menu.offsetHeight;
+    const below = rect.bottom + 6;
+    const top = below + height > window.innerHeight - margin
+      ? Math.max(margin, rect.top - height - 6)
+      : below;
+    setAnchor(current => (current.top === top ? current : { ...current, top }));
+  }, [open]);
   React.useEffect(() => {
     if (!open) return undefined;
     const close = (event: MouseEvent): void => {
@@ -487,29 +906,42 @@ function ModeSwitcher({ ctx }: { readonly ctx: Context }): React.ReactElement {
   return (
     <div className="tongyun-mini-mode" ref={rootRef}>
       <button
-        className="tongyun-mini-collapse tongyun-mini-mode-toggle"
+        className="tongyun-mini-mode-toggle"
         ref={toggleRef}
         type="button"
         aria-label={`面板模式：${current.label}`}
         aria-expanded={open}
-        data-active={open}
+        data-open={open}
         onClick={() => {
           // 菜单用 fixed 定位，直接锚在按钮下方，避免被标题栏的裁剪区域切掉。
           const rect = toggleRef.current?.getBoundingClientRect();
-          if (!open && rect !== undefined) setAnchor({ left: rect.left, top: rect.bottom + 6 });
+          if (!open && rect !== undefined) {
+            // 胶囊在右侧，按窗口宽度把左边界收进可视区，否则右侧内容会被裁掉。
+            const margin = 8;
+            const width = menuWidth();
+            const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+            setAnchor({ left, top: rect.bottom + 6 });
+          }
           setOpen(value => !value);
         }}
       >
-        <LayersIcon />
+        <span className="tongyun-mini-mode-icon"><ModeIcon mode={state.mode} /></span>
         <span className="tongyun-mini-mode-label">{MODE_TRIGGER_LABEL[state.mode]}</span>
+        <svg className="tongyun-mini-mode-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m6 9.5 6 6 6-6" />
+        </svg>
       </button>
       {open ? (
         <div
           className="tongyun-mini-mode-menu"
+          ref={menuRef}
           role="menu"
           style={{ left: anchor.left, top: anchor.top }}
         >
-          <div className="tongyun-mini-mode-title">选择面板模式（各模式使用独立会话）</div>
+          <div className="tongyun-mini-mode-head">
+            <span>选择面板模式</span>
+            <span className="tongyun-mini-mode-hint">独立会话</span>
+          </div>
           {PANEL_MODES.map((mode) => {
             const blocked = mode.value === 'web' && !state.availability.available;
             const active = mode.value === state.mode;
@@ -518,7 +950,8 @@ function ModeSwitcher({ ctx }: { readonly ctx: Context }): React.ReactElement {
                 key={mode.value}
                 className="tongyun-mini-mode-item"
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={active}
                 data-active={active}
                 disabled={blocked}
                 onClick={() => {
@@ -537,9 +970,11 @@ function ModeSwitcher({ ctx }: { readonly ctx: Context }): React.ReactElement {
                   <span className="tongyun-mini-mode-desc">{mode.description}</span>
                   {blocked ? <span className="tongyun-mini-mode-warn">{state.availability.reasons[0]}</span> : null}
                 </span>
+                <span className="tongyun-mini-mode-check" aria-hidden="true"><CheckIcon /></span>
               </button>
             );
           })}
+          <div className="tongyun-mini-mode-foot">切换模式不会中断其它面板已有的会话</div>
         </div>
       ) : null}
     </div>
@@ -554,30 +989,28 @@ function MiniHeader({ ctx }: { readonly ctx: Context }): React.ReactElement {
       <div className="tongyun-mini-bar">
         <div className="tongyun-mini-group">
           <button
-            className="tongyun-mini-collapse"
+            className="tongyun-mini-icon-btn"
             type="button"
             aria-label="收起悬浮助手"
             onClick={() => window.workdshMiniAssistant?.closePanel?.()}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2.5" y="3" width="11" height="10" rx="2.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M5.2 8h5.6" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-            </svg>
+            <CollapseIcon />
             <span className="tongyun-mini-tooltip" role="tooltip">收起</span>
           </button>
           <PinnedToggle />
+          {/* 任务列表只服务任务面板，其它面板不展示入口。 */}
           {taskMode ? <TaskDrawerToggle ctx={ctx} /> : null}
-          <ModeSwitcher ctx={ctx} />
         </div>
         <div className="tongyun-mini-brand">
           <LogoMark size={20} idPrefix="tongyun-mini-header" />
           <span>警务助手</span>
         </div>
-        <div className="tongyun-mini-group">
+        <div className="tongyun-mini-group tongyun-mini-group-right">
+          <ModeSwitcher ctx={ctx} />
           {/* 三个面板都要「新建会话」：在悬浮球工作区另起一条并立即打开。 */}
           <NewSessionButton ctx={ctx} />
           <button
-            className="tongyun-mini-open-main"
+            className="tongyun-mini-icon-btn tongyun-mini-open-main"
             type="button"
             aria-label="打开主窗口"
             onClick={() => {
@@ -585,10 +1018,7 @@ function MiniHeader({ ctx }: { readonly ctx: Context }): React.ReactElement {
               window.workdshMiniAssistant?.openMainWindow?.(sessionId === undefined ? undefined : String(sessionId));
             }}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2.5" y="4.8" width="8.7" height="8.7" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
-              <path d="M8.6 3.4h4v4M12.4 3.6 7.7 8.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <OpenMainIcon />
             <span className="tongyun-mini-tooltip" role="tooltip">打开主窗口</span>
           </button>
         </div>
@@ -610,7 +1040,7 @@ function PinnedToggle(): React.ReactElement | null {
   if (pinned === undefined || bridge?.setPanelPinned === undefined) return null;
   return (
     <button
-      className="tongyun-mini-collapse tongyun-mini-pin"
+      className="tongyun-mini-icon-btn tongyun-mini-pin"
       type="button"
       aria-label={pinned ? '取消置顶' : '置顶面板'}
       aria-pressed={pinned}
@@ -621,10 +1051,7 @@ function PinnedToggle(): React.ReactElement | null {
         void bridge.setPanelPinned?.(next).then(setPinned).catch(() => setPinned(pinned));
       }}
     >
-      <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill={pinned ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.3">
-        <path d="M9.6 2.4 13.6 6.4l-1.5.6-2.3 2.3.3 2.5-1 .9-4.4-4.4.9-1 2.5.3 2.3-2.3.6-1.5Z" strokeLinejoin="round" />
-        <path d="M5.3 10.7 2.6 13.4" strokeLinecap="round" />
-      </svg>
+      <PinIcon pinned={pinned} />
       <span className="tongyun-mini-tooltip" role="tooltip">{pinned ? '取消置顶' : '置顶'}</span>
     </button>
   );
@@ -682,17 +1109,14 @@ function TaskDrawerToggle({ ctx }: { readonly ctx: Context }): React.ReactElemen
   React.useEffect(() => () => { delete document.documentElement.dataset.workdshTaskDrawer; }, []);
   return (
     <button
-      className="tongyun-mini-collapse tongyun-mini-tasks"
+      className="tongyun-mini-icon-btn tongyun-mini-tasks"
       type="button"
       aria-label="任务列表"
       aria-expanded={open}
       data-active={open}
       onClick={() => apply(!open)}
     >
-      <svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-        <rect x="2.4" y="2.6" width="11.2" height="10.8" rx="2.4" />
-        <path d="M5.6 2.8v10.4" />
-      </svg>
+      <TasksIcon />
       <span className="tongyun-mini-tooltip" role="tooltip">任务列表</span>
     </button>
   );
@@ -703,20 +1127,17 @@ function NewSessionButton({ ctx }: { readonly ctx: Context }): React.ReactElemen
   const busy = React.useRef(false);
   return (
     <button
-      className="tongyun-mini-collapse tongyun-mini-new-session"
+      className="tongyun-mini-icon-btn tongyun-mini-new-session"
       type="button"
-      aria-label="新建会话"
+      aria-label="新建任务"
       onClick={() => {
         if (busy.current) return;
         busy.current = true;
         void createModeSession(ctx, snapshot.mode).finally(() => { busy.current = false; });
       }}
     >
-      <svg viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-        <rect x="2.5" y="3.2" width="11" height="9.6" rx="2.4" />
-        <path d="M8 5.9v4.2M5.9 8h4.2" strokeLinecap="round" />
-      </svg>
-      <span className="tongyun-mini-tooltip" role="tooltip">新建会话</span>
+      <NewTaskIcon />
+      <span className="tongyun-mini-tooltip" role="tooltip">新建任务</span>
     </button>
   );
 }
@@ -752,8 +1173,80 @@ function WebModeNotice(): React.ReactElement | null {
       </div>
     );
   }
+  // 配置的模型可能没能下发（宿主未就绪、模型下线等）：当前会话实际在用文本模型时必须提示。
+  if (state.webModel?.multimodal === false) {
+    return (
+      <div className="tongyun-mini-web-alert" role="alert">
+        <div className="tongyun-mini-web-alert-title">当前模型不支持图片输入</div>
+        <ul>
+          <li>当前模型不支持图片输入，页面分析可能失败，请切换到多模态模型</li>
+        </ul>
+      </div>
+    );
+  }
   // 技能、模型、能力三个标签只是重复展示配置，配置本身在「桌面悬浮球」里维护，这里不再重复。
   return null;
+}
+
+/** 页面分析模式的能力说明：初始化时显示，一直保留到用户点关闭为止（按会话记住）。 */
+const WEB_INTRO_DISMISS_PREFIX = 'workdsh.tongyun-mini.webIntroDismissed.';
+
+function webIntroKey(): string | undefined {
+  const sessionId = activeSessions.get('web') ?? window.localStorage.getItem(sessionKeyFor('web'));
+  return sessionId === undefined || sessionId === null
+    ? undefined
+    : `${WEB_INTRO_DISMISS_PREFIX}${String(sessionId)}`;
+}
+
+/** 发送前的准备反馈：截取当前窗口需要几百毫秒，用一条明确提示代替「静默停顿」。 */
+function WebPreparing(): React.ReactElement | null {
+  const state = usePanelSnapshot();
+  if (state.mode !== 'web' || !state.preparing) return null;
+  return (
+    <div className="tongyun-mini-web-preparing" role="status" aria-live="polite">
+      <span className="tongyun-mini-web-preparing-dot" aria-hidden="true" />
+      正在截取当前页面，马上开始分析…
+    </div>
+  );
+}
+
+/** 收起当前会话的说明卡片：只写会话级标记，新建会话会重新出现。 */
+function dismissWebIntro(): void {
+  const key = webIntroKey();
+  if (key !== undefined) window.localStorage.setItem(key, '1');
+  // 通知一次订阅者，让输入框上方的说明立即消失。
+  publish({});
+}
+
+function WebModeIntro(): React.ReactElement | null {
+  const state = usePanelSnapshot();
+  // 关闭状态直接读存储：开始对话时由 dismissWebIntro 写入并触发重渲染。
+  const key = webIntroKey();
+  const dismissed = key !== undefined && window.localStorage.getItem(key) === '1';
+  // 说明卡片只是操作提示，不必等本地技能/模型目录读完：pending 期间也先显示，
+  // 只有目录读完且确实不可用（下方有单独的不可用提示）时才让位。
+  if (state.mode !== 'web') return null;
+  if (!state.availability.available && !state.availability.pending) return null;
+  if (dismissed) return null;
+  return (
+    <div className="tongyun-mini-web-intro" role="note">
+      <div className="tongyun-mini-web-intro-body">
+        {WEB_MODE_INTRO.lines.map(line => (
+          <div className="tongyun-mini-web-intro-text" key={line}>{line}</div>
+        ))}
+      </div>
+      <button
+        className="tongyun-mini-web-intro-close"
+        type="button"
+        aria-label="关闭说明"
+        onClick={dismissWebIntro}
+      >
+        <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+          <path d="m3 3 6 6M9 3l-6 6" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ 入口 */
@@ -846,15 +1339,64 @@ export function apply(ctx: Context): void {
     };
   }, 'workdsh.tongyun-mini.web-send-gate');
 
+  // 页面分析模式：输入框只显示一行短句，真正的固定指令与当前屏幕截图在发送这一刻才补齐。
+  // 在捕获阶段截住回车与发送按钮，先按草稿内容拼消息、截一张图，再走官方提交。
+  ctx.effect(() => {
+    let busy = false;
+    let lastAccepted = 0;
+    const isSendButton = (button: Element | null): boolean => {
+      const label = button?.getAttribute('aria-label') ?? '';
+      return /发送|send/iu.test(label) && !/停止|stop/iu.test(label);
+    };
+    const intercept = (event: Event): void => {
+      if (snapshot.mode !== 'web' || !snapshot.availability.available) return;
+      // 准备期间重复点发送没有意义，直接吞掉。
+      event.preventDefault();
+      event.stopPropagation();
+      const now = Date.now();
+      if (busy || now - lastAccepted < 1500) return;
+      lastAccepted = now;
+      busy = true;
+      void submitWebTask(ctx)
+        .catch((error) => { console.warn('[tongyun-mini-assistant] web submit failed', error); })
+        .finally(() => { busy = false; });
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      intercept(event);
+    };
+    const onClick = (event: MouseEvent): void => {
+      const button = event.target instanceof Element ? event.target.closest('button') : null;
+      if (!isSendButton(button)) return;
+      intercept(event);
+    };
+    // 空草稿时官方发送按钮是禁用态、不会派发点击事件，所以按坐标命中判断。
+    const onPointerDown = (event: PointerEvent): void => {
+      if (snapshot.mode !== 'web') return;
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const button = hit instanceof Element ? hit.closest('button') : null;
+      if (!isSendButton(button)) return;
+      intercept(event);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, 'workdsh.tongyun-mini.web-submit');
+
   // Single slots render the lowest priority, so shadow the official header instead of appending to it.
   ctx.slots.inject('conversation.header', () => ctx.slots.register(
     { name: 'conversation.header', priority: -1000 },
     () => <MiniHeader ctx={ctx} />));
 
-  // 页面分析模式的默认配置与不可用原因显示在输入框上方，不占用消息区。
+  // 页面分析模式的能力说明与不可用原因都显示在输入框上方，不占用消息区。
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'tongyun-mini-web-mode' },
-    WebModeNotice));
+    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /></>));
 
   void refreshCatalog();
   void ensureModeSession(ctx, snapshot.mode);

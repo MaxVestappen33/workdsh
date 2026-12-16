@@ -555,6 +555,35 @@ export function closeMiniAssistantPanel(log: MiniAssistantLog): void {
   syncMiniAssistantTaskPill()
 }
 
+/**
+ * 截图前临时隐藏悬浮球、任务胶囊和面板，返回恢复函数。
+ * 与 closeMiniAssistantPanel 不同，这里不写位置记忆、不改任务胶囊状态，
+ * 保证截图结束后界面和截图前完全一致。
+ */
+export function hideMiniAssistantSurfacesForCapture(): () => void {
+  const windows = [miniAssistantWindow, miniAssistantBall, miniAssistantTaskPill].filter(
+    (window): window is BrowserWindow => window !== undefined && !window.isDestroyed() && window.isVisible(),
+  )
+  for (const window of windows) window.hide()
+  return () => {
+    for (const window of windows) {
+      if (!window.isDestroyed()) window.showInactive()
+    }
+  }
+}
+
+/**
+ * 截图时要排除的本应用窗口：只有悬浮球、任务胶囊和面板本身。
+ * 主工作台窗口必须留在候选里——用户常常就是在客户端里看页面，截成别的应用就错了。
+ */
+export function miniAssistantSurfaceNativeIds(): string[] {
+  return [miniAssistantWindow, miniAssistantBall, miniAssistantTaskPill].flatMap((window) => {
+    if (window === undefined || window.isDestroyed()) return []
+    const nativeId = window.getMediaSourceId()?.split(':')[1]
+    return nativeId === undefined || nativeId === '' ? [] : [nativeId]
+  })
+}
+
 /** 退出账号、切换入口或退出软件时销毁悬浮球和面板；面板关闭按钮只销毁面板并回到悬浮球。 */
 export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog): void {
   destroyingMiniAssistant = true

@@ -43,7 +43,12 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, isMiniAssistantBallEnabled, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+
+import { captureLikelyTarget, startPageCaptureService, type PageCaptureEndpoint } from './page-capture-service.ts'
+
+/** 页面截图服务：仅在 app ready 后可用，端口与令牌每次启动重新生成且不落盘。 */
+let pageCaptureEndpoint: PageCaptureEndpoint | undefined
 
 const PROFILE_NAME = 'workdsh'
 /**
@@ -1702,6 +1707,12 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
     // 仅个人工作区注入：企业运行的模型配置由企业侧提供，载体不代注入（enterpriseEnvironment 走白名单）。
     // 启动环境显式提供的同名变量优先，文件值只作兜底（见 readModelCredentials）。
     ...(enterprise ? {} : readModelCredentials(process.resourcesPath ?? '', process.env)),
+    // WorkDSH 定制：页面截图能力由载体提供，Host 侧插件凭这里的地址与令牌调用。
+    // 令牌每次启动重新生成，只存在于进程环境，不写任何配置文件。
+    ...(pageCaptureEndpoint === undefined ? {} : {
+      WORKDSH_PAGE_CAPTURE_URL: pageCaptureEndpoint.url,
+      WORKDSH_PAGE_CAPTURE_TOKEN: pageCaptureEndpoint.token,
+    }),
     ELECTRON_RUN_AS_NODE: undefined,
     // WorkDSH 定制：让载体打包的 Node 信任系统证书库（--use-system-ca）。
     // 环境对 GitHub 系域名做 TLS 拦截，Node 默认只信内置 CA 导致安装插件时
@@ -2771,6 +2782,19 @@ function installMiniAssistantHandlers(): void {
   ipcMain.handle('workdsh:mini-assistant-panel-mode', () => getMiniAssistantPanelMode())
   ipcMain.handle('workdsh:mini-assistant-panel-set-mode', (_event, mode: unknown) =>
     setMiniAssistantPanelMode(normalizePanelMode(mode)))
+  // 页面分析模式的客户端自动截图：进入模式时直接截窗口栈顶那屏，用户不用先让模型判断截哪一屏。
+  // 与工具走同一套「隐藏悬浮界面 → 截图 → 恢复」，返回 PNG 由面板作为附件随消息发出。
+  ipcMain.handle('workdsh:mini-assistant-page-capture', async () => {
+    const outcome = await captureLikelyTarget({
+      hideSurfaces: hideMiniAssistantSurfacesForCapture,
+      excludeNativeIds: miniAssistantSurfaceNativeIds,
+      log: message => recordCarrier('page-capture', `client ${message}`),
+    })
+    recordCarrier('page-capture', outcome.ok
+      ? `client captured ${outcome.result.window.title} ${outcome.result.width}x${outcome.result.height}`
+      : `client capture skipped: ${outcome.error}`)
+    return outcome
+  })
   // 悬浮面板会话统一放在这个目录：渲染进程拿不到 userData，只能由载体提供路径并保证目录存在。
   ipcMain.handle('workdsh:floating-workspace-dir', () => {
     const directory = join(app.getPath('userData'), 'floating-ball')
@@ -2949,6 +2973,8 @@ if (!app.requestSingleInstanceLock()) {
   }
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => terminateOnSignal(signal))
   app.on('before-quit', event => {
+    pageCaptureEndpoint?.stop()
+    pageCaptureEndpoint = undefined
     if (quitting) { stopRuntime(); return }
     // 安装器交接期间不再接受普通退出请求，避免清理与安装并发。
     if (updaterInstalling) { event.preventDefault(); return }
@@ -2999,6 +3025,18 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => { void cleanProgressHelper() }, 60_000)
     startupLogFile = join(app.getPath('userData'), 'startup-timing.log')
     markStartup('app.whenReady 触发')
+    // 页面截图服务：Host 侧插件通过它枚举窗口、隐藏悬浮界面并截图。
+    // 不阻塞启动流程；登录到拉起 Host 之间通常有数秒，足够服务就绪。
+    void startPageCaptureService({
+      hideSurfaces: hideMiniAssistantSurfacesForCapture,
+      // Host 侧工具同样要能分析工作台自己：只排除悬浮界面，不排除主窗口。
+      excludeNativeIds: miniAssistantSurfaceNativeIds,
+      log: message => recordCarrier('page-capture', message),
+    }).then(endpoint => {
+      pageCaptureEndpoint = endpoint
+    }).catch(error => {
+      recordCarrier('page-capture', `start failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
     // 以 ready 之后的声明为准：部分 macOS 启动路径会忽略 ready 前的 activation policy。
     if (process.platform === 'darwin') {
       app.setActivationPolicy('regular')

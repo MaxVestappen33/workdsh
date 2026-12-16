@@ -84,6 +84,16 @@ test('pi-ai 模型条目携带容量与输入类型', () => {
   assert.deepEqual(modelRouteEntry({ ...model, modelType: 'MLLM' }).input, ['text', 'image']);
 });
 
+test('输入类型以后台声明为准：LLM 也能带图片，未知取值不写入', () => {
+  // 后台把类别与输入类型分开维护：类别是 LLM、输入类型勾了图片时必须写进配置。
+  assert.deepEqual(modelRouteEntry({ ...model, inputTypes: 'text,image' }).input, ['text', 'image']);
+  assert.deepEqual(modelRouteEntry({ ...model, inputTypes: 'IMAGE' }).input, ['image']);
+  // 后台没填输入类型时才退回按类别推断。
+  assert.deepEqual(modelRouteEntry({ ...model, inputTypes: '', modelType: 'MLLM' }).input, ['text', 'image']);
+  // 官方适配器不认识的模态不能写进配置。
+  assert.deepEqual(modelRouteEntry({ ...model, inputTypes: 'audio' }).input, ['text']);
+});
+
 test('推理档位声明与官方适配器保持同一条拒绝规则', () => {
   assert.equal(validateReasoningEfforts({ off: null, low: 'low', high: 'high' }), undefined);
   assert.match(validateReasoningEfforts({ off: '', low: 'low' }), /需要填写 API 参数值/u);
