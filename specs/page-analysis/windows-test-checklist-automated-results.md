@@ -23,12 +23,12 @@
 - 复测：`JSON.parse` 通过；`check:web-dsh-alignment` → `Web dependency declarations match the DSH target 0.2.1-rc.5; checked 544`。
 - 环境说明：本沙箱的 corepack 无法直连 registry 下载 `pnpm@10.34.5`（`fetch failed`，与 JSON 无关）。改用同版本 pnpm 直接执行后，安装**仍失败**，但原因已不是 JSON 而是 lockfile 漂移（见 P0-3），`check:web-dsh-alignment` 已实际解析该清单并与其他 manifest 交叉校验通过。
 
-### P0-3（P0-1 修复后暴露）`apps/web/pnpm-lock.yaml` 与 `packages/plugins/page-capture/package.json` 不一致
+### P0-3（P0-1 修复后暴露）`apps/web/pnpm-lock.yaml` 与 `packages/plugins/page-capture/package.json` 不一致 —— **已修复并复测**
 
 - 现象：`corepack pnpm install --frozen-lockfile`（本地同版本 pnpm 10.34.5）报 `ERR_PNPM_OUTDATED_LOCKFILE … pnpm-lock.yaml is not up to date with ../packages/plugins/page-capture/package.json`，差异为 `1 dependencies were added: @types/node@22.19.0`。
-- 证据：`packages/plugins/page-capture/package.json` 第 35 行声明 `"@types/node": "22.19.0"`，而 `pnpm-lock.yaml` 中该 workspace 包的 `devDependencies` 没有这一项。
-- 影响：Windows 打包规则第 1 步 `corepack pnpm install --frozen-lockfile` 仍然失败 → 依旧无法产出安装包。
-- 本次按指示只修两处 P0，未改动 lockfile；需另行确认是补 lockfile 还是移除该 devDependency。
+- 归因：`git cat-file -e aa198b4:packages/plugins/page-capture/package.json` → 文件不存在；`git log -- packages/plugins/page-capture/package.json` 只有 `ad1301e571`，即 `@types/node` 由 `ad1301e571` 随插件一起引入，**不是 `aa198b4` 引入**。按约定因此选择补 lockfile，而不是删除该 devDependency。
+- 修复：在 `apps/web/pnpm-lock.yaml` 的 `packages/plugins/page-capture` importer 下补 `@types/node`（`specifier: 22.19.0` / `version: 22.19.0`），其余内容未动（生成过程中被顺带改写的 `glob@7.2.3` deprecated 文案已还原）。
+- 复测：`pnpm install --frozen-lockfile` → `Done in 27.9s using pnpm v10.34.5`（exit 0）。
 
 ### P0-2 桌面端测试门禁在 `my-dev` 上为红：`tests/connection-lifecycle.spec.ts` 失败 —— **已修复并复测**
 
@@ -81,7 +81,8 @@ Unregistered module: ../../packages/plugins/profile-sync
 | `yarn check:layout` | 通过（双语 31 记录 / 62 文档一致） |
 | `yarn check:web-dsh-alignment` | 通过（修复 P0-1 后；`checked 544`） |
 | `yarn check:web-plan` | **失败**（P1-1，按要求未修） |
-| `apps/web: pnpm install --frozen-lockfile` | **失败**（P0-3：lockfile 与 page-capture 的 devDependency 不一致） |
+| `apps/web: pnpm install --frozen-lockfile` | 通过（修复 P0-3 后；`Done in 27.9s`，exit 0） |
+| `apps/web: pnpm --filter <插件> build` | 通过（`workdsh-ui` → chat / setting 依次产出 client bundle） |
 
 新增用例文件（未提交，供评审）：
 
@@ -228,8 +229,8 @@ Unregistered module: ../../packages/plugins/profile-sync
 
 | 项目 | 结论 |
 | --- | --- |
-| 能否用当前 my-dev 产出 Windows 安装包 | **否**（P0-1 已修，但仍被 P0-3 的 lockfile 漂移拦住） |
-| 自动化门禁是否全绿 | **否**（仅剩 P1-1 `check:web-plan`；P0-1、P0-2 已修复复测） |
+| 能否用当前 my-dev 产出 Windows 安装包 | 依赖项层面已具备（P0-1、P0-3 已修，`pnpm install --frozen-lockfile` 通过）；安装包本身未在本环境构建 |
+| 自动化门禁是否全绿 | **否**（仅剩 P1-1 `check:web-plan`；P0-1、P0-2、P0-3 已修复复测） |
 | 本次新增的清单自动化用例 | 53 条全部通过（chat 26 + setting 13 + desktop 14） |
 | 4.x Windows 专项是否已有结论 | **没有**，全部依赖真机与真实模型 |
 
@@ -260,7 +261,7 @@ node /tmp/yarn4/package/bin/yarn.js check:web-plan                # 失败（P1-
 
 ## 5. 建议的下一步（按优先级）
 
-1. ~~修复 `apps/web/package.json` 缺失逗号~~（已完成，`check:web-dsh-alignment` 转绿）；随后处理 P0-3：`pnpm-lock.yaml` 与 `packages/plugins/page-capture/package.json` 的 `@types/node` 不一致，否则 `pnpm install --frozen-lockfile` 仍失败。
+1. ~~修复 `apps/web/package.json` 缺失逗号~~（已完成，`check:web-dsh-alignment` 转绿）；~~补 `pnpm-lock.yaml` 的 `@types/node`~~（已完成，`pnpm install --frozen-lockfile` 通过）。
 2. ~~补 `apps/desktop/tests/connection-lifecycle.spec.ts` 的 `node:child_process` mock~~（已完成，桌面套件 344/344 通过）。
 3. 补 `check:web-plan` 要求的 README 与模块注册（brand / diagnostics / page-capture / profile-sync / tongyun-mini-assistant-setting）。
 4. 产品确认 D1（说明卡片「两行」）、D2（技能预填 vs 输入框为空）、D4（SkillHub 禁用范围）、D5（模式命名）。
