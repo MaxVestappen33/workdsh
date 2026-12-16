@@ -9,6 +9,8 @@ export const PRODUCT_SERVICES = Object.freeze({
   'workdsh-plugin-experts': 'workdshExperts',
   'workdsh-plugin-library': 'workdshLibrary',
   'workdsh-plugin-model-market': 'workdshModelMarket',
+  // 页面截图插件只消费共享的 tools/attachments，不提供自有服务；登记 tools 是为了让门禁照样校验该 bundle 已启动且完成初始化。
+  'workdsh-plugin-page-capture': 'tools',
   'workdsh-plugin-profile-sync': 'workdshProfileSync',
   'workdsh-plugin-projects': 'workdshProjects',
   'workdsh-plugin-prompts': 'workdshPrompts',
