@@ -12,7 +12,14 @@ vi.mock('../src/enterprise-auth.ts', () => ({
 }))
 vi.mock('../src/enterprise-plugins.ts',()=>({installedEnterprisePlugins:vi.fn(()=>['workdsh-provider-identity-enterprise','workdsh-plugin-enterprise-collaboration']),composeInstalledEnterprisePlugins:vi.fn(async()=>['workdsh-provider-identity-enterprise','workdsh-plugin-enterprise-collaboration'])}))
 vi.mock('../src/owned-process.ts', () => ({ trackOwnedProcess: vi.fn(), stopOwnedProcess: state.stop, stopOwnedProcessNow: vi.fn(async () => ({ confirmed: true, waitedMs: 0, detail: '根进程已消失' })), cleanOwnedProcessTree: vi.fn(async () => {}), terminateOwnedProcessImmediately: vi.fn(), reclaimOrphanedToolProcesses: vi.fn() }))
-vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
+// 页面截图服务在模块加载时就 promisify(execFile)，这里必须一并提供该导出，
+// 否则整套用例会因缺导出直接失败；测试里不允许真的执行外部命令。
+vi.mock('node:child_process', () => ({
+  spawn: vi.fn(),
+  execFile: vi.fn((_file: string, _args: readonly string[], _options: unknown, callback: (error: Error) => void) => {
+    callback(new Error('execFile is not available in this test'))
+  }),
+}))
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   class Window extends EventEmitter {

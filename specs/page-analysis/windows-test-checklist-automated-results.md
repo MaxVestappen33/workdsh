@@ -12,21 +12,30 @@
 
 ## 0. 先看问题（阻塞与待确认）
 
-### P0-1 `apps/web/package.json` 在 `my-dev` 上是**非法 JSON**，Web 与打包链路全部中断
+### P0-1 `apps/web/package.json` 在 `my-dev` 上是**非法 JSON**，Web 与打包链路全部中断 —— **已修复并复测**
 
 - 现象：`"typecheck"` 脚本行末尾缺少逗号，`JSON.parse` 直接抛错。
-- 复现：
+- 复现（修复前）：
   - `cd apps/web && corepack pnpm install --frozen-lockfile` → `Invalid package.json in package.json`
   - `node /tmp/…/yarn.js check:web-dsh-alignment` → `JSON.parse` 抛 `Expected ',' or '}' after property value`
 - 引入提交：`aa198b4ad1 feat: 新增用户画像云端同步`（`338be044cc` 时仍合法，`origin/main` 合法）。
-- 影响：按 `AGENTS.md` 与仓库规则 9 的 Windows 打包顺序，第 1 步 `corepack pnpm install/build`（apps/web）与第 2 步 `pack-workdsh-profile.mjs` 都无法执行，因此**无法用当前 my-dev 产出清单要求的安装包**；`check:web-dsh-alignment` 门禁为红。
-- 本环境只读定位，未修改业务文件。
+- 修复：仅在该行末尾补一个逗号，未改动其它脚本内容。
+- 复测：`JSON.parse` 通过；`check:web-dsh-alignment` → `Web dependency declarations match the DSH target 0.2.1-rc.5; checked 544`。
+- 环境说明：本沙箱的 corepack 无法直连 registry 下载 `pnpm@10.34.5`（`fetch failed`，与 JSON 无关）。改用同版本 pnpm 直接执行后，安装**仍失败**，但原因已不是 JSON 而是 lockfile 漂移（见 P0-3），`check:web-dsh-alignment` 已实际解析该清单并与其他 manifest 交叉校验通过。
 
-### P0-2 桌面端测试门禁在 `my-dev` 上为红：`tests/connection-lifecycle.spec.ts` 失败
+### P0-3（P0-1 修复后暴露）`apps/web/pnpm-lock.yaml` 与 `packages/plugins/page-capture/package.json` 不一致
+
+- 现象：`corepack pnpm install --frozen-lockfile`（本地同版本 pnpm 10.34.5）报 `ERR_PNPM_OUTDATED_LOCKFILE … pnpm-lock.yaml is not up to date with ../packages/plugins/page-capture/package.json`，差异为 `1 dependencies were added: @types/node@22.19.0`。
+- 证据：`packages/plugins/page-capture/package.json` 第 35 行声明 `"@types/node": "22.19.0"`，而 `pnpm-lock.yaml` 中该 workspace 包的 `devDependencies` 没有这一项。
+- 影响：Windows 打包规则第 1 步 `corepack pnpm install --frozen-lockfile` 仍然失败 → 依旧无法产出安装包。
+- 本次按指示只修两处 P0，未改动 lockfile；需另行确认是补 lockfile 还是移除该 devDependency。
+
+### P0-2 桌面端测试门禁在 `my-dev` 上为红：`tests/connection-lifecycle.spec.ts` 失败 —— **已修复并复测**
 
 - 现象：`[vitest] No "execFile" export is defined on the "node:child_process" mock`，来源 `src/page-capture-service.ts:19`（`promisify(execFile)`）经 `workdsh-main.ts` 引入。
 - 原因：该用例的 `vi.mock('node:child_process', () => ({ spawn: vi.fn() }))` 只 mock 了 `spawn`，新增的页面截图服务需要 `execFile`。
-- 影响：`yarn test` / `yarn check` 判红；属测试替身未跟上新增依赖，不是业务逻辑错误，但门禁必须修好才能作为发布依据。
+- 修复：mock 增加 `execFile`，回调直接返回错误（测试中不允许真的执行外部命令），并补注释说明页面截图服务在模块加载时 `promisify(execFile)`。
+- 复测：`vitest run` → **52 个文件 / 344 条通过 / 2 条跳过 / 0 失败**；`tsc -p tsconfig.tests.json --noEmit` 通过。
 
 ### P1-1 `check:web-plan` 为红（main 为绿）
 
@@ -64,15 +73,15 @@ Unregistered module: ../../packages/plugins/profile-sync
 | --- | --- |
 | `node --test packages/plugins/tongyun-mini-assistant-chat/tests/*.test.mjs` | **54 / 54 通过**（原有 28 + 新增 26） |
 | `node --test packages/plugins/tongyun-mini-assistant-setting/tests/*.test.mjs` | **24 / 24 通过**（原有 11 + 新增 13） |
-| `apps/desktop: vitest run` | **343 通过 / 1 失败 / 2 跳过**（失败为 P0-2 旧问题，含本次新增 14 条） |
+| `apps/desktop: vitest run` | **344 通过 / 0 失败 / 2 跳过**（52 个文件，含本次新增 14 条） |
 | `apps/desktop: tsc -p tsconfig.json --noEmit` | 通过（源码类型检查） |
 | `apps/desktop: tsc -p tsconfig.tests.json --noEmit` | 通过（含新增用例） |
 | `apps/desktop: yarn build` | 通过（载体产物生成正常） |
 | `yarn check:desktop-dsh-alignment` | 通过（`0.2.1-rc.5`，mac-x64 仍锁 `rc.4`） |
 | `yarn check:layout` | 通过（双语 31 记录 / 62 文档一致） |
-| `yarn check:web-dsh-alignment` | **失败**（P0-1） |
-| `yarn check:web-plan` | **失败**（P1-1） |
-| `apps/web: corepack pnpm install --frozen-lockfile` | **失败**（P0-1） |
+| `yarn check:web-dsh-alignment` | 通过（修复 P0-1 后；`checked 544`） |
+| `yarn check:web-plan` | **失败**（P1-1，按要求未修） |
+| `apps/web: pnpm install --frozen-lockfile` | **失败**（P0-3：lockfile 与 page-capture 的 devDependency 不一致） |
 
 新增用例文件（未提交，供评审）：
 
@@ -219,8 +228,8 @@ Unregistered module: ../../packages/plugins/profile-sync
 
 | 项目 | 结论 |
 | --- | --- |
-| 能否用当前 my-dev 产出 Windows 安装包 | **否**（P0-1：apps/web/package.json 非法 JSON） |
-| 自动化门禁是否全绿 | **否**（P0-2 桌面测试失败、P1-1 web-plan 失败、P0-1 连带 web 对齐失败） |
+| 能否用当前 my-dev 产出 Windows 安装包 | **否**（P0-1 已修，但仍被 P0-3 的 lockfile 漂移拦住） |
+| 自动化门禁是否全绿 | **否**（仅剩 P1-1 `check:web-plan`；P0-1、P0-2 已修复复测） |
 | 本次新增的清单自动化用例 | 53 条全部通过（chat 26 + setting 13 + desktop 14） |
 | 4.x Windows 专项是否已有结论 | **没有**，全部依赖真机与真实模型 |
 
@@ -251,8 +260,8 @@ node /tmp/yarn4/package/bin/yarn.js check:web-plan                # 失败（P1-
 
 ## 5. 建议的下一步（按优先级）
 
-1. 修复 `apps/web/package.json` 缺失逗号（`aa198b4` 引入），重跑 `pnpm install/build` 与 `check:web-dsh-alignment`。
-2. 修 `apps/desktop/tests/connection-lifecycle.spec.ts` 的 `node:child_process` mock（补 `execFile`），恢复 `yarn test`。
+1. ~~修复 `apps/web/package.json` 缺失逗号~~（已完成，`check:web-dsh-alignment` 转绿）；随后处理 P0-3：`pnpm-lock.yaml` 与 `packages/plugins/page-capture/package.json` 的 `@types/node` 不一致，否则 `pnpm install --frozen-lockfile` 仍失败。
+2. ~~补 `apps/desktop/tests/connection-lifecycle.spec.ts` 的 `node:child_process` mock~~（已完成，桌面套件 344/344 通过）。
 3. 补 `check:web-plan` 要求的 README 与模块注册（brand / diagnostics / page-capture / profile-sync / tongyun-mini-assistant-setting）。
 4. 产品确认 D1（说明卡片「两行」）、D2（技能预填 vs 输入框为空）、D4（SkillHub 禁用范围）、D5（模式命名）。
 5. 在 Windows 机器上按本报告「部分自动/未验证」条目做真机验收；失败时按清单第 7 节回传日志与截图。
