@@ -186,7 +186,9 @@ test('[5.2] 连续两次回车只提交一次（捕获期拦截 + 1.5s 去抖）
 test('[5.3] 按窗口取图时不隐藏面板，拖动面板不影响取图', () => {
   const capture = CAPTURE_SERVICE.slice(CAPTURE_SERVICE.indexOf('export async function captureWindow'))
   const direct = capture.slice(0, capture.indexOf('// 兜底'))
-  assert.match(direct, /if \(direct !== undefined && !direct\.isEmpty\(\)\) return captureResult\(target, direct\)/u)
+  // 直取路径除 isEmpty 外还要排除 Windows 的图标占位图（looksLikePlaceholder），仍然不隐藏面板。
+  assert.match(direct, /if \(direct !== undefined && !direct\.isEmpty\(\) && !looksLikePlaceholder\(direct, rect\)\)/u)
+  assert.match(direct, /return captureResult\(target, direct\)/u)
   assert.doesNotMatch(direct, /hideSurfaces\(\)/u)
 })
 

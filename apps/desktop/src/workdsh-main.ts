@@ -43,7 +43,7 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 import { captureLikelyTarget, startPageCaptureService, type PageCaptureEndpoint } from './page-capture-service.ts'
 
@@ -2788,6 +2788,7 @@ function installMiniAssistantHandlers(): void {
     const outcome = await captureLikelyTarget({
       hideSurfaces: hideMiniAssistantSurfacesForCapture,
       excludeNativeIds: miniAssistantSurfaceNativeIds,
+      panelNativeId: miniAssistantPanelNativeId,
       log: message => recordCarrier('page-capture', `client ${message}`),
     })
     recordCarrier('page-capture', outcome.ok
@@ -3031,6 +3032,7 @@ if (!app.requestSingleInstanceLock()) {
       hideSurfaces: hideMiniAssistantSurfacesForCapture,
       // Host 侧工具同样要能分析工作台自己：只排除悬浮界面，不排除主窗口。
       excludeNativeIds: miniAssistantSurfaceNativeIds,
+      panelNativeId: miniAssistantPanelNativeId,
       log: message => recordCarrier('page-capture', message),
     }).then(endpoint => {
       pageCaptureEndpoint = endpoint

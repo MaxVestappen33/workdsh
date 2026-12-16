@@ -76,6 +76,12 @@ declare global {
 let sessionContext: Context | undefined;
 let sessionQueue: Promise<void> = Promise.resolve();
 let bindingGeneration = 0;
+/** 启动恢复竞态只在渲染进程首次加载时出现一次，之后的重开与切模式不再抢占绑定。 */
+let bindingHeld = false;
+/** 用户主动切换工作区/会话的时刻；启动绑定据此让路，避免把用户刚切过去的会话拉回原会话。 */
+let userNavigationAt = 0;
+/** 用户最近一次自己选中的会话：启动绑定即使完成得更晚，也要把主视图还给用户的选择。 */
+let lastUserSessionId: string | undefined;
 /** 每个模式各自保留的活动会话，切换模式时互不影响。 */
 const activeSessions = new Map<PanelMode, SessionId>();
 
@@ -368,15 +374,18 @@ function assistantSessionPort(ctx: Context, sessions: ISessions, mode: PanelMode
     getStored: () => window.localStorage.getItem(sessionKey),
     setStored: (sessionId) => window.localStorage.setItem(sessionKey, sessionId),
     clearStored: () => window.localStorage.removeItem(sessionKey),
-    // 已保存会话必须仍属于悬浮球工作区，否则重建，避免旧会话跑到默认工作区。
-    isReusable: (sessionId) => {
-      const floatingId = floatingWorkspaceId();
-      if (floatingId === undefined) return true;
-      const byId = sessions.list.getSnapshot().byId as Record<string, { workspaceId?: string } | undefined>;
-      const workspaceId = byId[sessionId]?.workspaceId;
-      // 摘要里可能没有工作区字段：只有明确知道它在别的工作区时才拒绝复用。
-      return workspaceId === undefined || workspaceId === floatingId;
-    },
+    // 任务面板支持切换工作区：已保存会话可以落在任意工作区，只有会话本身不存在时才重建；
+    // 助理与页面分析模式仍固定用悬浮球工作区，会话跑到别处时丢弃并重建。
+    ...(mode === 'task' ? {} : {
+      isReusable: (sessionId: string): boolean => {
+        const floatingId = floatingWorkspaceId();
+        if (floatingId === undefined) return true;
+        const byId = sessions.list.getSnapshot().byId as Record<string, { workspaceId?: string } | undefined>;
+        const workspaceId = byId[sessionId]?.workspaceId;
+        // 摘要里可能没有工作区字段：只有明确知道它在别的工作区时才拒绝复用。
+        return workspaceId === undefined || workspaceId === floatingId;
+      },
+    }),
     isNamed: () => window.localStorage.getItem(namedKey) === '1',
     clearNamed: () => window.localStorage.removeItem(namedKey),
     sleep: delay,
@@ -387,16 +396,24 @@ function assistantSessionPort(ctx: Context, sessions: ISessions, mode: PanelMode
  * 面板窗口启动时官方工作台也会恢复/新建一条临时空白会话，可能在本插件
  * 打开会话之后才完成，把输入框切走。这里在随后几秒内持续核对主视图绑定，
  * 发现被覆盖就重新打开当前模式的会话，确保输入始终落在同一条会话。
+ *
+ * 抢占只服务于「渲染进程首次加载」这一次；并且一旦用户自己切了工作区或会话就立刻让路，
+ * 否则用户在头几秒内第一次切换工作区会被立刻拉回原会话（看起来像“第一次切不过去”）。
  */
 async function holdAssistantBinding(ctx: Context, sessions: ISessions, mode: PanelMode): Promise<void> {
+  // 任何一次重新绑定都作废上一次的抢占任务（例如刚切了面板模式或新建了会话）。
   const generation = ++bindingGeneration;
+  if (bindingHeld) return;
   const expected = activeSessions.get(mode);
   if (expected === undefined) return;
+  bindingHeld = true;
   const checkpoints = [250, 500, 750, 1000, 1500, 2000];
   let rebound = false;
   for (const wait of checkpoints) {
     await delay(wait);
     if (generation !== bindingGeneration) return;
+    // 用户已经自己导航（切工作区、点任务列表里的会话）：以用户的会话为准，不再抢回固定会话。
+    if (userNavigationAt > 0) return;
     // 绑定刚建立时模型投影可能还没就绪：顺带补一次页面分析的模型提示。
     if (mode === 'web') syncWebSelection(ctx);
     const snapshot = sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot;
@@ -407,6 +424,53 @@ async function holdAssistantBinding(ctx: Context, sessions: ISessions, mode: Pan
     }
     ctx.uiWorkspace.openSession(expected as SessionId);
   }
+}
+
+/**
+ * 跟随用户在面板里的导航。
+ * 任务面板现在允许切换工作区：用户点工作区选择器或任务列表里的会话后，
+ * 官方导航会新建/切到另一条会话，这里把当前主视图会话记到本模式，
+ * 让「打开主窗口」和下次重开面板都定位到同一条会话。
+ */
+const PANEL_NAVIGATION_TARGETS = [
+  '.pXSMma_workspace', // 空白会话里的工作区选择器
+  '.wSkVaW_heroWorkspaceRow',
+  '.uV2eYG_cardWorkspaceTrigger', // 已开始对话时的会话工作区选择
+  '.pI_x6G_sidebarCol', // 任务列表抽屉里的官方工作区/会话列表
+  '[data-row-key]', // 工作区行与会话行
+].join(',');
+
+function watchPanelNavigation(ctx: Context): () => void {
+  const sessions = ctx.sessions as unknown as ISessions;
+  const current = (): string | undefined =>
+    mainViewSessionId(sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot);
+  let last = current();
+  const onClick = (event: Event): void => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest(PANEL_NAVIGATION_TARGETS) === null) return;
+    userNavigationAt = Date.now();
+  };
+  document.addEventListener('click', onClick, true);
+  const off = sessions.list.subscribe(() => {
+    const next = current();
+    if (next === last) return;
+    last = next;
+    if (next === undefined) return;
+    // 启动恢复竞态还没结束：此时的主视图变化由 holdAssistantBinding 负责，不改写记录。
+    if (userNavigationAt === 0) return;
+    // 只有任务面板开放了工作区选择；助理/页面分析各自固定会话，不做跟随。
+    const mode = snapshot.mode;
+    if (mode !== 'task') return;
+    if (String(activeSessions.get(mode) ?? '') === next) return;
+    activeSessions.set(mode, next as SessionId);
+    window.localStorage.setItem(sessionKeyFor(mode), next);
+    lastUserSessionId = next;
+  });
+  return () => {
+    document.removeEventListener('click', onClick, true);
+    off();
+  };
 }
 
 /**
@@ -695,10 +759,22 @@ async function applyWebModeBinding(ctx: Context, mode: PanelMode): Promise<void>
 
 async function ensureModeSessionInner(ctx: Context, mode: PanelMode): Promise<void> {
   const sessions = ctx.sessions as unknown as ISessions;
+  // 只有渲染进程首次加载时的绑定会和官方恢复竞态；之后的切模式/重开面板不需要这种纠正。
+  const startupBind = !bindingHeld;
   const ready = await ensureAssistantSessionWith(assistantSessionPort(ctx, sessions, mode));
   if (!ready) {
     console.warn('[tongyun-mini-assistant] unable to create or open the session for', mode);
     return;
+  }
+  // 用户在绑定过程中自己切了工作区或会话：绑定即使后完成，也要把主视图还给用户的选择。
+  if (startupBind && userNavigationAt > 0 && lastUserSessionId !== undefined && mode === 'task') {
+    const current = mainViewSessionId(sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot);
+    if (current !== lastUserSessionId) {
+      console.warn('[tongyun-mini-assistant] keep user navigation', lastUserSessionId);
+      activeSessions.set(mode, lastUserSessionId as SessionId);
+      window.localStorage.setItem(sessionKeyFor(mode), lastUserSessionId);
+      ctx.uiWorkspace.openSession(lastUserSessionId as SessionId);
+    }
   }
   void holdAssistantBinding(ctx, sessions, mode);
   void applyWebModeBinding(ctx, mode);
@@ -1014,7 +1090,14 @@ function MiniHeader({ ctx }: { readonly ctx: Context }): React.ReactElement {
             type="button"
             aria-label="打开主窗口"
             onClick={() => {
-              const sessionId = activeSessions.get(state.mode) ?? window.localStorage.getItem(sessionKeyFor(state.mode)) ?? undefined;
+              // 用户可能刚在面板里切过工作区：优先定位当前主视图会话，
+              // 再退回本模式记录的会话，避免主窗口打开旧会话或空白会话。
+              const sessions = ctx.sessions as unknown as ISessions;
+              const current = mainViewSessionId(sessions.list.getSnapshot() as unknown as AssistantSessionSnapshot);
+              const sessionId = current
+                ?? activeSessions.get(state.mode)
+                ?? window.localStorage.getItem(sessionKeyFor(state.mode))
+                ?? undefined;
               window.workdshMiniAssistant?.openMainWindow?.(sessionId === undefined ? undefined : String(sessionId));
             }}
           >
@@ -1397,6 +1480,9 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'tongyun-mini-web-mode' },
     () => <><WebModeNotice /><WebModeIntro /><WebPreparing /></>));
+
+  // 跟随用户在面板里的工作区/会话导航：记录到当前模式，供重开面板与「打开主窗口」使用。
+  ctx.effect(() => watchPanelNavigation(ctx), 'workdsh.tongyun-mini.panel-navigation');
 
   void refreshCatalog();
   void ensureModeSession(ctx, snapshot.mode);

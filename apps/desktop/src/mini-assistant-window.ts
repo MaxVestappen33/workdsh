@@ -584,6 +584,17 @@ export function miniAssistantSurfaceNativeIds(): string[] {
   })
 }
 
+/**
+ * 面板自身的窗口句柄（Windows 的 HWND）。截图服务用它定位「面板正下方」
+ * 用户正在看的那个窗口；面板未创建时返回 undefined。
+ */
+export function miniAssistantPanelNativeId(): string | undefined {
+  const page = miniAssistantWindow
+  if (page === undefined || page.isDestroyed()) return undefined
+  const nativeId = page.getMediaSourceId()?.split(':')[1]
+  return nativeId === undefined || nativeId === '' ? undefined : nativeId
+}
+
 /** 退出账号、切换入口或退出软件时销毁悬浮球和面板；面板关闭按钮只销毁面板并回到悬浮球。 */
 export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog): void {
   destroyingMiniAssistant = true
