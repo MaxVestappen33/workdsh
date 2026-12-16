@@ -9,6 +9,7 @@ export const PRODUCT_SERVICES = Object.freeze({
   'workdsh-plugin-experts': 'workdshExperts',
   'workdsh-plugin-library': 'workdshLibrary',
   'workdsh-plugin-model-market': 'workdshModelMarket',
+  'workdsh-plugin-profile-sync': 'workdshProfileSync',
   'workdsh-plugin-projects': 'workdshProjects',
   'workdsh-plugin-prompts': 'workdshPrompts',
   'workdsh-plugin-session-recycle': 'workdshSessionRecycle',

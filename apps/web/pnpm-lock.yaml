@@ -1372,6 +1372,15 @@ importers:
         specifier: workspace:*
         version: link:../../tabular
 
+  ../../packages/plugins/profile-sync:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: 4.0.5
+        version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
+      '@types/node':
+        specifier: 22.19.0
+        version: 22.19.0
+
   ../../packages/plugins/projects:
     dependencies:
       zod:
