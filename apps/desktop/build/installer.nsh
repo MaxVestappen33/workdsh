@@ -75,6 +75,81 @@ Var pid
   ${EndIf}
 !macroend
 
+; ── 安装目录规范化：所选目录最后一级不是 PoliceAssistant 时自动追加 ──────────
+; electron-builder 自带的 instFilesPre 只按子串判断，若所选路径中别处含
+; PoliceAssistant（如 D:\software\PoliceAssistantOld）会误判为已带目录名。
+; 这里改为按最后一级目录名判断（忽略大小写），并把 / 统一为 \：
+; - D:\software 或 D:/software        → D:\software\PoliceAssistant
+; - D:\software\PoliceAssistant       → 保持原样，不重复追加
+; - D:\software\PoliceAssistant\      → 去掉末尾分隔符后保持原样
+; - 覆盖升级（--updated）沿用原安装位置，不做任何追加。
+!macro customPageAfterChangeDir
+  ; 替换 assistedInstaller.nsh 设置的 MUI_PAGE_CUSTOMFUNCTION_PRE（内置 instFilesPre）。
+  !ifdef MUI_PAGE_CUSTOMFUNCTION_PRE
+    !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+  !endif
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE dshInstFilesPre
+
+  Function dshInstFilesPre
+    ; 覆盖升级沿用注册表中的原安装位置，避免升级到新目录。
+    StrCmp $dshUpdating "1" dsh_dir_done
+
+    ; 1. 逐字符把正斜杠规范为反斜杠，兼容用户手工输入 D:/software。
+    StrCpy $R0 $INSTDIR
+    StrCpy $R1 ""
+    StrCpy $R2 0
+    dsh_dir_norm_loop:
+      StrCpy $R3 $R0 1 $R2
+      StrCmp $R3 "" dsh_dir_norm_done
+      StrCmp $R3 "/" 0 +2
+        StrCpy $R3 "\"
+      StrCpy $R1 "$R1$R3"
+      IntOp $R2 $R2 + 1
+      Goto dsh_dir_norm_loop
+    dsh_dir_norm_done:
+
+    ; 2. 去掉末尾多余的分隔符（D:\software\ 与 D:\software 等价）。
+    dsh_dir_trim_loop:
+      StrLen $R2 $R1
+      IntCmp $R2 0 dsh_dir_trim_done
+      StrCpy $R3 $R1 1 -1
+      StrCmp $R3 "\" 0 dsh_dir_trim_done
+      IntOp $R2 $R2 - 1
+      StrCpy $R1 $R1 $R2
+      Goto dsh_dir_trim_loop
+    dsh_dir_trim_done:
+    StrCmp $R1 "" dsh_dir_done
+
+    ; 3. 取最后一级目录名。
+    StrLen $R4 $R1
+    StrCpy $R5 0
+    StrCpy $R6 0
+    dsh_dir_base_loop:
+      IntCmp $R5 $R4 dsh_dir_base_done
+      StrCpy $R3 $R1 1 $R5
+      StrCmp $R3 "\" 0 dsh_dir_base_next
+        IntOp $R6 $R5 + 1
+      dsh_dir_base_next:
+      IntOp $R5 $R5 + 1
+      Goto dsh_dir_base_loop
+    dsh_dir_base_done:
+    IntOp $R7 $R4 - $R6
+    StrCpy $R8 $R1 $R7 $R6
+
+    ; 4. 最后一级已是 PoliceAssistant（StrCmp 忽略大小写）则不重复追加。
+    StrCmp $R8 "PoliceAssistant" dsh_dir_keep
+      StrCpy $INSTDIR "$R1\PoliceAssistant"
+      Goto dsh_dir_done
+    dsh_dir_keep:
+      StrCpy $INSTDIR $R1
+    dsh_dir_done:
+    ; 内置 instFilesPre 已被本函数替代；保留一个不可达引用，
+    ; 避免 -WX 把“函数未被引用”的 6010 警告当成构建错误。
+    Return
+    Call instFilesPre
+  FunctionEnd
+!macroend
+
 !macro customCheckAppRunning
   ; 客户端在线升级：主程序已主动退出，安装期间保留的是独立的进度进程（同名 exe）。
   ; 这种情况下不能再按可执行文件名判定“应用仍在运行”，否则会强杀进度页并多等 30 秒。
