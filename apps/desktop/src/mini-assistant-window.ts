@@ -544,6 +544,12 @@ export function isMiniAssistantPanelVisible(): boolean {
   return page !== undefined && !page.isDestroyed() && page.isVisible()
 }
 
+/** 取得悬浮面板窗口，供载体向面板推送确认卡片等事件。 */
+export function getMiniAssistantPanelWindow(): BrowserWindow | undefined {
+  const page = miniAssistantWindow
+  return page !== undefined && !page.isDestroyed() ? page : undefined
+}
+
 /** 收起面板：隐藏窗口但保留渲染进程和会话引用，再次打开时原样恢复。 */
 export function closeMiniAssistantPanel(log: MiniAssistantLog): void {
   const page = miniAssistantWindow

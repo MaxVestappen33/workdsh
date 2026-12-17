@@ -173,7 +173,7 @@ test('[3.8] 新建会话后说明卡片重新出现（关闭状态按会话记�
 
 test('[5.1] 与技术无关的问题只回复模式边界，不执行任务', () => {
   assert.match(PAGE_ANALYSIS_SKILL.content, /本面板只做页面分析，请切换到助理模式或任务模式/u)
-  assert.match(PAGE_ANALYSIS_SKILL.content, /只做页面内容的识别与解读/u)
+  assert.match(PAGE_ANALYSIS_SKILL.content, /只做当前页面\/窗口相关任务/u)
   assert.match(CAPTURE_TOOL, /This panel only analyses pages/u)
 })
 
@@ -210,14 +210,15 @@ test('[4.3.1] 多窗口先列窗口再请用户确认，不按标题猜', () => 
   assert.match(PAGE_ANALYSIS_SKILL.content, /禁止按标题猜测/u)
 })
 
-test('[4.4.2] 内容没显示全时明确说明缺失并要求滚动', () => {
-  assert.match(PAGE_ANALYSIS_SKILL.content, /明确告诉用户还缺哪一部分、请他滚动/u)
-  assert.match(PAGE_ANALYSIS_SKILL.content, /不要凭猜测补全/u)
+test('[4.4.2] 内容没显示全时要求自主滚动/翻页并校验，不凭猜测补全', () => {
+  assert.match(PAGE_ANALYSIS_SKILL.content, /workdsh_scroll|翻页/u)
+  assert.match(PAGE_ANALYSIS_SKILL.content, /不要猜测补全/u)
 })
 
-test('[4.4.3] 用户说「继续」后基于新截图接续回答', () => {
-  assert.match(PAGE_ANALYSIS_SKILL.content, /再说一句「继续」/u)
-  assert.match(CAPTURE_TOOL, /ask the user to scroll, then capture again/u)
+test('[4.4.3] 多步任务继续用统一工具观察/操作，不再要求用户手动滚动', () => {
+  assert.match(PAGE_ANALYSIS_SKILL.content, /规划 → 观察 → 行动 → 验证/u)
+  assert.match(PAGE_ANALYSIS_SKILL.content, /workdsh_click/u)
+  assert.match(CAPTURE_TOOL, /workdsh_click\/type\/scroll/u)
 })
 
 test('[4.1] 截图缩略图最长边上限为 2560px（清晰度上限）', () => {

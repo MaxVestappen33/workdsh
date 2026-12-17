@@ -75,8 +75,8 @@ export class AmbiguousWindowError extends Error {
   }
 }
 
-function requestSignal(signal: AbortSignal): AbortSignal {
-  return AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+function requestSignal(signal: AbortSignal, timeoutMs: number): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
 }
 
 async function call<T>(
@@ -84,6 +84,7 @@ async function call<T>(
   path: string,
   init: { method: 'GET' | 'POST', body?: unknown },
   signal: AbortSignal,
+  timeoutMs = 20_000,
 ): Promise<T> {
   const response = await fetch(`${endpoint.url}${path}`, {
     method: init.method,
@@ -92,7 +93,7 @@ async function call<T>(
       ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    signal: requestSignal(signal),
+    signal: requestSignal(signal, timeoutMs),
   })
   const body = await response.json().catch(() => null) as
     | {
@@ -140,4 +141,33 @@ export async function captureWindow(
     signal,
   )
   return body.result
+}
+
+export interface PageConfirmRequest {
+  readonly action: string
+  readonly risk?: string
+  readonly intent?: string
+  readonly detail?: string
+  readonly window?: {
+    readonly id?: string
+    readonly title?: string
+    readonly app?: string
+  }
+}
+
+/** 向载体请求写操作确认；载体弹窗或面板卡片返回用户选择。 */
+export async function requestConfirmation(
+  endpoint: CaptureEndpoint,
+  request: PageConfirmRequest,
+  signal: AbortSignal,
+): Promise<boolean> {
+  // 确认需要等待用户操作，超时时间要长于载体面板的等待窗口（120s）。
+  const body = await call<{ approved?: boolean }>(
+    endpoint,
+    '/confirm',
+    { method: 'POST', body: request },
+    signal,
+    180_000,
+  )
+  return body.approved === true
 }

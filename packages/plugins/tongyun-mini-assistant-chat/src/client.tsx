@@ -63,6 +63,16 @@ declare global {
       setPanelPinned?: (pinned: boolean) => Promise<boolean>;
       setPanelMode?: (mode: string) => Promise<string>;
       capturePage?: () => Promise<PanelCaptureOutcome>;
+      registerPageAnalysisSession?: (sessionId: string) => Promise<boolean>;
+      onConfirmRequest?: (callback: (request: {
+        id: string;
+        action: string;
+        risk?: string;
+        intent?: string;
+        detail?: string;
+        window?: { id?: string; title?: string; app?: string };
+      }) => void) => () => void;
+      respondConfirm?: (id: string, approved: boolean) => void;
     };
     workdshShell?: {
       reportTaskCount?: (count: number) => void;
@@ -104,6 +114,8 @@ interface PanelModeSnapshot {
   readonly webModel: WebModelState | undefined;
   /** 页面分析正在截取当前窗口并组装消息：界面给出「正在处理」反馈，避免按回车后像卡住。 */
   readonly preparing: boolean;
+  /** 页面分析会话正在执行多步任务（含工具调用）。 */
+  readonly webRunning: boolean;
 }
 
 function initialSnapshot(): PanelModeSnapshot {
@@ -115,6 +127,7 @@ function initialSnapshot(): PanelModeSnapshot {
     availability: evaluateWebModeAvailability(webConfig, EMPTY_CATALOG, undefined),
     webModel: undefined,
     preparing: false,
+    webRunning: false,
   };
 }
 
@@ -263,22 +276,57 @@ function clearWebSelectionWatch(): void {
   webSelectionWatch = undefined;
 }
 
+/** 订阅页面分析会话的运行状态：用于展示「执行中」与停止按钮。 */
+let webRunningWatch: { readonly sessionId: string; readonly off: () => void } | undefined;
+
+function publishWebRunning(running: boolean): void {
+  if (snapshot.webRunning === running) return;
+  publish({ webRunning: running });
+}
+
+function watchWebRunning(sessions: ISessions, sessionId: string): void {
+  if (webRunningWatch?.sessionId === sessionId) return;
+  webRunningWatch?.off();
+  webRunningWatch = undefined;
+  try {
+    const session = sessions.binding(sessionId as SessionId)?.session as unknown as {
+      getSnapshot?: () => { readonly running?: boolean };
+      subscribe?: (listener: () => void) => () => void;
+    } | undefined;
+    if (session?.getSnapshot === undefined || session.subscribe === undefined) return;
+    const sync = (): void => publishWebRunning(session.getSnapshot?.().running === true);
+    sync();
+    webRunningWatch = { sessionId, off: session.subscribe(sync) };
+  } catch {
+    // 绑定尚未就绪：下一次同步时重新装。
+  }
+}
+
+function clearWebRunningWatch(): void {
+  webRunningWatch?.off();
+  webRunningWatch = undefined;
+  publishWebRunning(false);
+}
+
 /** 把「当前会话在用什么模型」同步进快照；非页面分析模式一律清空提示。 */
 function syncWebSelection(ctx: Context): void {
   if (snapshot.mode !== 'web') {
     clearWebSelectionWatch();
+    clearWebRunningWatch();
     publishWebModel(undefined);
     return;
   }
   const sessionId = webSessionId();
   if (sessionId === undefined) {
     clearWebSelectionWatch();
+    clearWebRunningWatch();
     publishWebModel(undefined);
     return;
   }
   const sessions = ctx.sessions as unknown as ISessions;
   publishWebModelOf(currentSessionSelection(sessions, sessionId), sessionId);
   watchWebSelection(sessions, sessionId);
+  watchWebRunning(sessions, sessionId);
 }
 
 /**
@@ -310,6 +358,11 @@ async function openAssistantSession(
   fresh: boolean,
 ): Promise<boolean> {
   try {
+    // 页面分析会话先登记，Host 侧据此只对该会话开放观察/操作工具。
+    if (mode === 'web') {
+      const registration = window.workdshMiniAssistant?.registerPageAnalysisSession?.(String(sessionId));
+      if (registration !== undefined) await registration.catch(() => undefined);
+    }
     await sessions.using(sessionId, { source: 'miniAssistant' }, async (reference) => {
       await reference.ready;
     });
@@ -365,7 +418,12 @@ function assistantSessionPort(ctx: Context, sessions: ISessions, mode: PanelMode
       }
       if (workspace === undefined) return undefined;
       try {
-        return String(await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path }));
+        const created = String(await sessions.create({ workspaceId: workspace.workspaceId, cwd: workspace.path }));
+        if (mode === 'web') {
+          const registration = window.workdshMiniAssistant?.registerPageAnalysisSession?.(created);
+          if (registration !== undefined) await registration.catch(() => undefined);
+        }
+        return created;
       } catch {
         // Workspace or Session controller may not be ready yet.
         return undefined;
@@ -1293,6 +1351,86 @@ function WebPreparing(): React.ReactElement | null {
   );
 }
 
+/** 页面分析执行中提示与停止按钮：多步操作时让用户知道仍在执行并可随时中止。 */
+function WebRunningBar({ ctx }: { readonly ctx: Context }): React.ReactElement | null {
+  const state = usePanelSnapshot();
+  if (state.mode !== 'web' || !state.webRunning) return null;
+  return (
+    <div className="tongyun-mini-web-running" role="status" aria-live="polite">
+      <span className="tongyun-mini-web-preparing-dot" aria-hidden="true" />
+      <span className="tongyun-mini-web-running-text">页面分析执行中…</span>
+      <button
+        className="tongyun-mini-web-running-stop"
+        type="button"
+        onClick={() => { void cancelWebTask(ctx); }}
+      >
+        停止
+      </button>
+    </div>
+  );
+}
+
+/** 中止页面分析会话当前轮次。 */
+async function cancelWebTask(ctx: Context): Promise<void> {
+  const sessionId = webSessionId();
+  if (sessionId === undefined) return;
+  const sessions = ctx.sessions as unknown as ISessions;
+  try {
+    await sessions.using(sessionId as SessionId, { source: 'miniAssistant' }, async (reference) => {
+      const session = reference.binding.session as unknown as { cancel?: () => Promise<unknown> };
+      await session.cancel?.();
+    });
+  } catch (error) {
+    console.warn('[tongyun-mini-assistant] cancel web task failed', error);
+  }
+}
+
+interface PendingConfirm {
+  readonly id: string;
+  readonly action: string;
+  readonly risk?: string;
+  readonly intent?: string;
+  readonly detail?: string;
+  readonly window?: { readonly id?: string; readonly title?: string; readonly app?: string };
+}
+
+/** 写操作确认卡片：由载体推送，用户选择后回传，Host 侧才继续执行动作。 */
+function PageConfirmModal(): React.ReactElement | null {
+  const [request, setRequest] = React.useState<PendingConfirm | undefined>(undefined);
+  React.useEffect(() => {
+    const bridge = window.workdshMiniAssistant;
+    if (bridge?.onConfirmRequest === undefined) return;
+    return bridge.onConfirmRequest((next) => setRequest(next));
+  }, []);
+  if (request === undefined) return null;
+  const respond = (approved: boolean): void => {
+    window.workdshMiniAssistant?.respondConfirm?.(request.id, approved);
+    setRequest(undefined);
+  };
+  const windowLabel = [request.window?.app, request.window?.title]
+    .filter((item): item is string => typeof item === 'string' && item !== '')
+    .join(' / ');
+  return (
+    <div className="tongyun-mini-confirm-backdrop" role="dialog" aria-modal="true" aria-label="页面操作确认">
+      <div className="tongyun-mini-confirm-card">
+        <div className="tongyun-mini-confirm-title">页面操作确认</div>
+        <div className="tongyun-mini-confirm-row">动作：{request.action}</div>
+        {windowLabel === '' ? null : <div className="tongyun-mini-confirm-row">窗口：{windowLabel}</div>}
+        {request.intent === undefined || request.intent === '' ? null : (
+          <div className="tongyun-mini-confirm-row">说明：{request.intent}</div>
+        )}
+        {request.detail === undefined || request.detail === '' ? null : (
+          <div className="tongyun-mini-confirm-row">原因：{request.detail}</div>
+        )}
+        <div className="tongyun-mini-confirm-actions">
+          <button className="tongyun-mini-confirm-deny" type="button" onClick={() => respond(false)}>拒绝</button>
+          <button className="tongyun-mini-confirm-allow" type="button" onClick={() => respond(true)}>允许本次</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 收起当前会话的说明卡片：只写会话级标记，新建会话会重新出现。 */
 function dismissWebIntro(): void {
   const key = webIntroKey();
@@ -1479,7 +1617,7 @@ export function apply(ctx: Context): void {
   // 页面分析模式的能力说明与不可用原因都显示在输入框上方，不占用消息区。
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'tongyun-mini-web-mode' },
-    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /></>));
+    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /><WebRunningBar ctx={ctx} /><PageConfirmModal /></>));
 
   // 跟随用户在面板里的工作区/会话导航：记录到当前模式，供重开面板与「打开主窗口」使用。
   ctx.effect(() => watchPanelNavigation(ctx), 'workdsh.tongyun-mini.panel-navigation');

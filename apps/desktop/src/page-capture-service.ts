@@ -55,10 +55,25 @@ export interface CaptureResult {
   readonly png: string
 }
 
+/** 写操作确认请求：由 Host 侧页面分析工具发起，载体负责弹窗并等待用户选择。 */
+export interface PageConfirmRequest {
+  readonly action: string
+  readonly risk?: string
+  readonly intent?: string
+  readonly detail?: string
+  readonly window?: {
+    readonly id?: string
+    readonly title?: string
+    readonly app?: string
+  }
+}
+
 export interface PageCaptureServiceOptions {
   /** 隐藏悬浮球、任务胶囊和面板，返回恢复函数。 */
   hideSurfaces(): () => void
   log(message: string): void
+  /** 写操作确认回调；未提供时一律拒绝写操作。 */
+  confirm?(request: PageConfirmRequest): Promise<boolean>
   /**
    * 截图中要排除的本应用窗口（窗口句柄）。
    * 默认排除本进程全部窗口；载体传入时只排除悬浮球/面板，主工作台窗口仍可被分析。
@@ -639,6 +654,27 @@ async function route(
       const result = await captureWindow(windowId, options)
       options.log(`captured ${result.window.title} ${result.width}x${result.height}`)
       send(response, 200, { ok: true, result })
+      return
+    }
+    if (method === 'POST' && path === '/confirm') {
+      const raw = await readBody(request)
+      const parsed = raw.trim() === '' ? {} : JSON.parse(raw) as Partial<PageConfirmRequest>
+      const confirmRequest: PageConfirmRequest = {
+        action: typeof parsed.action === 'string' ? parsed.action : 'unknown',
+        ...(typeof parsed.risk === 'string' ? { risk: parsed.risk } : {}),
+        ...(typeof parsed.intent === 'string' ? { intent: parsed.intent } : {}),
+        ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+        ...(parsed.window !== undefined && typeof parsed.window === 'object' && parsed.window !== null
+          ? { window: parsed.window }
+          : {}),
+      }
+      if (options.confirm === undefined) {
+        send(response, 200, { ok: true, approved: false, error: '当前环境不支持写操作确认，已拒绝执行。' })
+        return
+      }
+      const approved = await options.confirm(confirmRequest)
+      options.log(`confirm ${confirmRequest.action}: ${approved ? 'approved' : 'denied'}`)
+      send(response, 200, { ok: true, approved })
       return
     }
     send(response, 404, { ok: false, error: '接口不存在' })

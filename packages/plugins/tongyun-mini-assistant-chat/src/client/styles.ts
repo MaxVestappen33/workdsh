@@ -586,4 +586,81 @@ html.workdsh-mini[data-workdsh-task-drawer="open"] .hHd-Xa_regionArea {
   flex: 1 1 auto !important;
   min-height: 0 !important;
 }
+
+/* ---------- 页面分析执行状态与写操作确认 ---------- */
+.tongyun-mini-web-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 10px 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #eef4ff;
+  color: #1f3b6d;
+  font-size: 12px;
+}
+.tongyun-mini-web-running-text {
+  flex: 1 1 auto;
+}
+.tongyun-mini-web-running-stop {
+  border: 1px solid rgba(31, 59, 109, 0.25);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1f3b6d;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tongyun-mini-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 18, 30, 0.35);
+}
+.tongyun-mini-confirm-card {
+  width: min(360px, 100%);
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(15, 18, 30, 0.24);
+  padding: 16px;
+  color: #1f2433;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tongyun-mini-confirm-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.tongyun-mini-confirm-row {
+  margin: 4px 0;
+  word-break: break-word;
+}
+.tongyun-mini-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+.tongyun-mini-confirm-deny,
+.tongyun-mini-confirm-allow {
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tongyun-mini-confirm-deny {
+  border: 1px solid #d5d9e2;
+  background: #ffffff;
+  color: #1f2433;
+}
+.tongyun-mini-confirm-allow {
+  border: 1px solid #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
 `;

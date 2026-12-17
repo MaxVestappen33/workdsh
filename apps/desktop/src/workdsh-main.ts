@@ -43,12 +43,72 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, getMiniAssistantPanelWindow, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
-import { captureLikelyTarget, startPageCaptureService, type PageCaptureEndpoint } from './page-capture-service.ts'
+import { captureLikelyTarget, startPageCaptureService, type PageCaptureEndpoint, type PageConfirmRequest } from './page-capture-service.ts'
 
 /** 页面截图服务：仅在 app ready 后可用，端口与令牌每次启动重新生成且不落盘。 */
 let pageCaptureEndpoint: PageCaptureEndpoint | undefined
+
+/** 页面分析会话登记文件：Host 侧插件据此判断工具是否只在页面分析面板生效。 */
+function pageAnalysisSessionsFile(): string {
+  return join(app.getPath('userData'), 'page-analysis-sessions.json')
+}
+
+function registerPageAnalysisSession(sessionId: string): void {
+  const file = pageAnalysisSessionsFile()
+  let ids: string[] = []
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (Array.isArray(parsed)) ids = parsed.filter((item): item is string => typeof item === 'string')
+  } catch { /* 首次写入或文件损坏时按空列表重建 */ }
+  if (!ids.includes(sessionId)) ids.push(sessionId)
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(ids), 'utf8')
+  } catch (error) {
+    recordCarrier('page-analysis', `register session failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/** 写操作确认：面板可见时推送到面板确认卡片，否则退回原生对话框。 */
+const pendingPageConfirms = new Map<string, {
+  resolve: (approved: boolean) => void
+  timer: ReturnType<typeof setTimeout>
+}>()
+
+function confirmPageAction(request: PageConfirmRequest): Promise<boolean> {
+  const windowInfo = request.window === undefined
+    ? ''
+    : [request.window.app, request.window.title].filter((item): item is string => typeof item === 'string' && item !== '').join(' / ')
+  const message = `页面分析助手请求执行写操作：${request.action}`
+  const detail = [
+    windowInfo === '' ? '' : `目标窗口：${windowInfo}`,
+    request.intent === undefined || request.intent === '' ? '' : `操作说明：${request.intent}`,
+    request.detail === undefined || request.detail === '' ? '' : `操作详情：${request.detail}`,
+  ].filter(line => line !== '').join('\n')
+  const panel = getMiniAssistantPanelWindow()
+  if (panel !== undefined && isMiniAssistantPanelVisible()) {
+    return new Promise<boolean>((resolve) => {
+      const id = `confirm-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      const timer = setTimeout(() => {
+        pendingPageConfirms.delete(id)
+        resolve(false)
+      }, 120_000)
+      pendingPageConfirms.set(id, { resolve, timer })
+      panel.webContents.send('workdsh:mini-assistant-confirm', { id, ...request })
+    })
+  }
+  return dialog.showMessageBox({
+    type: 'question',
+    buttons: ['拒绝', '允许'],
+    defaultId: 0,
+    cancelId: 0,
+    title: '页面分析操作确认',
+    message,
+    detail: detail === '' ? '该操作可能修改页面数据，是否允许执行？' : detail,
+  }).then(result => result.response === 1)
+}
 
 const PROFILE_NAME = 'workdsh'
 /**
@@ -1713,6 +1773,8 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
       WORKDSH_PAGE_CAPTURE_URL: pageCaptureEndpoint.url,
       WORKDSH_PAGE_CAPTURE_TOKEN: pageCaptureEndpoint.token,
     }),
+    // 页面分析会话登记文件：Host 侧只向页面分析面板开放操作类工具。
+    WORKDSH_PAGE_ANALYSIS_SESSIONS_FILE: pageAnalysisSessionsFile(),
     ELECTRON_RUN_AS_NODE: undefined,
     // WorkDSH 定制：让载体打包的 Node 信任系统证书库（--use-system-ca）。
     // 环境对 GitHub 系域名做 TLS 拦截，Node 默认只信内置 CA 导致安装插件时
@@ -2796,6 +2858,23 @@ function installMiniAssistantHandlers(): void {
       : `client capture skipped: ${outcome.error}`)
     return outcome
   })
+  // 页面分析会话登记：只记录 sessionId，Host 侧据此决定工具可见性与执行许可。
+  ipcMain.handle('workdsh:mini-assistant-register-page-analysis-session', (_event, sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') return false
+    registerPageAnalysisSession(sessionId.trim())
+    return true
+  })
+  // 面板确认卡片的用户选择回传。
+  ipcMain.on('workdsh:mini-assistant-confirm-response', (_event, payload: unknown) => {
+    if (payload === null || typeof payload !== 'object') return
+    const value = payload as { id?: unknown; approved?: unknown }
+    if (typeof value.id !== 'string') return
+    const pending = pendingPageConfirms.get(value.id)
+    if (pending === undefined) return
+    pendingPageConfirms.delete(value.id)
+    clearTimeout(pending.timer)
+    pending.resolve(value.approved === true)
+  })
   // 悬浮面板会话统一放在这个目录：渲染进程拿不到 userData，只能由载体提供路径并保证目录存在。
   ipcMain.handle('workdsh:floating-workspace-dir', () => {
     const directory = join(app.getPath('userData'), 'floating-ball')
@@ -3033,6 +3112,7 @@ if (!app.requestSingleInstanceLock()) {
       // Host 侧工具同样要能分析工作台自己：只排除悬浮界面，不排除主窗口。
       excludeNativeIds: miniAssistantSurfaceNativeIds,
       panelNativeId: miniAssistantPanelNativeId,
+      confirm: confirmPageAction,
       log: message => recordCarrier('page-capture', message),
     }).then(endpoint => {
       pageCaptureEndpoint = endpoint

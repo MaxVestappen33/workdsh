@@ -9,8 +9,14 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { captureWindow, CaptureUnavailableError, listWindows, readCaptureEndpoint } from './endpoint.js'
+import { installPageAnalysisToolScope } from './session-scope.js'
+import { registerUnifiedTools } from './unified.js'
 
 export * from './endpoint.js'
+export * from './cua.js'
+export * from './chrome-debug.js'
+export * from './session-scope.js'
+export * from './policy.js'
 
 export const name = 'workdsh-plugin-page-capture'
 
@@ -41,11 +47,11 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'workdsh_capture_window',
-    description: 'Capture one desktop window as an image and return it so you can see the rendered interface. Use this tool for every page or interface analysis request. Do NOT use cua_driver or any other screenshot tool for that purpose: they capture the whole screen, include our own floating panel, and cannot target a window by id. A capture reads only that window\'s own content, so the assistant overlay never appears in the image and the user keeps working in the same window; the WorkDSH workbench window itself is a normal candidate and must be captured when the user is looking at it. With several open windows, pass window_id from workdsh_list_windows; with exactly one window it is captured automatically. Never claim what the page shows without calling this tool first.\n\n'
+    description: 'Capture one desktop window as an image and return it so you can see the rendered interface. Use this tool for every page or interface analysis request. Do NOT call raw cua_driver_native__* tools directly for page tasks; use the unified workdsh_* tools (workdsh_snapshot_window, workdsh_click, workdsh_type, workdsh_press_key, workdsh_scroll, workdsh_extract_page) instead. They capture only the target window\'s own content, never include our own floating panel, and keep window targeting and policy control consistent. A capture reads only that window\'s own content, so the assistant overlay never appears in the image and the user keeps working in the same window; the WorkDSH workbench window itself is a normal candidate and must be captured when the user is looking at it. With several open windows, pass window_id from workdsh_list_windows; with exactly one window it is captured automatically. Never claim what the page shows without calling this tool first.\n\n'
       + 'Page analysis contract (follow it in the same turn, without asking the user to confirm the shape of the answer):\n'
       + '1. Base every statement on the captured image or on a previous capture in this session; never invent content that is not visible.\n'
       + '2. If the image is a different page than the user is talking about, or clearly incomplete, call workdsh_list_windows and ask the user which window to use with ask_user_question, listing app plus title for each candidate. Never pick a window by guessing from its title.\n'
-      + '3. When the page continues below the visible area, say exactly which part is missing and ask the user to scroll, then capture again.\n'
+      + '3. When the page continues below the visible area or needs navigation/pagination, continue with the unified workdsh_* tools: workdsh_snapshot_window to inspect elements, workdsh_click/type/scroll to operate, workdsh_extract_page to read lists, and verify with a fresh snapshot after each action. Only ask the user to take over when a write action is denied or the page is blocked.\n'
       + '4. Answer the user\'s actual question in your own words, in the user language, without greetings and without mentioning tools. Do not use a fixed template or fixed section headings. When the request is as simple as 「分析一下当前页面」, pick out what matters most (what the page is, its current state, the information that is useful to the user) and explain it naturally; when the question is specific, answer only that point. Quote visible numbers, names and states as they appear; say so when something is not visible. End with one separate line 「置信度：高 / 中 / 低」 plus a short reason (image clarity, completeness).\n'
       + '5. This panel only analyses pages. If the request is unrelated (chat, coding, translation, writing documents, general research), do not perform it: reply that this is the page analysis mode and tell the user to switch to the assistant or task mode.',
     parameters: {
@@ -91,4 +97,7 @@ export function apply(ctx: Context): void {
       }
     },
   })), 'page-capture.capture')
+
+  registerUnifiedTools(ctx, endpoint)
+  installPageAnalysisToolScope(ctx)
 }

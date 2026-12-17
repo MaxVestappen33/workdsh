@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "assetType": "skill",
+  "name": "workdsh-page-analysis",
+  "source": "builtin",
+  "installedAt": "2026-12-17T09:16:05.985Z",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 7767,
+      "sha256": "f1161e183defda119f2823568d6520a37f9f71a77777b81f46962d479d6e98d7",
+      "mtimeMs": 1797512138246
+    }
+  ],
+  "digest": "0581b2ac2295e4caef3a35de0381f3a1d334fbbedde5a5d940934646e8b05ea5"
+}
