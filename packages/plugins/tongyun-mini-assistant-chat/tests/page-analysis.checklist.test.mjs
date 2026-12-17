@@ -39,8 +39,8 @@ test('[1.2] 面板默认模式取自设置存储，三种模式都能作为默�
   for (const mode of ['assistant', 'task', 'web']) {
     assert.equal(readDefaultPanelMode(memoryStorage(mode)), mode)
   }
-  assert.equal(DEFAULT_PANEL_MODE, 'task')
-  assert.equal(readDefaultPanelMode(memoryStorage(null)), 'task')
+  assert.equal(DEFAULT_PANEL_MODE, 'assistant')
+  assert.equal(readDefaultPanelMode(memoryStorage(null)), 'assistant')
 })
 
 test('[1.4] 三种模式定义齐全且各自独立会话，切换互不覆盖', () => {

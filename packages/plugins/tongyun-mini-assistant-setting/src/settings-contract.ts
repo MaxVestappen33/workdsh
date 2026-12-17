@@ -18,7 +18,7 @@ export const PANEL_MODES: readonly PanelModeDefinition[] = [
   { value: 'web', label: '页面分析助手', description: '按技能与多模态模型分析页面' },
 ]
 
-export const DEFAULT_PANEL_MODE: PanelMode = 'task'
+export const DEFAULT_PANEL_MODE: PanelMode = 'assistant'
 
 export function isPanelMode(value: unknown): value is PanelMode {
   return value === 'assistant' || value === 'task' || value === 'web'

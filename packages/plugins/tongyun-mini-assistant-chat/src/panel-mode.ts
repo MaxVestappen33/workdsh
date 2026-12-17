@@ -36,7 +36,7 @@ export const PANEL_MODES: readonly PanelModeDefinition[] = [
   },
 ]
 
-export const DEFAULT_PANEL_MODE: PanelMode = 'task'
+export const DEFAULT_PANEL_MODE: PanelMode = 'assistant'
 
 export function isPanelMode(value: unknown): value is PanelMode {
   return value === 'assistant' || value === 'task' || value === 'web'

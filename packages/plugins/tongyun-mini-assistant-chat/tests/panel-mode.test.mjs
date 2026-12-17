@@ -32,13 +32,16 @@ const readyConfig = {
   modelLabel: '视觉模型',
 }
 
-test('默认面板模式缺省为任务面板，非法值回退默认', () => {
+test('默认面板模式缺省为助理面板，非法值回退默认，用户选择后以选择为准', () => {
   const storage = memoryStorage()
-  assert.equal(readDefaultPanelMode(storage), DEFAULT_PANEL_MODE)
-  storage.setItem('workdsh.tongyun-mini.defaultPanelMode', 'unknown')
-  assert.equal(readDefaultPanelMode(storage), DEFAULT_PANEL_MODE)
-  assert.equal(writeDefaultPanelMode(storage, 'assistant'), 'assistant')
+  assert.equal(DEFAULT_PANEL_MODE, 'assistant')
   assert.equal(readDefaultPanelMode(storage), 'assistant')
+  storage.setItem('workdsh.tongyun-mini.defaultPanelMode', 'unknown')
+  assert.equal(readDefaultPanelMode(storage), 'assistant')
+  assert.equal(writeDefaultPanelMode(storage, 'task'), 'task')
+  assert.equal(readDefaultPanelMode(storage), 'task')
+  assert.equal(writeDefaultPanelMode(storage, 'web'), 'web')
+  assert.equal(readDefaultPanelMode(storage), 'web')
 })
 
 test('每个模式使用独立会话键，任务模式沿用旧键', () => {
