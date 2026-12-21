@@ -10,6 +10,7 @@ import { ensureNativeWorkbenchFrame, verifyNativeWorkbenchFrame } from '../../..
 import { isDerivedTarget, verifyRuntimeProvenance } from './official-runtime-provenance.mjs'
 import { prepareDerivedRuntime } from './derived-linux-runtime.mjs'
 import { packagedTarget } from './runtime-architecture.mjs'
+import { prepareBundledNodeNativeRuntime } from './bundled-node-native-runtime.mjs'
 import { writeBundledSkillManifests } from '../../../scripts/write-bundled-skill-manifests.mjs'
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -107,4 +108,14 @@ const currentPatch = existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : '
 const previousOfficial = currentPatch.indexOf('# Official DeepSeek Harness Desktop workspace dependencies and Office skills.')
 const workdshPatch = previousOfficial === -1 ? currentPatch : currentPatch.slice(0, previousOfficial)
 writeFileSync(patchPath, (workdshPatch.trim() === '[]' ? '' : workdshPatch) + patch)
+const targetPlatform = target.startsWith('win-') ? 'win32' : target.startsWith('mac-') ? 'darwin' : 'linux'
+const hostPlatformPrefix = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : process.platform === 'linux' ? 'linux' : undefined
+const runsOnThisHost = hostPlatformPrefix !== undefined && target.startsWith(`${hostPlatformPrefix}-`)
+prepareBundledNodeNativeRuntime(output, {
+  platform: targetPlatform,
+  hostArch: process.arch,
+  targetArch: target.split('-')[1],
+  label: 'Prepared',
+  verifyNative: runsOnThisHost,
+})
 console.log(`Prepared official DeepSeek Harness ${target} primary runtime at ${output}`)
