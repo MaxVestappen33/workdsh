@@ -2,7 +2,7 @@
  *
  * 官方没有发布 linux 桌面产物，因此这里按 upstream.json 的 derivedRuntimes 锁，
  * 用 nodejs.org / python-build-standalone 的官方构建加上官方 macOS 运行时里的
- * pnpm、office-skills、cli 组合出等价载荷。每个下载源都按 SHA-256 校验；缺失或
+ * pnpm、cli 与 python 包清单组合出等价载荷。每个下载源都按 SHA-256 校验；缺失或
  * 不匹配时直接失败，不做任何自动回退。
  */
 import { createHash } from 'node:crypto'
@@ -108,7 +108,7 @@ function prepareWheels(derived, python, cache, pythonPackages, target) {
 }
 
 /**
- * Build `build/derived-runtime/<target>` with the runtime/{primary-runtime,office-skills,cli}
+ * Build `build/derived-runtime/<target>` with the runtime/{primary-runtime,cli}
  * shape that the official desktop archive also provides.
  */
 export async function prepareDerivedRuntime(desktopRoot, target) {
@@ -116,7 +116,7 @@ export async function prepareDerivedRuntime(desktopRoot, target) {
   const cache = join(desktopRoot, 'build/derived-runtime-cache')
   const destination = join(desktopRoot, 'build/derived-runtime', target)
   const primary = join(destination, 'runtime', 'primary-runtime')
-  if (existsSync(join(primary, 'runtime.json')) && existsSync(join(destination, 'runtime', 'office-skills')) && existsSync(join(destination, 'runtime', 'cli'))) {
+  if (existsSync(join(primary, 'runtime.json')) && existsSync(join(destination, 'runtime', 'cli'))) {
     try {
       verifyDerivedRuntimeProvenance(primary, target)
       return destination
@@ -126,7 +126,8 @@ export async function prepareDerivedRuntime(desktopRoot, target) {
   rmSync(destination, { recursive: true, force: true })
   mkdirSync(destination, { recursive: true })
 
-  // 官方 macOS 产物提供 pnpm、office-skills、cli 与 python 包清单；这些内容与平台无关。
+  // 官方 macOS 产物提供 pnpm、cli 与 python 包清单；这些内容与平台无关。
+  // DSH 0.3.0 起 Office 技能资产并入 @deepseek-ai/dsh-skill-office，不再有 office-skills 目录。
   const official = await prepareOfficialRelease(desktopRoot, 'mac-arm64')
   const officialRuntime = join(official, 'runtime', 'primary-runtime')
   const officialMetadata = JSON.parse(readFileSync(join(officialRuntime, 'runtime.json'), 'utf8'))
@@ -154,7 +155,6 @@ export async function prepareDerivedRuntime(desktopRoot, target) {
     cpSync(join(pythonRoot, 'python'), join(dependencies, 'python'), { recursive: true, force: true, dereference: false, verbatimSymlinks: true })
 
     cpSync(join(officialRuntime, 'dependencies', 'pnpm'), join(dependencies, 'pnpm'), { recursive: true, force: true, dereference: false })
-    cpSync(join(official, 'runtime', 'office-skills'), join(destination, 'runtime', 'office-skills'), { recursive: true, force: true, dereference: false })
     cpSync(join(official, 'runtime', 'cli'), join(destination, 'runtime', 'cli'), { recursive: true, force: true, dereference: false })
     // link-entry 只在 darwin 的分支里使用；command-path.ps1 只服务 Windows。
     rmSync(join(destination, 'runtime', 'cli', 'link-entry'), { force: true })

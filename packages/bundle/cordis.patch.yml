@@ -1,10 +1,9 @@
 - insert:
     - id: workdsh-installation-probe
       name: workdsh-bundle
-    - id: computer-use
-      name: '@deepseek-ai/dsh-computer-use'
-    - id: computer-use-cua-driver-native
-      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'
+    # DSH 0.3.0 官方 dsh-web-app 已自带 ui-cua 与 cua-runtime（cua-provider-registry +
+    # 平台原生 cua-macos/cua-windows），再挂载旧的 computer-use / cua-driver-native
+    # 会重复注册 computerUse 服务与 provider，因此不再在此处插入这两条条目。
     - id: browser-use
       name: '@deepseek-ai/dsh-browser-use'
     - id: browser-use-playwright-mcp

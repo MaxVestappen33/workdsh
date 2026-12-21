@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type {} from '@deepseek-ai/dsh-experimental-agent-team';
+import type {} from '@deepseek-ai/dsh-agent-team';
+import type {} from '@deepseek-ai/dsh-subagent';
 import * as Persona from '@deepseek-ai/dsh-persona';
 import * as SkillFiles from '@deepseek-ai/dsh-skill-filesystem';
 import { expertPersonaConfig, expertPresetDir, readExpertPreset, resolveAgentsHome } from './preset-compiler.js';
@@ -100,7 +101,16 @@ export function registerExpertExecutionGuard(ctx: Context, options: { agentsHome
   const agentsHome = resolveAgentsHome(options.agentsHome);
 
   async function prepare(agent: Agent, signal: AbortSignal | undefined, creating: boolean): Promise<void> {
-    const membership = ctx.agentTeams.tryMembership(agent);
+    const subagents = (ctx as Context & { subagents?: Context['subagents'] }).subagents;
+    const legacy = (ctx as Context & { agentTeams?: { tryMembership?: (agent: Agent) => { root: Agent; role?: string; name?: string } | undefined } }).agentTeams;
+    const membership = subagents === undefined
+      ? legacy?.tryMembership?.(agent)
+      : (() => {
+          const root = subagents.rootOf(agent);
+          if (root === agent) return undefined;
+          const names = subagents.namesOf(agent);
+          return { root, role: 'teammate', name: names.self === String(agent.id) ? undefined : names.self };
+        })();
     const root = membership?.root ?? agent;
     const header = agent.session.header;
     const actor = await ctx.workdshIdentity.resolve({ sessionId: String(root.id) }, signal);

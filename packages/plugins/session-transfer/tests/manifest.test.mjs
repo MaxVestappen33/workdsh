@@ -18,7 +18,7 @@ const emptyWorkspaceFiles = {
 function sampleManifest() {
   return buildManifest({
     exportedAt: '2026-01-01T00:00:00.000Z',
-    client: { appVersion: '3.0.0', dshVersion: '0.2.1-rc.5', device: 'device-A', platform: 'linux' },
+    client: { appVersion: '3.0.0', dshVersion: '0.3.0-rc.4', device: 'device-A', platform: 'linux' },
     sessionVersion: 4,
     workspaces: [{ id: 'w1', title: '项目 A', path: '/home/a/proj' }],
     sessions: [{

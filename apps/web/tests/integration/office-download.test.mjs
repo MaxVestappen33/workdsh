@@ -234,25 +234,28 @@ test("Export delegates binary write and delivery to the official tool pipeline, 
       return true;
     },
     execute: async (input) => {
-      calls.push(input);
-      assert.equal(input.parent, exec.token);
+      const call = input.calls[0], args = JSON.parse(call.arguments);
+      calls.push({ ...call, arguments: args });
       assert.equal(input.agent, exec.agent);
-      if (input.name === "bash") {
+      let result;
+      if (call.name === "bash") {
         const { stdout } = await promisify(execFile)(
           "bash",
-          ["-c", input.arguments.command],
+          ["-c", args.command],
           { cwd },
         );
-        return {
+        result = {
           isError: false,
           content: [{ type: "text", text: stdout }],
           value: {},
         };
+      } else {
+        const file = await readFile(join(cwd, args.files[0].path));
+        const zip = await JSZip.loadAsync(file);
+        assert.match(await zip.file("word/document.xml").async("string"), /标题/);
+        result = { isError: false, content: [], value: {} };
       }
-      const file = await readFile(join(cwd, input.arguments.files[0].path));
-      const zip = await JSZip.loadAsync(file);
-      assert.match(await zip.file("word/document.xml").async("string"), /标题/);
-      return { isError: false, content: [], value: {} };
+      return { results: [{ callId: call.id, result }], additionalContexts: [] };
     },
   };
   try {
@@ -266,12 +269,13 @@ test("Export delegates binary write and delivery to the official tool pipeline, 
     );
     calls.length = 0;
     tools.execute = async (input) => {
-      calls.push(input);
-      return {
+      const call = input.calls[0], args = JSON.parse(call.arguments);
+      calls.push({ ...call, arguments: args });
+      return { results: [{ callId: call.id, result: {
         isError: false,
         content: [{ type: "text", text: "[exit code: 1]" }],
         value: {},
-      };
+      } }], additionalContexts: [] };
     };
     await assert.rejects(
       () => exportAndPresent({ tools }, exec, snapshot),
@@ -299,16 +303,20 @@ test("Export recovers a lost write receipt without duplicate files, refuses chan
   const exec = {agent: {}, callId: "retry", rootCallId: "retry", token: {}, signal: controller.signal, deferContext() {}};
   let mode = "lost-write", presented = 0, writes = 0;
   const tools = {get: () => true, execute: async input => {
-    if (input.name === "bash") {
+    const call = input.calls[0], args = JSON.parse(call.arguments);
+    let result;
+    if (call.name === "bash") {
       writes++;
-      const {stdout} = await promisify(execFile)("bash", ["-c", input.arguments.command], {cwd});
+      const {stdout} = await promisify(execFile)("bash", ["-c", args.command], {cwd});
       if (mode === "lost-write") throw Error("Connection lost after write");
       if (mode === "cancel-after-write") controller.abort();
-      return {isError: false, content: [{type: "text", text: stdout}]};
+      result = {isError: false, content: [{type: "text", text: stdout}]};
+    } else {
+      presented++;
+      if (mode === "lost-present") throw Error("Delivery connection lost");
+      result = {isError: false, content: []};
     }
-    presented++;
-    if (mode === "lost-present") throw Error("Delivery connection lost");
-    return {isError: false, content: []};
+    return { results: [{ callId: call.id, result }], additionalContexts: [] };
   }};
   try {
     await assert.rejects(() => exportAndPresent({tools}, exec, snapshot, 2), /写入结果未知/);
@@ -347,7 +355,7 @@ test("Export recovers a lost write receipt without duplicate files, refuses chan
 
 test('HTML export sends the original committed source through official bash and present',async()=>{
  const html='<!doctype html><html lang="zh-CN"><body><h1>预算看板</h1></body></html>',calls=[];
- const ctx={tools:{get:()=>({}),execute:async call=>{calls.push(call);if(call.name==='bash'){const encoded=call.arguments.command.match(/b=Buffer.from\("([A-Za-z0-9+/=]+)","base64"\)/)[1];assert.equal(Buffer.from(encoded,'base64').toString('utf8'),html);return {content:[{type:'text',text:call.arguments.command.match(/OFFICE_EXPORTED_[a-f0-9-]+/)[0]}]};}return {content:[]};}}};
+ const ctx={tools:{get:()=>({}),execute:async input=>{const call=input.calls[0],args=JSON.parse(call.arguments);calls.push({...call,arguments:args});let result={content:[]};if(call.name==='bash'){const encoded=args.command.match(/b=Buffer.from\("([A-Za-z0-9+/=]+)","base64"\)/)[1];assert.equal(Buffer.from(encoded,'base64').toString('utf8'),html);result={isError:false,content:[{type:'text',text:args.command.match(/OFFICE_EXPORTED_[a-f0-9-]+/)[0]}]};}return {results:[{callId:call.id,result}],additionalContexts:[]};}}};
  const exec={signal:new AbortController().signal,agent:{},callId:'html-export',deferContext(){}};
  const result=await exportAndPresent(ctx,exec,{documentId:'html1',kind:'html',title:'预算看板',revision:2,generation:'one',state:{modelVersion:1,html}},2);
  assert.ok(result.path.endsWith('.html'));assert.equal(result.status,'presented');assert.equal(calls[1].name,'present');assert.equal(calls[1].arguments.files[0].path,result.path);

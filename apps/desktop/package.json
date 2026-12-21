@@ -231,7 +231,6 @@
           "package-cache/**",
           "node/**",
           "primary-runtime/**",
-          "office-skills/**",
           "!profiles/workdsh/**/*.map",
           "!profiles/workdsh/**/*.pdb",
           "!profiles/workdsh/node_modules/**/*.d.ts",

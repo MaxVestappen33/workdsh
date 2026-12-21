@@ -6,6 +6,16 @@ import type { OfficeContentSnapshot } from "workdsh-contracts/office";
 import { documentDocx } from "../live/docx.js";
 import { parsePresentation } from "../presentation/native-deck.js";
 import { createHash } from "node:crypto";
+async function executeOfficeTool(ctx: Context, call: { name: string; arguments: Record<string, unknown>; callId: ToolRunContext['callId']; agent: ToolRunContext['agent']; signal: AbortSignal }) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: call.callId, name: call.name, arguments: JSON.stringify(call.arguments) }],
+    ...(call.agent === undefined ? {} : { agent: call.agent }),
+    signal: call.signal,
+  });
+  const outcome = batch.results[0];
+  if (outcome === undefined) throw new Error(`工具 ${call.name} 未返回结果`);
+  return { ...outcome.result, additionalContexts: batch.additionalContexts };
+}
 /** Binary writes travel through the official bash policy pipeline, never bare Host fs. */
 export async function exportAndPresent(
   ctx: Context,
@@ -68,10 +78,10 @@ export async function exportAndPresent(
   for(const [index,command] of commands.entries()) {
     exec.signal.throwIfAborted();
     let write;
-    try { write = await ctx.tools.execute({
+    try { write = await executeOfficeTool(ctx, {
       name:"bash",arguments:{command,description:`Export current document as ${format}${commands.length>1?` (${index+1}/${commands.length})`:""}`,timeoutMs:30000},
       callId:`${exec.callId}:office-write${index?`-${index}`:""}` as typeof exec.callId,
-      rootCallId:exec.rootCallId,parent:exec.token,agent:exec.agent,signal:exec.signal,
+      agent:exec.agent,signal:exec.signal,
     }); } catch {
       throw new Error(`${format} 写入结果未知：${path}。未交付文件；重试 content_export 时使用同一 documentId 和 baseRevision ${snapshot.revision}，先核对已有文件，不覆盖原件。`);
     }
@@ -80,7 +90,7 @@ export async function exportAndPresent(
   }
   exec.signal.throwIfAborted();
   let present;
-  try { present = await ctx.tools.execute({
+  try { present = await executeOfficeTool(ctx, {
     name: "present",
     arguments: {
       files: [
@@ -91,8 +101,6 @@ export async function exportAndPresent(
       ],
     },
     callId: `${exec.callId}:office-present` as typeof exec.callId,
-    rootCallId: exec.rootCallId,
-    parent: exec.token,
     agent: exec.agent,
     signal: exec.signal,
   }); } catch {

@@ -103,7 +103,7 @@ export function verifyWindowsInstaller(
     node?: unknown
   }
   if (runtime.desktopVersion !== DSH_VERSION || runtime.platform !== 'win32'
-    || runtime.arch !== 'x64' || runtime.python !== '3.12.14' || runtime.node !== '24.21.0') {
+    || runtime.arch !== 'x64' || runtime.python !== '3.12.14' || runtime.node !== '24.22.3') {
     throw new Error(`Windows installer has mismatched bundled primary runtime: ${JSON.stringify(runtime)}`)
   }
   assertPortableExecutable(join(runtimeRoot, 'dependencies', 'python', 'python.exe'), 'bundled Python')

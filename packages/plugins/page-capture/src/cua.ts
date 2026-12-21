@@ -133,15 +133,19 @@ async function rawCuaExecute(
   args: Record<string, unknown>,
 ) {
   try {
-    return await ctx.tools.execute({
-      callId: ToolCallId(`workdsh-cua-${randomUUID()}`),
-      rootCallId: exec.rootCallId,
-      parent: exec.token,
-      name: `cua_driver_native__${toolName}`,
-      arguments: args,
+    const batch = await ctx.tools.execute({
+      calls: [{
+        type: 'tool-call',
+        id: ToolCallId(`workdsh-cua-${randomUUID()}`),
+        name: `cua_driver_native__${toolName}`,
+        arguments: JSON.stringify(args),
+      }],
       ...(exec.agent === undefined ? {} : { agent: exec.agent }),
       signal: exec.signal,
     })
+    const outcome = batch.results[0]
+    if (outcome === undefined) throw new Error(`工具 cua_driver_native__${toolName} 未返回结果`)
+    return { ...outcome.result, additionalContexts: batch.additionalContexts }
   } catch (error) {
     throw new CuaUnavailableError(
       `调用 CUA 工具 ${toolName} 失败：${error instanceof Error ? error.message : String(error)}`,

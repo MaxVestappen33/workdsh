@@ -29,14 +29,15 @@ runtime and selected only after enterprise login. Personal defaults and the
 personal plugin inventory do not enable it; employees do not install an account
 tgz. Projects, WorkDSH Office, activity, collaboration, notifications and other
 business applications remain external plugins requiring explicit installation.
-Official runtime plugins and primary-runtime Office skills are separate
-infrastructure, not the WorkDSH Office feature package.
+Official runtime plugins and the official `@deepseek-ai/dsh-skill-office`
+package (whose `assets/office` skill is bundled inside the package since DSH
+0.3.0) are separate infrastructure, not the WorkDSH Office feature package.
 
 `apps/desktop/scripts/workdsh-package-boundary.mjs` owns the release
 inventory: four feature packages, the enterprise account package, and the
 required local identity, browser-session, access, audit and composition packages.
-SkillHub 0.2.16 and dshmarket 1.66.1 retain the existing third-party catalog integration in this same Profile. Catalog entries remain separately installed and subject to compatibility checks.
-`dsh-mnemon` 0.5.57 is a built-in third-party bundle: it is installed into the immutable runtime at build time and listed in the default `bundles`, so a new Profile shows its memory pages on first launch without registry access. Its Loader entries come from its own bundle patch and must not be copied into the Profile patch.
+SkillHub 0.2.16 and dshmarket 1.88.8 retain the existing third-party catalog integration in this same Profile. Catalog entries remain separately installed and subject to compatibility checks.
+`dsh-mnemon` 0.5.72 is a built-in third-party bundle: it is installed into the immutable runtime at build time and listed in the default `bundles`, so a new Profile shows its memory pages on first launch without registry access. Its Loader entries come from its own bundle patch and must not be copied into the Profile patch.
 The five support packages are activated by the default Profile patch; they are
 not additional manageable product bundles. The enterprise account patch is
 selected by enterprise mode, never by the personal default patch.

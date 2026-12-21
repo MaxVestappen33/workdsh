@@ -4,7 +4,16 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const require = createRequire(new URL('../../../../apps/web/package.json', import.meta.url));
 const slotRequire = createRequire(new URL('../../workbench/package.json', import.meta.url));
-const { SlotCore } = await import(pathToFileURL(slotRequire.resolve('@deepseek-ai/dsh-client-ui-slots')).href);
+import { readFile as readSlotClient } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+const { SlotCore } = await (async () => {
+  let clientExports;
+  runInNewContext(await readSlotClient(slotRequire.resolve('@deepseek-ai/dsh-client-ui-slots/client'), 'utf8'), {
+    window: { __ModuleLoader__: { load(entry) { clientExports = entry.factory(() => ({})); } } },
+    queueMicrotask, setTimeout, clearTimeout, console,
+  });
+  return clientExports;
+})();
 const reactRequire = createRequire(new URL('../../../ui/package.json', import.meta.url));
 const { build } = require('esbuild');
 const built = await build({ entryPoints: [fileURLToPath(new URL('../src/client/native-page.tsx', import.meta.url))], bundle: true, platform: 'node', format: 'esm', write: false, alias: { react: fileURLToPath(new URL('.', pathToFileURL(reactRequire.resolve('react')))), 'workdsh-contracts': fileURLToPath(new URL('../../../contracts/src/workbenches.ts', import.meta.url)) } });

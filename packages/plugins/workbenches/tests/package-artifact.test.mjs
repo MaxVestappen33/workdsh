@@ -122,7 +122,7 @@ test('inspect actual pnpm archive derives receipt hash and identity without exec
     assert.equal(layout.patch, 'cordis.patch.yml');
     assert.throws(() => validateWorkbenchPackageLayout({ ...result, files: result.files.filter(name => name !== 'client.js') }, { harnessVersion: '0.2.0-rc.2', cordisVersion: '4.0.4' }), /package-missing-export/);
     assert.throws(() => validateWorkbenchPackageLayout(result, { harnessVersion: '0.2.1-rc.1', cordisVersion: '4.0.4' }), /package-kernel-version-mismatch/);
-    assert.throws(() => validateWorkbenchPackageLayout(result, { harnessVersion: '0.2.0-rc.2', cordisVersion: '4.0.5' }), /package-cordis-version-mismatch/);
+    assert.throws(() => validateWorkbenchPackageLayout(result, { harnessVersion: '0.2.0-rc.2', cordisVersion: '4.2.1' }), /package-cordis-version-mismatch/);
     assert.throws(() => validateWorkbenchPackageLayout({ ...result, packageMetadata: { ...result.packageMetadata, dependencies: { 'private-sdk': 'workspace:*' } } }, { harnessVersion: '0.2.0-rc.2', cordisVersion: '4.0.4' }), /package-unresolved-workspace-dependency/);
     const altered = { ...result, packageMetadata: { ...result.packageMetadata, exports: { ...result.packageMetadata.exports, './escape': '../outside.js' } } };
     assert.throws(() => validateWorkbenchPackageLayout(altered, { harnessVersion: '0.2.0-rc.2', cordisVersion: '4.0.4' }), /package-invalid-export/);

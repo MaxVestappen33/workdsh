@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/deepseek-ai/deepseek-harness.git",
-  "version": "0.2.1-rc.5",
+  "version": "0.3.0-rc.4",
   "releasePolicy": "user-authorized-latest-release-after-isolated-compatibility-validation",
   "distribution": "published-packages-and-desktop-release",
   "desktopArtifacts": {
     "mac-arm64": {
-      "version": "0.2.1-rc.5",
-      "url": "https://download.deepseek.com/dsh-desk/bin/mac-arm64/deepseek-harness-0.2.1-rc.5-mac-arm64.zip",
-      "size": 347767892,
-      "sha512": "SPXR+TMC5+7v9R544aKgA2CkDrLr2XyNL/35/NuxGBbP5nrSTEGMurNRAi+R1RSlcWZm3KNdySAt0RS8Qizv9g=="
+      "version": "0.3.0-rc.4",
+      "url": "https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-0.3.0-rc.4-mac-arm64.zip",
+      "size": 376665250,
+      "sha512": "Jv8PsgtnZiYK8AdRPThtv7eBHoZ2ewbrVJAvWgKTM8rfs13jCSgZvlvB4sGpnICOUkJrj0ZrYV0OgdsUYrYOwA=="
     },
     "mac-x64": {
       "version": "0.2.1-rc.4",
@@ -17,26 +17,26 @@
       "sha512": "QGjNHmZbT7ZG6i/laeUYvoZ0yc/uypdnCr6rOzCSJrgIPQOvq1523CBdrFpmcvoSF4E6URAW3yV+h54JF3UhaA=="
     },
     "win-x64": {
-      "version": "0.2.1-rc.5",
-      "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.1-rc.5-win-x64.exe",
-      "size": 289408544,
-      "sha512": "gu2dH+aTr678c0P8DGAH/h4B1GaWfQIjpsPrLjl/ukLrQIh6DLVq/MhX4FZvJ8o1GCMocOhix6XbLa6KmtjXXg=="
+      "version": "0.3.0-rc.4",
+      "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.4-win-x64.exe",
+      "size": 312770288,
+      "sha512": "v17xQYa8xEJT+McY7D4PJmrMO/Rz+R2h447gAtECY1OVO8AWh10tzFqEKc9I43Xhi7uU5r9MXpazyGZEAhls2A=="
     }
   },
   "primaryRuntime": {
-    "node": "24.21.0",
+    "node": "24.22.3",
     "pnpm": "11.28.5",
     "python": "3.12.14"
   },
   "derivedRuntimes": {
     "linux-arm64": {
-      "version": "0.2.1-rc.5",
+      "version": "0.3.0-rc.4",
       "reason": "官方未发布 linux-arm64 桌面产物（download.deepseek.com/dsh-desk/bin 下全部 404），运行时由下列上游官方构建组合而成",
       "components": {
         "node": {
-          "version": "24.21.0",
-          "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.xz",
-          "sha256": "6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2"
+          "version": "24.22.3",
+          "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-arm64.tar.xz",
+          "sha256": "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c"
         },
         "python": {
           "version": "3.12.14",
@@ -67,17 +67,18 @@
         "six-1.17.0-py2.py3-none-any.whl": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
         "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
         "tzdata-2025.2-py2.py3-none-any.whl": "1a403fada01ff9221ca8044d701868fa132215d84beb92242d9acd2147f667a8",
-        "xlsxwriter-3.2.9-py3-none-any.whl": "9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3"
+        "xlsxwriter-3.2.9-py3-none-any.whl": "9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3",
+        "pypdf-6.21.4-py3-none-any.whl": "33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c"
       }
     },
     "linux-x64": {
-      "version": "0.2.1-rc.5",
+      "version": "0.3.0-rc.4",
       "reason": "官方未发布 linux-x64 桌面产物（银河麒麟 x86_64 等），运行时由下列上游官方构建组合而成",
       "components": {
         "node": {
-          "version": "24.21.0",
-          "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.xz",
-          "sha256": "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6"
+          "version": "24.22.3",
+          "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
+          "sha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
         },
         "python": {
           "version": "3.12.14",
@@ -108,7 +109,8 @@
         "six-1.17.0-py2.py3-none-any.whl": "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274",
         "typing_extensions-4.16.0-py3-none-any.whl": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
         "tzdata-2025.2-py2.py3-none-any.whl": "1a403fada01ff9221ca8044d701868fa132215d84beb92242d9acd2147f667a8",
-        "xlsxwriter-3.2.9-py3-none-any.whl": "9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3"
+        "xlsxwriter-3.2.9-py3-none-any.whl": "9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3",
+        "pypdf-6.21.4-py3-none-any.whl": "33e4fb41ca352810eb4e9838aa0d82d6888a5f8bf682f43e99cce5faa666255c"
       }
     }
   }

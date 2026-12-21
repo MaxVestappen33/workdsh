@@ -29,7 +29,7 @@ export const ENTERPRISE_PACKAGES = Object.freeze([
 // Keep the already shipped community catalog integrations on the same Profile.
 export const CATALOG_PACKAGES = Object.freeze({
   '@cocofhu/skillhub': '0.2.16',
-  dshmarket: '1.66.8',
+  dshmarket: '1.88.8',
 })
 
 // Third-party plugin bundles installed into the immutable runtime at build time,
@@ -37,7 +37,7 @@ export const CATALOG_PACKAGES = Object.freeze({
 // Their own `dsh.bundle.patch` supplies the Loader entries; never copy those rows
 // into the Profile patch, which would duplicate entry ids.
 export const BUILTIN_BUNDLES = Object.freeze({
-  'dsh-mnemon': '0.5.57',
+  'dsh-mnemon': '0.5.72',
 })
 
 // Loader ids each built-in bundle must contribute to the default composition.

@@ -162,13 +162,14 @@ test('字段类型、未知字段与素材路径都按构建期错误处理', as
 test('HeroShell 接缝只替换标题区，气泡读取配置标签并保留官方回退', async () => {
   const repository = fileURLToPath(new URL('../../../../', import.meta.url));
   const spec = JSON.parse(await readFile(join(repository, 'scripts/native-workbench-frame-patch.json'), 'utf8'));
-  const seam = spec.replacements.find(([, after]) => after.includes('__WORKDSH_BRAND__'));
-  assert.ok(seam, '缺少 hero 标题区接缝');
-  const [before, after] = seam;
-  assert.match(before, /t\("hero\.headline"\)/u);
+  const seams = spec.replacements.filter(([, after]) => after.includes('__WORKDSH_BRAND__'));
+  assert.equal(seams.length, 2, '缺少 hero 标题区与标签区接缝');
+  const before = seams.map(([value]) => value).join('\n');
+  const after = seams.map(([, value]) => value).join('\n');
+  assert.match(before, /t\(`hero\.headline`\)/u);
   assert.match(before, /previewBadge/u);
   assert.doesNotMatch(before, /conversation\.hero\.brand\.mark|workspaceRow|Composer/u);
-  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.title \?\? t\("hero\.headline"\)/u);
-  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.badge\.label === null \? null/u);
-  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.badge\.label \?\? t\("hero\.preview"\)/u);
+  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.title\?\?t\(`hero\.headline`\)/u);
+  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.badge\.label===null\?null/u);
+  assert.match(after, /__WORKDSH_BRAND__\?\.hero\.badge\.label\?\?t\(`hero\.preview`\)/u);
 });

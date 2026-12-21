@@ -135,7 +135,7 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     },
     openDirectory: async (path: string) => {
       lifetime?.throwIfAborted();
-      const result = await ctx.remote.session.openWorkspacePath({ path, action: 'reveal' });
+      const result = await ctx.remote.desktopFiles.open({ path, action: 'reveal' });
       if (!result.ok) throw failure(result.error);
     },
   };
