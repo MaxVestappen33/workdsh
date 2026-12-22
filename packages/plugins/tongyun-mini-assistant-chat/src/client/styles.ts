@@ -20,10 +20,16 @@ html.workdsh-mini .pI_x6G_frame {
 }
 html.workdsh-mini .pI_x6G_sidebarCol,
 html.workdsh-mini .pI_x6G_rightbarCol,
-html.workdsh-mini .pI_x6G_handle {
+html.workdsh-mini .pI_x6G_handle,
+/* DSH 0.3.0-rc.4 起侧栏隐藏时会在 shell.leading 挂出「打开侧边栏 / 新会话」控件，
+   悬浮面板不需要这两个入口，避免左上角出现侧边栏按钮。 */
+html.workdsh-mini .pI_x6G_leadingSeat,
+html.workdsh-mini [data-shell-leading] {
   display: none !important;
 }
 html.workdsh-mini .pI_x6G_centerCol {
+  grid-column: 1 !important;
+  grid-row: 1 !important;
   background: #f6f6f7 !important;
   border-radius: 18px !important;
 }
@@ -560,6 +566,12 @@ html.workdsh-mini[data-workdsh-task-drawer="open"] .pI_x6G_sidebarCol {
   top: 0 !important;
   bottom: 0 !important;
   left: 0 !important;
+  /* DSH 0.3.0-rc.4 的官方窄窗抽屉会按 data-sidebar-collapsed 给侧栏列加
+     translateX(-100%) + visibility:hidden（优先级高于本规则之外的隐藏样式），
+     面板里侧栏列常驻收起态，必须显式还原，否则点任务列表后抽屉不可见。 */
+  visibility: visible !important;
+  transform: none !important;
+  transition: none !important;
   /* 宽度跟随官方侧栏内容自身宽度（fit-content）：之前写死 320/420 都会比侧栏本体宽，
      多出来的部分只画了我们这层白底，就露出一条白色窄条。 */
   width: fit-content !important;
