@@ -64,15 +64,6 @@ declare global {
       setPanelMode?: (mode: string) => Promise<string>;
       capturePage?: () => Promise<PanelCaptureOutcome>;
       registerPageAnalysisSession?: (sessionId: string) => Promise<boolean>;
-      onConfirmRequest?: (callback: (request: {
-        id: string;
-        action: string;
-        risk?: string;
-        intent?: string;
-        detail?: string;
-        window?: { id?: string; title?: string; app?: string };
-      }) => void) => () => void;
-      respondConfirm?: (id: string, approved: boolean) => void;
     };
     workdshShell?: {
       reportTaskCount?: (count: number) => void;
@@ -1409,52 +1400,6 @@ async function cancelWebTask(ctx: Context): Promise<void> {
   }
 }
 
-interface PendingConfirm {
-  readonly id: string;
-  readonly action: string;
-  readonly risk?: string;
-  readonly intent?: string;
-  readonly detail?: string;
-  readonly window?: { readonly id?: string; readonly title?: string; readonly app?: string };
-}
-
-/** 写操作确认卡片：由载体推送，用户选择后回传，Host 侧才继续执行动作。 */
-function PageConfirmModal(): React.ReactElement | null {
-  const [request, setRequest] = React.useState<PendingConfirm | undefined>(undefined);
-  React.useEffect(() => {
-    const bridge = window.workdshMiniAssistant;
-    if (bridge?.onConfirmRequest === undefined) return;
-    return bridge.onConfirmRequest((next) => setRequest(next));
-  }, []);
-  if (request === undefined) return null;
-  const respond = (approved: boolean): void => {
-    window.workdshMiniAssistant?.respondConfirm?.(request.id, approved);
-    setRequest(undefined);
-  };
-  const windowLabel = [request.window?.app, request.window?.title]
-    .filter((item): item is string => typeof item === 'string' && item !== '')
-    .join(' / ');
-  return (
-    <div className="tongyun-mini-confirm-backdrop" role="dialog" aria-modal="true" aria-label="页面操作确认">
-      <div className="tongyun-mini-confirm-card">
-        <div className="tongyun-mini-confirm-title">页面操作确认</div>
-        <div className="tongyun-mini-confirm-row">动作：{request.action}</div>
-        {windowLabel === '' ? null : <div className="tongyun-mini-confirm-row">窗口：{windowLabel}</div>}
-        {request.intent === undefined || request.intent === '' ? null : (
-          <div className="tongyun-mini-confirm-row">说明：{request.intent}</div>
-        )}
-        {request.detail === undefined || request.detail === '' ? null : (
-          <div className="tongyun-mini-confirm-row">原因：{request.detail}</div>
-        )}
-        <div className="tongyun-mini-confirm-actions">
-          <button className="tongyun-mini-confirm-deny" type="button" onClick={() => respond(false)}>拒绝</button>
-          <button className="tongyun-mini-confirm-allow" type="button" onClick={() => respond(true)}>允许本次</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** 收起当前会话的说明卡片：只写会话级标记，新建会话会重新出现。 */
 function dismissWebIntro(): void {
   const key = webIntroKey();
@@ -1641,7 +1586,7 @@ export function apply(ctx: Context): void {
   // 页面分析模式的能力说明与不可用原因都显示在输入框上方，不占用消息区。
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'tongyun-mini-web-mode' },
-    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /><WebRunningBar ctx={ctx} /><PageConfirmModal /></>));
+    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /><WebRunningBar ctx={ctx} /></>));
 
   // 跟随用户在面板里的工作区/会话导航：记录到当前模式，供重开面板与「打开主窗口」使用。
   ctx.effect(() => watchPanelNavigation(ctx), 'workdsh.tongyun-mini.panel-navigation');

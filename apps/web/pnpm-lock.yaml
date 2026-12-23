@@ -1491,24 +1491,6 @@ importers:
         specifier: workspace:*
         version: link:../../tabular
 
-  ../../packages/plugins/page-capture:
-    devDependencies:
-      '@deepseek-ai/cordis':
-        specifier: 4.2.1
-        version: 4.2.1(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1)
-      '@deepseek-ai/dsh-attachment':
-        specifier: 0.3.0-rc.4
-        version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1))
-      '@deepseek-ai/dsh-llm':
-        specifier: 0.3.0-rc.4
-        version: 0.3.0-rc.4(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.1))
-      '@deepseek-ai/dsh-tools':
-        specifier: 0.3.0-rc.4
-        version: 0.3.0-rc.4(a38c08e13890cf2a7acab6e22d54e762)
-      '@types/node':
-        specifier: 22.19.0
-        version: 22.19.0
-
   ../../packages/plugins/profile-sync:
     devDependencies:
       '@deepseek-ai/cordis':

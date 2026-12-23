@@ -1,31 +1,20 @@
 /**
- * 页面截图的本地服务。只监听回环地址并用一次性令牌保护，供 Host 侧插件以工具形式调用。
+ * 页面截图能力。供悬浮面板的页面分析自动截图使用。
  * 「枚举窗口 → 隐藏悬浮界面 → 等两帧 → 截图 → 恢复界面」全部由这里保证，
- * 不再依赖模型自觉去点按钮，从根上解决面板遮挡和窗口选错的问题。
+ * 从根上解决面板遮挡和窗口选错的问题。
  */
 import { execFile } from 'node:child_process'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { promisify } from 'node:util'
 import { BrowserWindow, desktopCapturer, type DesktopCapturerSource, type NativeImage } from 'electron'
 
 /** 缩略图最长边上限：足够看清界面文字，又不至于让单次请求体积过大。 */
 const MAX_THUMBNAIL_EDGE = 2560
-/** 请求体上限，截图请求只有一个可选的窗口 id。 */
-const MAX_BODY_BYTES = 64 * 1024
 /** 隐藏悬浮界面后等待合成器完成一帧所需的时间。 */
 const HIDE_SETTLE_MS = 180
 /** 缩略图与窗口实际尺寸的宽高比容差：真实缩略图按窗口等比缩放，超出这个比例视为占位图。 */
 const PLACEHOLDER_ASPECT_TOLERANCE = 0.06
 
 const run = promisify(execFile)
-
-export interface PageCaptureEndpoint {
-  /** 形如 http://127.0.0.1:<port>，注入给 Host 侧插件。 */
-  readonly url: string
-  readonly token: string
-  stop(): void
-}
 
 export interface CaptureWindowSummary {
   readonly id: string
@@ -55,25 +44,10 @@ export interface CaptureResult {
   readonly png: string
 }
 
-/** 写操作确认请求：由 Host 侧页面分析工具发起，载体负责弹窗并等待用户选择。 */
-export interface PageConfirmRequest {
-  readonly action: string
-  readonly risk?: string
-  readonly intent?: string
-  readonly detail?: string
-  readonly window?: {
-    readonly id?: string
-    readonly title?: string
-    readonly app?: string
-  }
-}
-
 export interface PageCaptureServiceOptions {
   /** 隐藏悬浮球、任务胶囊和面板，返回恢复函数。 */
   hideSurfaces(): () => void
   log(message: string): void
-  /** 写操作确认回调；未提供时一律拒绝写操作。 */
-  confirm?(request: PageConfirmRequest): Promise<boolean>
   /**
    * 截图中要排除的本应用窗口（窗口句柄）。
    * 默认排除本进程全部窗口；载体传入时只排除悬浮球/面板，主工作台窗口仍可被分析。
@@ -587,139 +561,6 @@ export async function captureWindow(
     return captureResult(target, retried)
   } finally {
     restore()
-  }
-}
-
-function readBody(request: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    request.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size > MAX_BODY_BYTES) {
-        reject(new Error('请求体过大'))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    request.on('error', reject)
-  })
-}
-
-function send(response: ServerResponse, status: number, value: unknown): void {
-  const body = JSON.stringify(value)
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
-    'cache-control': 'no-store',
-  })
-  response.end(body)
-}
-
-function authorized(request: IncomingMessage, token: string): boolean {
-  const header = request.headers.authorization ?? ''
-  const prefix = 'Bearer '
-  if (!header.startsWith(prefix)) return false
-  const provided = Buffer.from(header.slice(prefix.length))
-  const expected = Buffer.from(token)
-  return provided.length === expected.length && timingSafeEqual(provided, expected)
-}
-
-async function route(
-  request: IncomingMessage,
-  response: ServerResponse,
-  token: string,
-  options: PageCaptureServiceOptions,
-): Promise<void> {
-  if (!authorized(request, token)) {
-    send(response, 401, { ok: false, error: '令牌无效' })
-    return
-  }
-  const method = request.method ?? 'GET'
-  const path = (request.url ?? '/').split('?')[0]
-  try {
-    if (method === 'GET' && path === '/windows') {
-      send(response, 200, { ok: true, ...await collectWindows(options) })
-      return
-    }
-    if (method === 'POST' && path === '/capture') {
-      const raw = await readBody(request)
-      let windowId: string | undefined
-      if (raw.trim() !== '') {
-        const parsed = JSON.parse(raw) as { windowId?: unknown }
-        if (typeof parsed.windowId === 'string') windowId = parsed.windowId
-      }
-      const result = await captureWindow(windowId, options)
-      options.log(`captured ${result.window.title} ${result.width}x${result.height}`)
-      send(response, 200, { ok: true, result })
-      return
-    }
-    if (method === 'POST' && path === '/confirm') {
-      const raw = await readBody(request)
-      const parsed = raw.trim() === '' ? {} : JSON.parse(raw) as Partial<PageConfirmRequest>
-      const confirmRequest: PageConfirmRequest = {
-        action: typeof parsed.action === 'string' ? parsed.action : 'unknown',
-        ...(typeof parsed.risk === 'string' ? { risk: parsed.risk } : {}),
-        ...(typeof parsed.intent === 'string' ? { intent: parsed.intent } : {}),
-        ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
-        ...(parsed.window !== undefined && typeof parsed.window === 'object' && parsed.window !== null
-          ? { window: parsed.window }
-          : {}),
-      }
-      if (options.confirm === undefined) {
-        send(response, 200, { ok: true, approved: false, error: '当前环境不支持写操作确认，已拒绝执行。' })
-        return
-      }
-      const approved = await options.confirm(confirmRequest)
-      options.log(`confirm ${confirmRequest.action}: ${approved ? 'approved' : 'denied'}`)
-      send(response, 200, { ok: true, approved })
-      return
-    }
-    send(response, 404, { ok: false, error: '接口不存在' })
-  } catch (error) {
-    if (error instanceof AmbiguousWindowError) {
-      send(response, 409, {
-        ok: false,
-        error: error.message,
-        candidates: error.candidates,
-        ...(error.activeApp === undefined ? {} : { activeApp: error.activeApp }),
-        ...(error.likelyTarget === undefined ? {} : { likelyTarget: error.likelyTarget }),
-      })
-      return
-    }
-    const message = error instanceof Error ? error.message : '截图失败'
-    options.log(`capture failed: ${message}`)
-    send(response, 500, { ok: false, error: message })
-  }
-}
-
-/** 在 app ready 之后启动；令牌每次启动重新生成，不落盘。 */
-export async function startPageCaptureService(options: PageCaptureServiceOptions): Promise<PageCaptureEndpoint> {
-  const token = randomBytes(32).toString('hex')
-  const server: Server = createServer((request, response) => {
-    void route(request, response, token, options)
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject)
-      resolve()
-    })
-  })
-  const address = server.address()
-  if (address === null || typeof address === 'string') {
-    server.close()
-    throw new Error('无法确定截图服务的监听端口')
-  }
-  options.log(`page capture service listening on ${address.port}`)
-  return {
-    url: `http://127.0.0.1:${address.port}`,
-    token,
-    stop: () => {
-      server.close()
-    },
   }
 }
 
