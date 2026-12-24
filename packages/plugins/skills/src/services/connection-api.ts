@@ -293,6 +293,9 @@ function publicFailure(error: unknown): ConnectionRpcResult<never> {
     'skill/market-unavailable': '当前环境未接入技能市场。',
     'skill/listing-upload-empty': '上传的文件为空。',
     'skill/listing-upload-too-large': '图标不得超过 2 MiB。',
+    'skill/not-client-builtin': '该技能不是客户端内置技能，无法恢复原状。',
+    'skill/client-baseline-missing': '客户端内置技能基线缺失，请重新安装客户端。',
+    'skill/client-restore-permission-denied': '没有写入权限，无法恢复原状；请以管理员权限运行或重新安装客户端。',
   };
   return fail(code, messages[code] ?? '技能操作失败，请重试。');
 }
@@ -420,6 +423,12 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
       if (typeof id !== 'string') return fail('skill/invalid-request', '回收记录无效。');
       return ok(await auditedWrite(ctx, { action: 'restore', assetType: 'skill', assetId: id }, () => manager.restore(id)));
     }
+    if (endpoint === 'restore-client-builtin') {
+      const targetName = nameFrom(payload);
+      if (!targetName) return fail('skill/invalid-request', '请求缺少有效的技能名称。');
+      if (!manager.restoreClientBuiltin) throw new Error('skill/not-client-builtin');
+      return ok(await auditedWrite(ctx, { action: 'restore', assetType: 'skill', assetName: targetName }, () => manager.restoreClientBuiltin!(targetName)));
+    }
     if (endpoint === 'commit-import') {
       const input = record(payload); const id = input?.id; const scope = input?.scope;
       if (typeof id !== 'string' || (scope !== undefined && scope !== 'shared-agents' && scope !== 'profile')) return fail('skill/invalid-request', '导入范围或凭据无效。');
@@ -531,9 +540,11 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
       const page = optionalCount(record(payload)?.page); const pageSize = optionalCount(record(payload)?.pageSize);
       const scene = optionalText(record(payload)?.scene); const keyword = optionalText(record(payload)?.keyword);
       const builtin = record(payload)?.builtin;
+      const excludeClientBuiltin = record(payload)?.excludeClientBuiltin;
       const authStatus = record(payload)?.authStatus;
       const applyStatus = record(payload)?.applyStatus;
       if (page === null || pageSize === null || scene === null || keyword === null || (builtin !== undefined && typeof builtin !== 'boolean')
+        || (excludeClientBuiltin !== undefined && typeof excludeClientBuiltin !== 'boolean')
         || (authStatus !== undefined && authStatus !== 'Y' && authStatus !== 'N')
         || (applyStatus !== undefined && !APPLY_STATUSES.includes(applyStatus as SkillApplyStatus))) {
         return fail('skill/invalid-request', '技能市场查询参数无效。');
@@ -541,6 +552,7 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
       const result = await market().list({
         page, pageSize, scene, keyword,
         ...(typeof builtin === 'boolean' ? { builtin } : {}),
+        ...(typeof excludeClientBuiltin === 'boolean' ? { excludeClientBuiltin } : {}),
         ...(authStatus === 'Y' || authStatus === 'N' ? { authStatus } : {}),
         ...(applyStatus === undefined ? {} : { applyStatus: applyStatus as SkillApplyStatus }),
       }, signal);

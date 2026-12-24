@@ -1714,6 +1714,11 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
     // 只能用 process.defaultApp 判断：开发态（Electron 二进制 + app 目录）下 app.isPackaged
     // 也会报成 true，误开校验会让随包技能卡片显示「技能文件或安装清单缺失」。
     WORKDSH_PACKAGED: process.defaultApp ? '0' : '1',
+    // 客户端自带技能（随包文件技能 + 官方运行时技能）的基线与原始副本：
+    // 基线随安装包资源发布，不依赖用户数据目录里的清单，也不依赖技能市场。
+    WORKDSH_PROFILE_ROOT: join(home, 'profiles', 'workdsh'),
+    WORKDSH_CLIENT_SKILLS_BASELINE: join(bundledProfileDirectory(), 'workdsh-client-skills.json'),
+    WORKDSH_CLIENT_SKILLS_PRISTINE: join(bundledProfileDirectory(), 'workdsh-client-skills-pristine'),
     // A packaged carrier embeds the WorkDSH entry point, but a development
     // Electron binary needs the app directory as the worker's first argument.
     // 这里只能用 process.defaultApp 判断：当前 Electron 在开发态（二进制 + app 目录）

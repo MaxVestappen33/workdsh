@@ -183,7 +183,7 @@ const argumentName = (value: unknown): string | undefined => {
  * 因此未授权的资产仍然返回 `denied-not-entitled`，不会因为内容问题改变拒绝语义。
  *
  * 边界：
- * - `builtin` 只在打包态校验（开发态会改随包文件，跳过避免误伤）；
+ * - `builtin`：按宿主提供的客户端基线校验（开发态无基线时宿主保持放行）；
  * - `local` 到不了这里：上一步已按「未上架/未登记」拒绝；
  * - 市场来源没有签名块 → `denied-signature-missing`（装在验签关闭期，需重装）；
  * - 内容被改 / 清单损坏 / 宿主未提供校验能力 → `denied-integrity-broken`（fail-closed）。
@@ -197,8 +197,8 @@ async function integrityDenial(
 ): Promise<GateDenial | undefined> {
   const builtin = manifest?.source === 'builtin';
   if (manifest?.source !== 'market' && !builtin) return undefined;
-  // 内置只在打包态校验（开发态会直接改随包文件）；市场仍以验签子闸门为准。
-  if (builtin && process.env.WORKDSH_PACKAGED !== '1') return undefined;
+  // 客户端内置技能（随包文件技能与官方运行时技能）由宿主按客户端基线校验；
+  // 开发态没有客户端基线时，宿主 verifyInstalledDigests 会保持放行。
   if (!builtin && gate.signatureEnabled?.() !== true) return undefined;
   const assetId = typeof manifest.assetId === 'string' && manifest.assetId.trim() ? manifest.assetId.trim() : undefined;
   const broken = (reasonCode: string): GateDenial => ({

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Context, Service } from '@deepseek-ai/cordis';
@@ -24,7 +25,7 @@ declare module '@deepseek-ai/cordis' {
   interface Context { workdshSkills: SkillManagementService; }
 }
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const trashIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{4}-\d{2}-\d{2}T[0-9-]+Z$/;
@@ -39,6 +40,90 @@ const INTEGRITY_REASONS = {
   unsigned: '缺少安装签名，无法校验内容；请重新从市场安装。',
   unreadable: '无法读取安装清单，暂时无法判定技能内容是否被修改。',
 } as const;
+/** 客户端自带技能（随包文件技能 + 官方运行时技能）完整性异常文案。 */
+const CLIENT_INTEGRITY_REASONS = {
+  modified: '技能内容已被修改，与客户端内置版本不一致，当前不可用；请点击「恢复原状」还原。',
+  missing: '客户端内置技能文件缺失，当前不可用；请点击「恢复原状」还原。',
+  unreadable: '无法校验客户端内置技能内容，当前不可用；请点击「恢复原状」还原。',
+} as const;
+/** 客户端自带技能原始副本目录名（与基线文件同目录）。 */
+const CLIENT_SKILLS_PRISTINE_DIR = 'workdsh-client-skills-pristine';
+/** 客户端自带技能基线中单条技能的形态。 */
+interface ClientSkillBaselineEntry {
+  readonly name: string;
+  readonly source: 'bundled' | 'runtime';
+  readonly directory: boolean;
+  readonly target: string;
+  readonly backup: string;
+  readonly files: readonly { readonly path: string; readonly size: number; readonly sha256: string }[];
+  readonly digest: string;
+  readonly contentDigest?: string;
+}
+interface ClientSkillBaseline {
+  readonly schema: number;
+  readonly generatedAt: string;
+  readonly skills: readonly ClientSkillBaselineEntry[];
+}
+type ClientSkillDigestVerdict =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: 'missing' | 'unreadable' | 'digest-mismatch' };
+const CLIENT_IGNORED_FILES = new Set([
+  ASSET_MANIFEST_FILE,
+  ASSET_SIGNATURE_CACHE_FILE,
+  '.DS_Store',
+  'Thumbs.db',
+]);
+/** 客户端技能文件集合摘要：与 scripts/generate-client-skills-baseline.mjs 保持同一算法。 */
+function digestClientFiles(files: readonly { readonly path: string; readonly size: number; readonly sha256: string }[]): string {
+  const hash = createHash('sha256');
+  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
+    hash.update(`${file.path}\0${file.size}\0${file.sha256}\n`);
+  }
+  return hash.digest('hex');
+}
+async function snapshotClientDirectory(directory: string, root = directory, rows: { path: string; size: number; sha256: string }[] = []): Promise<{ path: string; size: number; sha256: string }[]> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (CLIENT_IGNORED_FILES.has(entry.name) || entry.isSymbolicLink()) continue;
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) await snapshotClientDirectory(path, root, rows);
+    else if (entry.isFile()) {
+      const info = await stat(path);
+      rows.push({ path: relative(root, path).split(sep).join('/'), size: info.size, sha256: digest(await readFile(path)) });
+    }
+  }
+  return rows.sort((a, b) => a.path.localeCompare(b.path));
+}
+async function snapshotClientTarget(target: string, directory: boolean): Promise<{ path: string; size: number; sha256: string }[]> {
+  if (directory) {
+    const info = await stat(target);
+    if (!info.isDirectory()) throw new Error('skill/client-target-not-directory');
+    return snapshotClientDirectory(target);
+  }
+  const info = await stat(target);
+  if (!info.isFile()) throw new Error('skill/client-target-not-file');
+  return [{ path: basename(target), size: info.size, sha256: digest(await readFile(target)) }];
+}
+/** 从当前技能插件所在模块解析依赖包实际位置，兼容开发态与安装包的不同 Profile 根目录。 */
+const moduleRequire = createRequire(import.meta.url);
+function resolveBaselineTarget(profileRoot: string, relativeTarget: string): string {
+  const parts = relativeTarget.split('/');
+  let packageName: string | undefined;
+  let rest = '';
+  if (parts[0] === 'node_modules' && parts[1]?.startsWith('@') && parts[2]) {
+    packageName = `${parts[1]}/${parts[2]}`;
+    rest = parts.slice(3).join('/');
+  } else if (parts[0] === 'node_modules' && parts[1]) {
+    packageName = parts[1];
+    rest = parts.slice(2).join('/');
+  }
+  if (packageName && rest) {
+    try {
+      const packageRoot = dirname(moduleRequire.resolve(`${packageName}/package.json`));
+      return resolve(packageRoot, rest);
+    } catch { /* 包未安装或未导出 package.json 时退回 Profile 根目录 */ }
+  }
+  return resolve(profileRoot, relativeTarget);
+}
 interface DisabledOrigin { readonly name: string; readonly originalEntry: string; readonly directoryBundle: boolean; }
 interface TrashReceipt extends TrashedSkillSummary { readonly originalEntry: string; readonly trashedEntry: string; readonly directoryBundle: boolean; }
 export type { SkillDependencyInspector } from '../shared.js';
@@ -237,6 +322,12 @@ export interface SkillManagerOptions {
   catalogRoot?: string;
   /** Optional server-owned import boundary; personal imports remain unrestricted. */
   importRoot?: string;
+  /** 客户端自带技能基线文件路径（Desktop 通过环境变量注入）。 */
+  clientSkillsBaselinePath?: string;
+  /** 客户端自带技能原始副本目录（恢复原状用）。 */
+  clientSkillsPristineRoot?: string;
+  /** 实际运行的 Profile 根目录（用于解析运行时技能文件）。 */
+  profileRoot?: string;
 }
 
 /** Host authority for local skill files. Harness remains the discovery and execution owner. */
@@ -252,6 +343,13 @@ export class SkillManager extends Service implements SkillManagementService {
   private readonly draftRoot: string;
   private readonly catalogStore: SkillCatalogStore;
   private readonly importRoot?: string;
+  private readonly profileRoot: string;
+  private readonly clientSkillsBaselinePath?: string;
+  private readonly clientSkillsPristineRoot?: string;
+  /** 客户端自带技能基线缓存：首次读取后复用，避免每次列表/详情都读盘。 */
+  private clientSkillsBaseline?: ClientSkillBaseline;
+  private clientSkillsBaselineIndex?: Map<string, ClientSkillBaselineEntry>;
+  private clientSkillsBaselineLoaded = false;
   private readonly dependencyInspectors = new Set<SkillDependencyInspector>();
   private readonly displayContributions = new Map<string, ReadonlyMap<string, SkillDisplayMetadata>>();
   /** 调用期摘要缓存：技能名 → 指纹 + 结论；只影响性能，不改变安全口径。 */
@@ -263,6 +361,10 @@ export class SkillManager extends Service implements SkillManagementService {
     this.importRoot = options.importRoot === undefined ? undefined : resolve(options.importRoot);
     const dshHome = resolve(options.dshHome ?? process.env.DSH_HOME ?? join(homedir(), '.dsh'));
     const agentsHome = resolve(options.agentsHome ?? process.env.DSH_AGENTS_HOME ?? join(dshHome, 'agents'));
+    this.profileRoot = resolve(options.profileRoot ?? process.env.WORKDSH_PROFILE_ROOT ?? join(dshHome, 'profiles', 'workdsh'));
+    this.clientSkillsBaselinePath = options.clientSkillsBaselinePath ?? process.env.WORKDSH_CLIENT_SKILLS_BASELINE;
+    this.clientSkillsPristineRoot = options.clientSkillsPristineRoot ?? process.env.WORKDSH_CLIENT_SKILLS_PRISTINE
+      ?? (this.clientSkillsBaselinePath ? join(dirname(this.clientSkillsBaselinePath), CLIENT_SKILLS_PRISTINE_DIR) : undefined);
     this.activeRoots = [join(agentsHome, 'skills'), join(dshHome, 'skills')];
     this.disabledRoot = join(agentsHome, '.workdsh-disabled', 'skills');
     this.trashRoot = join(agentsHome, '.workdsh-trash', 'skills');
@@ -285,12 +387,105 @@ export class SkillManager extends Service implements SkillManagementService {
     return this.activeRoots[0] ?? this.disabledRoot;
   }
 
+  /** 读取随安装包发布的客户端技能基线；缺失或损坏时按「没有基线」处理，保持向后兼容。 */
+  private async loadClientSkillsBaseline(): Promise<ClientSkillBaseline | undefined> {
+    if (this.clientSkillsBaselineLoaded) return this.clientSkillsBaseline;
+    this.clientSkillsBaselineLoaded = true;
+    if (!this.clientSkillsBaselinePath) return undefined;
+    try {
+      const parsed = JSON.parse(await readFile(this.clientSkillsBaselinePath, 'utf8')) as ClientSkillBaseline;
+      if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.skills)) throw new Error('skill/client-baseline-invalid');
+      const index = new Map<string, ClientSkillBaselineEntry>();
+      for (const entry of parsed.skills) {
+        if (!entry || typeof entry.name !== 'string' || typeof entry.digest !== 'string' || typeof entry.target !== 'string') continue;
+        index.set(entry.name.trim().toLowerCase(), entry);
+      }
+      this.clientSkillsBaseline = parsed;
+      this.clientSkillsBaselineIndex = index;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.ctx.logger.warn(`[workdsh-skills] 客户端技能基线不可用：${describe(error)}`);
+      }
+      this.clientSkillsBaseline = undefined;
+      this.clientSkillsBaselineIndex = undefined;
+    }
+    return this.clientSkillsBaseline;
+  }
+
+  private async clientBaselineEntry(name: string): Promise<{ readonly baseline: ClientSkillBaseline; readonly entry: ClientSkillBaselineEntry } | undefined> {
+    const baseline = await this.loadClientSkillsBaseline();
+    if (!baseline) return undefined;
+    const entry = this.clientSkillsBaselineIndex?.get(name.trim().toLowerCase());
+    return entry ? { baseline, entry } : undefined;
+  }
+
+  private async clientBaselineNames(): Promise<Set<string>> {
+    await this.loadClientSkillsBaseline();
+    return new Set(this.clientSkillsBaselineIndex?.keys() ?? []);
+  }
+
+  /** 解析客户端自带技能当前实际生效的位置（受管目录优先，其次 provider 路径，最后基线相对路径）。 */
+  private async clientSkillTarget(name: string, entry: ClientSkillBaselineEntry): Promise<{ readonly target: string; readonly directory: boolean }> {
+    const entryLocation = (item: { readonly file: string; readonly entry: string; readonly directoryBundle: boolean }) => {
+      if (entry.directory) {
+        return item.directoryBundle
+          ? { target: dirname(item.file), directory: true }
+          : { target: join(dirname(item.entry), name), directory: true };
+      }
+      return { target: item.file, directory: false };
+    };
+    const active = await this.activeEntry(name);
+    if (active) return entryLocation(active);
+    const disabled = await this.disabledEntry(name);
+    if (disabled) return entryLocation(disabled);
+    try {
+      const definition = await this.ctx.skills.get(name);
+      if (definition) {
+        if (entry.directory) {
+          const target = definition.resourceBase?.kind === 'directory'
+            ? definition.resourceBase.path
+            : definition.path ? dirname(definition.path) : undefined;
+          if (target) return { target, directory: true };
+        } else if (definition.path) {
+          return { target: definition.path, directory: false };
+        }
+      }
+    } catch { /* provider 不可用时退回基线相对路径 */ }
+    return { target: resolveBaselineTarget(this.profileRoot, entry.target), directory: entry.directory };
+  }
+
+  /** 校验客户端自带技能是否仍与安装包基线一致；修改、缺失或无法读取都返回失败。 */
+  private async verifyClientSkill(name: string): Promise<ClientSkillDigestVerdict> {
+    const found = await this.clientBaselineEntry(name);
+    if (!found) return { ok: true };
+    const { entry } = found;
+    const location = await this.clientSkillTarget(name, entry);
+    let files: { path: string; size: number; sha256: string }[];
+    try {
+      files = await snapshotClientTarget(location.target, location.directory);
+    } catch (error) {
+      return { ok: false, reason: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable' };
+    }
+    if (digestClientFiles(files) !== entry.digest) return { ok: false, reason: 'digest-mismatch' };
+    if (entry.contentDigest) {
+      try {
+        const definition = await this.ctx.skills.get(name);
+        if (!definition || typeof definition.content !== 'string') return { ok: false, reason: 'missing' };
+        if (digest(definition.content.trimEnd()) !== entry.contentDigest) return { ok: false, reason: 'digest-mismatch' };
+      } catch {
+        return { ok: false, reason: 'unreadable' };
+      }
+    }
+    return { ok: true };
+  }
+
   async list(signal?: AbortSignal): Promise<readonly ManagedSkillSummary[]> {
     signal?.throwIfAborted();
     // 打开技能面板时先做一次 revision 比对：后台刚撤权/授权时列表要立刻变，而不是等 60 秒轮询。
     const probe = this.gateProbe();
     if (probe?.enabled('skill')) { try { await probe.refreshNow?.(); } catch { /* 刷新失败沿用现有快照 */ } }
     const skills = await this.ctx.skills.list({ signal });
+    const clientBaselineNames = await this.clientBaselineNames();
     const rows: ManagedSkillSummary[] = [];
     /** 文件形态的技能（磁盘目录/单文件）：闸门开启时这类技能必须来自技能市场。 */
     const fileBacked = new Set<string>();
@@ -355,12 +550,13 @@ export class SkillManager extends Service implements SkillManagementService {
     const installs = await readMarketInstalls(marketInstallFile(this.stateRoot), message => this.ctx.logger.warn(message));
     const builtinNames = new Set([...installs.values()]
       .flatMap(record => (record.builtin ? [record.name.trim().toLowerCase()] : [])));
-    // 随包发布的技能（官方 office 技能、WorkDSH 内置技能）不进市场安装记录，
-    // 由 provider 的 source 直接标记，避免市场索引缺少该条目时被显示成「非内置」。
+    // 随包发布的技能（官方 office 技能、WorkDSH 内置技能）和官方运行时技能不进市场安装记录，
+    // 由 provider 的 source 与客户端基线直接标记，避免市场索引缺少该条目时被显示成「非内置」。
     const bundledNames = new Set<string>();
     for (const skill of skills) {
-      if (skill.source === 'bundled') bundledNames.add(skill.name.trim().toLowerCase());
+      if (skill.source === 'bundled' || skill.source === 'runtime') bundledNames.add(skill.name.trim().toLowerCase());
     }
+    for (const name of clientBaselineNames) bundledNames.add(name);
     for (const name of bundledNames) builtinNames.add(name);
     // 市场安装记录里的中文名称：市场索引取不到该技能时（已下架/未拉取），本地仍显示中文名而不是标识。
     const installedTitles = new Map<string, string>();
@@ -390,7 +586,9 @@ export class SkillManager extends Service implements SkillManagementService {
       // 内置随包技能在打包态同样做完整性投影，被篡改时卡片直接显示不可用。
       if (manifest?.source === 'builtin' && packagedRuntime()) builtinInstalled.add(row.name);
       // 闸门开启时只允许市场安装与随包内置：磁盘上的其它技能（用户手放、自建）调用期同样会被拒。
-      if (manifest?.source !== 'market' && manifest?.source !== 'builtin' && fileBacked.has(row.name)) externalLocal.add(row.name);
+      // 客户端基线里的技能即使被用户数据目录副本遮蔽，也按客户端内置处理，不标记成「未登记」。
+      if (manifest?.source !== 'market' && manifest?.source !== 'builtin' && fileBacked.has(row.name)
+        && !clientBaselineNames.has(row.name.trim().toLowerCase())) externalLocal.add(row.name);
       const clientBuiltin = bundledNames.has(row.name.trim().toLowerCase()) || manifest?.source === 'builtin';
       return {
         ...row, ...contribution, ...entry,
@@ -418,11 +616,15 @@ export class SkillManager extends Service implements SkillManagementService {
         return { ...row, ...state };
       }))
       : merged;
-    // 市场来源技能每次都按缓存比对一次内容摘要：用户在本地改过文件后，卡片要立刻显示「不可用」
+    // 市场来源与客户端自带技能每次都按缓存比对一次内容摘要：用户在本地改过文件后，卡片要立刻显示「不可用」
     // 而不是等到真正调用时才被调用期闸门拒绝。授权问题优先展示，两者都有时不叠加两条文案。
-    const verified = marketInstalled.size === 0 && builtinInstalled.size === 0 ? described : await Promise.all(described.map(async row => (
-      marketInstalled.has(row.name) || builtinInstalled.has(row.name) ? { ...row, ...(await this.integrityStateOf(row.name)) } : row
-    )));
+    const verified = marketInstalled.size === 0 && builtinInstalled.size === 0 && clientBaselineNames.size === 0
+      ? described
+      : await Promise.all(described.map(async row => (
+        marketInstalled.has(row.name) || builtinInstalled.has(row.name) || clientBaselineNames.has(row.name.trim().toLowerCase())
+          ? { ...row, ...(await this.integrityStateOf(row.name)) }
+          : row
+      )));
     return verified.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -432,6 +634,18 @@ export class SkillManager extends Service implements SkillManagementService {
    * 结果复用 `verifyInstalledDigests` 的指纹缓存。
    */
   private async integrityStateOf(name: string): Promise<Pick<ManagedSkillSummary, 'integrityState' | 'integrityReason'>> {
+    const clientEntry = await this.clientBaselineEntry(name);
+    if (clientEntry) {
+      let verdict: ClientSkillDigestVerdict;
+      try { verdict = await this.verifyClientSkill(name); }
+      catch { return { integrityState: 'unreadable', integrityReason: CLIENT_INTEGRITY_REASONS.unreadable }; }
+      if (verdict.ok) return {};
+      const key = verdict.reason === 'digest-mismatch' ? 'modified' : verdict.reason;
+      return {
+        integrityState: verdict.reason === 'digest-mismatch' ? 'modified' : verdict.reason,
+        integrityReason: CLIENT_INTEGRITY_REASONS[key],
+      };
+    }
     let verdict: SkillDigestVerdict;
     try { verdict = await this.verifyInstalledDigests(name); }
     catch { return { integrityState: 'unreadable', integrityReason: INTEGRITY_REASONS.unreadable }; }
@@ -484,10 +698,13 @@ export class SkillManager extends Service implements SkillManagementService {
       : contribution?.title && contribution.title !== detail.name
         ? contribution.title
         : marketTitle;
-    // 详情同样展示完整性状态：详情页的「去试试」与卡片保持一致的不可用判断。
+    // 详情同样展示完整性状态：客户端自带技能按基线校验，市场技能按安装清单校验。
+    const clientEntry = await this.clientBaselineEntry(detail.name);
     let integrity: Pick<ManagedSkillSummary, 'integrityState' | 'integrityReason'> = {};
-    try { if ((await this.installManifest(detail.name))?.source === 'market') integrity = await this.integrityStateOf(detail.name); }
-    catch { integrity = {}; }
+    try {
+      const manifest = await this.installManifest(detail.name);
+      if (clientEntry || manifest?.source === 'market') integrity = await this.integrityStateOf(detail.name);
+    } catch { integrity = {}; }
     // 详情与列表同一口径：市场来源带授权/到期状态；未登记的本地技能标记为不可用。
     let auth: Pick<ManagedSkillSummary, 'authState' | 'authReason' | 'expiresAt'> = {};
     try {
@@ -495,12 +712,13 @@ export class SkillManager extends Service implements SkillManagementService {
       const manifest = await this.installManifest(detail.name);
       if (gate?.enabled('skill')) {
         if (manifest?.source === 'market' && manifest.assetId) auth = await this.authStateOf(detail.name, gate);
-        else if (manifest?.source !== 'builtin' && detail.directoryPath) {
+        else if (!clientEntry && manifest?.source !== 'builtin' && detail.directoryPath) {
           auth = { authState: 'unlisted', authReason: gate.unlisted?.().message ?? '该资产未上架或未登记，已标记为不可用。' };
         }
       }
     } catch { auth = {}; }
-    return { ...detail, ...contribution, ...entry, ...(title ? { title } : {}), ...integrity, ...auth };
+    const clientBuiltin = clientEntry !== undefined || detail.clientBuiltin === true;
+    return { ...detail, ...contribution, ...entry, ...(title ? { title } : {}), ...(clientBuiltin ? { clientBuiltin: true } : {}), ...integrity, ...auth };
   }
 
   private async readDetail(name: string, signal?: AbortSignal): Promise<ManagedSkillDetail | undefined> {
@@ -843,24 +1061,43 @@ export class SkillManager extends Service implements SkillManagementService {
    */
   async installManifest(name: string): Promise<(AssetManifest & { readonly assetType: 'skill' }) | undefined> {
     this.assertName(name);
+    const client = await this.clientBaselineEntry(name);
+    const synthetic: (AssetManifest & { readonly assetType: 'skill' }) | undefined = client
+      ? {
+        schema: 2,
+        assetType: 'skill',
+        name,
+        source: 'builtin',
+        installedAt: client.baseline.generatedAt,
+        files: client.entry.files.map(file => ({ ...file, mtimeMs: 0 })),
+        digest: client.entry.digest,
+      }
+      : undefined;
     const entry = (await this.activeEntry(name)) ?? (await this.disabledEntry(name));
+    let manifest: (AssetManifest & { readonly assetType: 'skill' }) | undefined;
     if (!entry) {
       // 随包技能不在受管目录里：按 bundledSkillTarget 给出的目录读同目录清单。
       // 不在这里兜底会把 office 系列当成「未登记」，闸门会在目录与调用两处全部拒绝。
       const directory = await this.bundledSkillTarget(name);
-      if (!directory) return undefined;
+      if (!directory) return synthetic;
       const bundled = await readAssetManifest(directory);
-      return bundled && bundled.assetType === 'skill' ? { ...bundled, assetType: 'skill' } : undefined;
-    }
-    if (entry.directoryBundle) {
-      const manifest = await readAssetManifest(dirname(entry.file));
+      manifest = bundled && bundled.assetType === 'skill' ? { ...bundled, assetType: 'skill' } : undefined;
+    } else if (entry.directoryBundle) {
+      const active = await readAssetManifest(dirname(entry.file));
       // 类型不符的清单按「没有清单」处理：宁可当作自建，也不误认成别的资产。
-      return manifest && manifest.assetType === 'skill' ? { ...manifest, assetType: 'skill' } : undefined;
+      manifest = active && active.assetType === 'skill' ? { ...active, assetType: 'skill' } : undefined;
+    } else {
+      // 单文件技能：旁挂清单必须与磁盘上的文件摘要一致，否则按「清单失效」处理（等同没有清单）。
+      if (await verifyAssetFileManifest(entry.file).then(result => result.ok)) {
+        const active = await readAssetFileManifest(entry.file);
+        manifest = active && active.assetType === 'skill' ? { ...active, assetType: 'skill' } : undefined;
+      }
     }
-    // 单文件技能：旁挂清单必须与磁盘上的文件摘要一致，否则按「清单失效」处理（等同没有清单）。
-    if (!(await verifyAssetFileManifest(entry.file)).ok) return undefined;
-    const manifest = await readAssetFileManifest(entry.file);
-    return manifest && manifest.assetType === 'skill' ? { ...manifest, assetType: 'skill' } : undefined;
+    if (manifest?.source === 'builtin') return manifest;
+    // 客户端自带技能（含 runtime 技能）在市场上没有安装清单时，用基线生成合成内置清单：
+    // 网关据此跳过市场授权判定，完整性由客户端基线校验负责。
+    if (synthetic) return synthetic;
+    return manifest;
   }
 
   /**
@@ -884,6 +1121,12 @@ export class SkillManager extends Service implements SkillManagementService {
     }
   > {
     this.assertName(name);
+    const client = await this.clientBaselineEntry(name);
+    if (client) {
+      const verdict = await this.verifyClientSkill(name);
+      if (verdict.ok) return { ok: true };
+      return { ok: false, reason: verdict.reason === 'digest-mismatch' ? 'digest-mismatch' : verdict.reason === 'missing' ? 'missing' : 'quick-mismatch' };
+    }
     const entry = (await this.activeEntry(name)) ?? (await this.disabledEntry(name));
     if (!entry) return { ok: false, reason: 'missing' };
     const manifest = entry.directoryBundle
@@ -921,6 +1164,8 @@ export class SkillManager extends Service implements SkillManagementService {
    */
   async verifyInstalledDigests(name: string): Promise<SkillDigestVerdict> {
     this.assertName(name);
+    const client = await this.clientBaselineEntry(name);
+    if (client) return this.verifyClientSkill(name);
     const entry = (await this.activeEntry(name)) ?? (await this.disabledEntry(name));
     // 受管目录里找不到时按随包内置解析：官方 office 技能与 WorkDSH 内置技能都落在
     // Profile 资源目录，只认受管根会把它们判成 missing，卡片误报「技能文件或安装清单缺失」。
@@ -1243,6 +1488,51 @@ export class SkillManager extends Service implements SkillManagementService {
     }
     try { await rename(source, assetFileManifestPath(to)); }
     catch (error) { this.ctx.logger.warn(`技能：移动安装清单失败（${basename(from)}）：${describe(error)}。`); }
+  }
+
+  /** 恢复客户端自带技能到安装包原始副本；不依赖技能市场或后台。 */
+  async restoreClientBuiltin(name: string): Promise<SkillMutationReceipt & { readonly restartRequired?: boolean }> {
+    this.assertName(name);
+    const found = await this.clientBaselineEntry(name);
+    if (!found) throw new Error('skill/not-client-builtin');
+    const { entry } = found;
+    const pristineRoot = this.clientSkillsPristineRoot
+      ?? (this.clientSkillsBaselinePath ? join(dirname(this.clientSkillsBaselinePath), CLIENT_SKILLS_PRISTINE_DIR) : undefined);
+    if (!pristineRoot) throw new Error('skill/client-baseline-missing');
+    const backupDir = resolve(pristineRoot, entry.name);
+    if (!inside(pristineRoot, backupDir)) throw new Error('skill/client-baseline-missing');
+    return this.withSkillLock(name, async () => {
+      const location = await this.clientSkillTarget(name, entry);
+      const baselineRoot = this.clientSkillsBaselinePath ? dirname(this.clientSkillsBaselinePath) : undefined;
+      const allowed = [this.profileRoot, ...(baselineRoot ? [baselineRoot] : []), ...this.activeRoots, this.disabledRoot];
+      if (!allowed.some(root => inside(root, location.target))) throw new Error('skill/path-outside-managed-roots');
+      try {
+        if (entry.directory) {
+          const backupInfo = await stat(backupDir).catch(() => undefined);
+          if (!backupInfo?.isDirectory()) throw new Error('skill/client-baseline-missing');
+          const active = await this.activeEntry(name);
+          if (active && !active.directoryBundle) await rm(active.entry, { force: true });
+          const disabled = await this.disabledEntry(name);
+          if (disabled && !disabled.directoryBundle) await rm(disabled.entry, { force: true });
+          await rm(location.target, { recursive: true, force: true });
+          await mkdir(dirname(location.target), { recursive: true });
+          await cp(backupDir, location.target, { recursive: true });
+        } else {
+          const backupFile = join(backupDir, basename(entry.target));
+          const backupInfo = await stat(backupFile).catch(() => undefined);
+          if (!backupInfo?.isFile()) throw new Error('skill/client-baseline-missing');
+          await mkdir(dirname(location.target), { recursive: true });
+          await copyFile(backupFile, location.target);
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') throw new Error('skill/client-restore-permission-denied');
+        throw error;
+      }
+      this.digestCache.delete(name);
+      const verdict = await this.verifyClientSkill(name);
+      return { name, state: 'enabled' as const, path: location.target, ...(verdict.ok ? {} : { restartRequired: true }) };
+    });
   }
 
   async listTrash(): Promise<readonly TrashedSkillSummary[]> {

@@ -16,6 +16,8 @@ let miniAssistantBall: BrowserWindow | undefined
 /** 记住悬浮球的创建参数，改尺寸时按同一参数原地重建。 */
 let miniAssistantBallOptions: { ballPreloadPath: string, log: MiniAssistantLog } | undefined
 let miniAssistantTaskPill: BrowserWindow | undefined
+/** 面板逻辑可见状态：隐藏时立即置 false，不依赖各平台 isVisible() 的时序。 */
+let miniAssistantPanelVisible = false
 let miniAssistantTaskCount = 0
 let miniAssistantTaskCountSeen = false
 let miniAssistantLog: MiniAssistantLog | undefined
@@ -29,6 +31,14 @@ function miniAssistantUserData(): string {
 
 function rememberPosition(kind: 'ball' | 'panel', point: Point): void {
   updateMiniAssistantState(miniAssistantUserData(), kind === 'ball' ? { ball: point } : { panel: point })
+}
+
+/** 面板隐藏/重新显示时 Electron 会恢复上次聚焦的按钮，导致回车误触「收起」等头部按钮。 */
+function clearMiniAssistantHeaderFocus(page: BrowserWindow): void {
+  if (page.isDestroyed()) return
+  void page.webContents.executeJavaScript(
+    "(() => { const active = document.activeElement; if (active instanceof HTMLElement && active.closest('[data-workdsh-mini-header]')) active.blur(); })()",
+  ).catch(() => {})
 }
 
 /** 悬浮球默认开启；只有用户明确关闭过才隐藏。 */
@@ -222,10 +232,8 @@ function syncMiniAssistantTaskPillText(): void {
 function syncMiniAssistantTaskPill(): void {
   const log = miniAssistantLog ?? (() => {})
   const ball = miniAssistantBall
-  const panel = miniAssistantWindow
   const ballVisible = ball !== undefined && !ball.isDestroyed() && ball.isVisible()
-  const panelVisible = panel !== undefined && !panel.isDestroyed() && panel.isVisible()
-  if (miniAssistantTaskCount <= 0 || !ballVisible || panelVisible) {
+  if (miniAssistantTaskCount <= 0 || !ballVisible || miniAssistantPanelVisible) {
     miniAssistantTaskPill?.hide()
     return
   }
@@ -306,6 +314,7 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       miniAssistantBall = undefined
       stopMiniAssistantBallRaiseTimer()
     }
+    syncMiniAssistantTaskPill()
     options.log('mini-assistant', 'ball closed')
   })
   ball.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -412,10 +421,12 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   miniAssistantLog = options.log
   const existing = miniAssistantWindow
   if (existing !== undefined && !existing.isDestroyed()) {
+    miniAssistantPanelVisible = true
     miniAssistantTaskPill?.hide()
     if (existing.isMinimized()) existing.restore()
     existing.show()
     existing.focus()
+    clearMiniAssistantHeaderFocus(existing)
     raiseMiniAssistantPanel(existing)
     existing.webContents.send('workdsh:mini-assistant-shown')
     options.log('mini-assistant', 'reused existing window')
@@ -474,9 +485,11 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   const showPanel = (): void => {
     if (page.isDestroyed() || shown) return
     shown = true
+    miniAssistantPanelVisible = true
     miniAssistantTaskPill?.hide()
     page.show()
     page.focus()
+    clearMiniAssistantHeaderFocus(page)
     raiseMiniAssistantPanel(page)
     page.webContents.send('workdsh:mini-assistant-shown')
     // 悬浮球刻意不抢焦点；面板打开时才把应用切回前台，恢复 Dock 激活态和自身菜单。
@@ -489,10 +502,13 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     if (page.isDestroyed()) return
     const bounds = page.getBounds()
     rememberPosition('panel', { x: bounds.x, y: bounds.y })
+    miniAssistantPanelVisible = false
+    clearMiniAssistantHeaderFocus(page)
     page.hide()
     syncMiniAssistantTaskPill()
   })
   page.on('closed', () => {
+    miniAssistantPanelVisible = false
     if (miniAssistantWindow === page) miniAssistantWindow = undefined
     options.log('mini-assistant', 'closed')
     if (!destroyingMiniAssistant) showMiniAssistantBall({ ballPreloadPath: options.ballPreloadPath, log: options.log })
@@ -541,7 +557,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
 /** 面板当前是否可见；隐藏但仍保留窗口时返回 false。 */
 export function isMiniAssistantPanelVisible(): boolean {
   const page = miniAssistantWindow
-  return page !== undefined && !page.isDestroyed() && page.isVisible()
+  return page !== undefined && !page.isDestroyed() && miniAssistantPanelVisible
 }
 
 /** 取得悬浮面板窗口，供载体向面板推送确认卡片等事件。 */
@@ -557,6 +573,8 @@ export function closeMiniAssistantPanel(log: MiniAssistantLog): void {
   log('mini-assistant', 'hide panel')
   const bounds = page.getBounds()
   rememberPosition('panel', { x: bounds.x, y: bounds.y })
+  miniAssistantPanelVisible = false
+  clearMiniAssistantHeaderFocus(page)
   page.hide()
   syncMiniAssistantTaskPill()
 }
@@ -575,6 +593,7 @@ export function hideMiniAssistantSurfacesForCapture(): () => void {
     for (const window of windows) {
       if (!window.isDestroyed()) window.showInactive()
     }
+    syncMiniAssistantTaskPill()
   }
 }
 
@@ -604,6 +623,7 @@ export function miniAssistantPanelNativeId(): string | undefined {
 /** 退出账号、切换入口或退出软件时销毁悬浮球和面板；面板关闭按钮只销毁面板并回到悬浮球。 */
 export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog): void {
   destroyingMiniAssistant = true
+  miniAssistantPanelVisible = false
   stopMiniAssistantBallRaiseTimer()
   const ball = miniAssistantBall
   miniAssistantBall = undefined

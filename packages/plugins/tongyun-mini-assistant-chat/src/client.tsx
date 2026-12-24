@@ -1110,7 +1110,14 @@ function MiniHeader({ ctx }: { readonly ctx: Context }): React.ReactElement {
   const state = usePanelSnapshot();
   const taskMode = state.mode === 'task';
   return (
-    <div className="tongyun-mini-header">
+    <div
+      className="tongyun-mini-header"
+      data-workdsh-mini-header=""
+      onKeyDown={(event) => {
+        // 头部按钮不响应回车/空格激活，避免输入消息回车时误触「收起」关闭窗口。
+        if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.preventDefault();
+      }}
+    >
       <div className="tongyun-mini-bar">
         <div className="tongyun-mini-group">
           <button
@@ -1450,16 +1457,55 @@ export function apply(ctx: Context): void {
   if (taskShell?.reportTaskCount !== undefined) {
     // Main workbench window: relay the running-session count to the floating ball.
     const sessions = ctx.sessions as unknown as ISessions;
+    // 列表快照里可能还没有刚创建/在面板里创建的会话，status 事件先到的运行态不能被列表覆盖掉。
+    const runningIds = new Set<string>();
+    const statusSeen = new Set<string>();
     let lastCount = -1;
     const report = () => {
-      const byId = sessions.list.getSnapshot().byId as Record<string, { running?: boolean } | undefined>;
-      const count = Object.values(byId).filter(item => item?.running === true).length;
+      const count = runningIds.size;
       if (count === lastCount) return;
       lastCount = count;
       taskShell.reportTaskCount?.(count);
     };
-    report();
-    ctx.effect(() => sessions.list.subscribe(report), 'workdsh.tongyun-mini.task-count');
+    const syncFromList = () => {
+      const byId = sessions.list.getSnapshot().byId as Record<string, { running?: boolean } | undefined>;
+      const listed = new Set<string>();
+      for (const [id, item] of Object.entries(byId)) {
+        if (item === undefined) continue;
+        listed.add(id);
+        if (statusSeen.has(id)) continue;
+        if (item.running === true) runningIds.add(id);
+        else runningIds.delete(id);
+      }
+      for (const id of [...runningIds]) {
+        if (!listed.has(id) && !statusSeen.has(id)) runningIds.delete(id);
+      }
+      report();
+    };
+    syncFromList();
+    ctx.effect(() => {
+      type RemoteEvents = { $on?: (event: string, listener: (...args: unknown[]) => void) => (() => void) | void };
+      const remote = ctx.remote as unknown as RemoteEvents | undefined;
+      const offStatus = remote?.$on?.('api-session/status', (sessionId, running) => {
+        if (typeof sessionId !== 'string') return;
+        statusSeen.add(sessionId);
+        if (running === true) runningIds.add(sessionId);
+        else runningIds.delete(sessionId);
+        report();
+      });
+      const offRemoved = remote?.$on?.('api-session/removed', (sessionId) => {
+        if (typeof sessionId !== 'string') return;
+        statusSeen.delete(sessionId);
+        runningIds.delete(sessionId);
+        report();
+      });
+      const offList = sessions.list.subscribe(syncFromList);
+      return () => {
+        offList();
+        if (typeof offStatus === 'function') offStatus();
+        if (typeof offRemoved === 'function') offRemoved();
+      };
+    }, 'workdsh.tongyun-mini.task-count');
     ctx.effect(() => {
       const off = taskShell.onOpenSession?.((sessionId) => {
         const sessions = ctx.sessions as unknown as ISessions;
