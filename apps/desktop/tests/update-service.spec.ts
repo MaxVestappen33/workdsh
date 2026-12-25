@@ -103,8 +103,10 @@ function harness(options: {
 it('stores the macOS payload as a ZIP so the app can replace itself in place', () => {
   expect(installerFileName('darwin')).toBe('update.zip')
   expect(installerFileName('win32')).toBe('setup.exe')
+  expect(installerFileName('linux')).toBe('update.deb')
   expect(installerPathFor('/updates', '1.0.1', 'darwin')).toBe(join('/updates', 'app', '1.0.1', 'update.zip'))
   expect(installerPathFor('/updates', '1.0.1', 'win32')).toBe(join('/updates', 'app', '1.0.1', 'setup.exe'))
+  expect(installerPathFor('/updates', '1.0.1', 'linux')).toBe(join('/updates', 'app', '1.0.1', 'update.deb'))
 })
 
 it('checks, downloads, verifies and hands the installer to the main process', async () => {

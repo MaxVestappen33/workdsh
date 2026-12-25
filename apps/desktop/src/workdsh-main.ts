@@ -39,6 +39,7 @@ import type { UpdateSnapshot } from './update-state.ts'
 import type { UpdateView } from './update-view.ts'
 import { verifyWindowsInstaller } from './update-install.ts'
 import { launchMacInstaller } from './update-install-mac.ts'
+import { launchLinuxInstaller } from './update-install-linux.ts'
 import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
@@ -1286,6 +1287,18 @@ async function installUpdate(candidate: UpdateCandidate, installerPath: string):
       quitForUpdate()
       return
     }
+    if (process.platform === 'linux') {
+      // Linux：等本进程退出后由独立助手脚本提权执行 dpkg -i 并重新拉起应用。
+      await launchLinuxInstaller({
+        debPath: installerPath,
+        executablePath: app.getPath('exe'),
+        pid: process.pid,
+        stagingDirectory: join(app.getPath('userData'), 'updates', 'staging', candidate.version),
+        logFile: join(app.getPath('userData'), 'logs', 'update-install.log'),
+      })
+      quitForUpdate()
+      return
+    }
     if (!await verifyWindowsInstaller(installerPath)) throw new Error('安装包不是有效的 Windows 安装程序')
     // 交给独立进度进程：它先展示同一张进度页，再静默运行安装器，装完自行退出。
     // 进度进程从安装目录之外的副本启动，避免锁住待覆盖的文件；
@@ -1332,10 +1345,12 @@ function quitForUpdate(): void {
 }
 
 function startUpdater(): void {
-  // Windows x64 走 NSIS 静默升级；macOS 只在打包版本上启用原地替换，开发态不触碰自身应用。
+  // Windows x64 走 NSIS 静默升级；macOS 只在打包版本上启用原地替换，开发态不触碰自身应用；
+  // Linux（麒麟 / 统信，arm64 与 c86/x64）打包版本走 deb 提权升级，同样只在打包态启用。
   const windows = process.platform === 'win32' && process.arch === 'x64'
   const macos = process.platform === 'darwin' && app.isPackaged
-  if (!windows && !macos) return
+  const linux = process.platform === 'linux' && app.isPackaged
+  if (!windows && !macos && !linux) return
   const config = loadConfig()
   if (!config.server.updateEnabled) return
 

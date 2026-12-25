@@ -60,9 +60,11 @@ function downloadFailureCode(failure: DownloadFailure): UpdateFailureCode {
   }
 }
 
-/** 下载到本地的安装包文件名：Windows 为 NSIS 安装器，macOS 为可原地替换的更新包。 */
+/** 下载到本地的安装包文件名：Windows 为 NSIS 安装器，macOS 为可原地替换的更新包，Linux 为 deb。 */
 export function installerFileName(platform: string): string {
-  return platform === 'darwin' ? 'update.zip' : 'setup.exe'
+  if (platform === 'darwin') return 'update.zip'
+  if (platform === 'linux') return 'update.deb'
+  return 'setup.exe'
 }
 
 export function installerPathFor(directory: string, version: string, platform: string): string {
