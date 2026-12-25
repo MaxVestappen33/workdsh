@@ -1,6 +1,6 @@
 {
   "package": "@deepseek-ai/dsh-client-ui-conversation",
-  "version": "0.3.0-rc.4",
+  "version": "0.3.0-rc.5",
   "file": "lib/client.js",
   "originalSha256": "6bc8a50d7032c42eca5ba2b16b73777a5cf3624fb1586ee1b98f0df95b623d53",
   "patchedSha256": "4fdb1e6931fa285d11b192d2b336e87669a6d1e3a021e634bcebffe4594d8e82",

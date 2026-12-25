@@ -1,14 +1,14 @@
 {
   "repository": "https://github.com/deepseek-ai/deepseek-harness.git",
-  "version": "0.3.0-rc.4",
+  "version": "0.3.0-rc.5",
   "releasePolicy": "user-authorized-latest-release-after-isolated-compatibility-validation",
   "distribution": "published-packages-and-desktop-release",
   "desktopArtifacts": {
     "mac-arm64": {
-      "version": "0.3.0-rc.4",
-      "url": "https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-0.3.0-rc.4-mac-arm64.zip",
-      "size": 376665250,
-      "sha512": "Jv8PsgtnZiYK8AdRPThtv7eBHoZ2ewbrVJAvWgKTM8rfs13jCSgZvlvB4sGpnICOUkJrj0ZrYV0OgdsUYrYOwA=="
+      "version": "0.3.0-rc.5",
+      "url": "https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-0.3.0-rc.5-mac-arm64.zip",
+      "size": 376698978,
+      "sha512": "TDHKJloGrzcI5F077Bzbcp1N50ZXA1s+DHUCzfb8DTtmIm2At5ORwKCeViov3fSEPI0h8eNE0UaldEowmaivkA=="
     },
     "mac-x64": {
       "version": "0.2.1-rc.4",
@@ -17,10 +17,10 @@
       "sha512": "QGjNHmZbT7ZG6i/laeUYvoZ0yc/uypdnCr6rOzCSJrgIPQOvq1523CBdrFpmcvoSF4E6URAW3yV+h54JF3UhaA=="
     },
     "win-x64": {
-      "version": "0.3.0-rc.4",
-      "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.4-win-x64.exe",
-      "size": 312770288,
-      "sha512": "v17xQYa8xEJT+McY7D4PJmrMO/Rz+R2h447gAtECY1OVO8AWh10tzFqEKc9I43Xhi7uU5r9MXpazyGZEAhls2A=="
+      "version": "0.3.0-rc.5",
+      "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.5-win-x64.exe",
+      "size": 312752944,
+      "sha512": "4yCg1u5eZXULCDoK/B628OdpjNvcCWxz1aKSPz2rjsPCGxCPwSFj8DII0vpZb49oniVvpO3u+Embvk47gbeiXA=="
     }
   },
   "primaryRuntime": {
@@ -30,7 +30,7 @@
   },
   "derivedRuntimes": {
     "linux-arm64": {
-      "version": "0.3.0-rc.4",
+      "version": "0.3.0-rc.5",
       "reason": "官方未发布 linux-arm64 桌面产物（download.deepseek.com/dsh-desk/bin 下全部 404），运行时由下列上游官方构建组合而成",
       "components": {
         "node": {
@@ -72,7 +72,7 @@
       }
     },
     "linux-x64": {
-      "version": "0.3.0-rc.4",
+      "version": "0.3.0-rc.5",
       "reason": "官方未发布 linux-x64 桌面产物（银河麒麟 x86_64 等），运行时由下列上游官方构建组合而成",
       "components": {
         "node": {

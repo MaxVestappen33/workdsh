@@ -37,7 +37,7 @@ const SOURCES = [
     names: ['workdsh-expert-manager'],
   },
   {
-    label: '官方 dsh-skill-office 包内资产（0.3.0-rc.4）',
+    label: '官方 dsh-skill-office 包内资产（0.3.0-rc.5）',
     root: join(REPO, 'apps', 'desktop', 'build', 'workdsh-runtime', 'profiles', 'workdsh', 'node_modules', '@deepseek-ai', 'dsh-skill-office', 'assets'),
     names: ['office'],
   },

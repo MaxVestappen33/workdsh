@@ -8,8 +8,8 @@ import {patchNativeWorkbenchFrame,ensureNativeWorkbenchFrame,verifyNativeWorkben
 const require=createRequire(new URL('../../../../packages/plugins/quality-analysis/package.json',import.meta.url));
 const manifestPath=require.resolve('@deepseek-ai/dsh-client-ui-conversation/package.json');
 const source=await readFile(join(dirname(manifestPath),'lib/client.js'),'utf8');
-test('authorized 0.3.0-rc.4 seam preserves the native subtree and refuses unknown bytes',async()=>{
- assert.equal(JSON.parse(await readFile(manifestPath,'utf8')).version,'0.3.0-rc.4');
+test('authorized 0.3.0-rc.5 seam preserves the native subtree and refuses unknown bytes',async()=>{
+ assert.equal(JSON.parse(await readFile(manifestPath,'utf8')).version,'0.3.0-rc.5');
  const patched=patchNativeWorkbenchFrame(source);
  assert.notEqual(patched,source);assert.equal(patchNativeWorkbenchFrame(patched),patched);
  assert.match(patched,/const conversation=renderSlot\(`main\.conversation`,\{\}\)/);
@@ -26,7 +26,7 @@ test('local copy applies idempotently, rolls back exactly and rejects unknown ve
   await assert.rejects(verifyNativeWorkbenchFrame(profile),/adapter is missing/);
   await ensureNativeWorkbenchFrame(profile);assert.equal(await readFile(join(pkg,'lib/client.js'),'utf8'),patchNativeWorkbenchFrame(source));
   const verified=await verifyNativeWorkbenchFrame(profile);
-  assert.equal(verified.version,'0.3.0-rc.4');assert.equal(verified.sha256,'4fdb1e6931fa285d11b192d2b336e87669a6d1e3a021e634bcebffe4594d8e82');
+  assert.equal(verified.version,'0.3.0-rc.5');assert.equal(verified.sha256,'4fdb1e6931fa285d11b192d2b336e87669a6d1e3a021e634bcebffe4594d8e82');
   assert.equal(await readFile(untouched,'utf8'),source,'other hardlinked installations must remain unmodified');
   await ensureNativeWorkbenchFrame(profile);await ensureNativeWorkbenchFrame(profile,{rollback:true});
   assert.equal(await readFile(join(pkg,'lib/client.js'),'utf8'),source);
