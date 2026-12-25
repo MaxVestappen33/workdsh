@@ -43,7 +43,7 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelForeground, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 import { captureLikelyTarget } from './page-capture-service.ts'
 
@@ -2749,7 +2749,8 @@ function focusMainWindow(): void {
 
 function installMiniAssistantHandlers(): void {
   const toggleMiniAssistantPanel = (): void => {
-    if (isMiniAssistantPanelVisible()) {
+    // 面板在前台时点击球才收起；被其他窗口遮挡时先置前，避免第一次点击误收起。
+    if (isMiniAssistantPanelForeground()) {
       closeMiniAssistantPanel(recordCarrier)
       return
     }
