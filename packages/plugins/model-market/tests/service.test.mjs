@@ -726,7 +726,7 @@ test('默认模型首次安装、卸载后不再装回，只补齐新增默认�
     // 第二次启动：已安装的 1 跳过，卸载过的 2 不再装回，只安装新增的 3。
     const restarted = new ModelMarketService(ctx, { stateDir, clientId: 'police-assistant' });
     await restarted.list({});
-    await until(() => Promise.resolve(seedModels().includes('seed-c')));
+    await until(() => Promise.resolve(seedModels().includes('seed-c') && calls.some(call => call.body.assetId === '3' && call.body.operationType === 'install')));
 
     assert.deepEqual(seedModels(), ['seed-a', 'seed-c']);
     const records = JSON.parse(await readFile(join(stateDir, 'market-installs.json'), 'utf8'));

@@ -73,7 +73,7 @@ test('official manager installs, updates and removes a local archive without eva
    let verifiedCommits=0;
    const request={installationRoot:profile,archivePath:archive,
     expected:{packageName:'workdsh-install-probe',version,workbenchId:descriptor.id},
-    host:{harnessVersion:'0.2.1-rc.1',cordisVersion:'4.0.5'},isCompatible:()=>true,authorize:()=>{},
+    host:{harnessVersion:'0.2.1-rc.1',cordisVersion:'4.3.0'},isCompatible:()=>true,authorize:()=>{},
     install:async (retained,signal,beforeInstall)=>{
      assert.notEqual(retained,archive);
      const before=await readFile(join(profile,'package.json'),'utf8');
@@ -179,12 +179,12 @@ test('official manager installs, updates and removes a local archive without eva
   const entries=[{title:'安装探针',development:{id:'service-development',workbenchId:descriptor.id,packageName:'workdsh-install-probe',iterationId:'service-iteration',requirementsRevision:'service-requirements',target}}];
   const archives={resolve:()=>{throw new Error('workbench/installation-archive-unavailable');},retainVerified:async facts=>verifyInstalledWorkbenchArtifact(profile,facts.path,facts)};
   try {
-   const service=await mountProfileWorkbenchImportHost(ctx,{list:async()=>principal===actor.principalId?entries:[]},()=>true,'4.0.5',archives);
+   const service=await mountProfileWorkbenchImportHost(ctx,{list:async()=>principal===actor.principalId?entries:[]},()=>true,'4.3.0',archives);
    assert.equal(provided.get('workdshWorkbenchImport'),service);
    const request={developmentId:'service-development',intent:{id:'service-install',iterationId:'service-iteration',kind:'install',target,inputHash:expected.sha256},expected,archivePath:uploaded.path};
    await assert.rejects(service.run({...request,developmentId:'foreign-development'}),/development-owner-mismatch/);
    await assert.rejects(service.run({...request,expected:{...expected,packageName:'other-package'}}),/development-owner-mismatch/);
-   const prepareInput={installationRoot:profile,expected,host:{harnessVersion:'0.2.1-rc.1',cordisVersion:'4.0.5'},archives,isCompatible:()=>true,authorize:()=>{}};
+   const prepareInput={installationRoot:profile,expected,host:{harnessVersion:'0.2.1-rc.1',cordisVersion:'4.3.0'},archives,isCompatible:()=>true,authorize:()=>{}};
    assert.equal((await prepareWorkbenchImport(prepareInput)).kind,'install');
    const installed=await service.run(request);
    assert.equal(installed.state,'succeeded');assert.deepEqual(installed.receipt.package,candidate.receipt);

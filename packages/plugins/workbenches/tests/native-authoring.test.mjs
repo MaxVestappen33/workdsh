@@ -5,7 +5,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const web = createRequire(new URL('../../../../apps/web/package.json', import.meta.url));
 const slotRequire = createRequire(new URL('../../workbench/package.json', import.meta.url));
 const react = createRequire(new URL('../../../ui/package.json', import.meta.url));
-const { SlotCore } = await import(pathToFileURL(slotRequire.resolve('@deepseek-ai/dsh-client-ui-slots')).href);
+import { readFile as readSlotClient } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
+const { SlotCore } = await (async () => {
+  let clientExports;
+  runInNewContext(await readSlotClient(slotRequire.resolve('@deepseek-ai/dsh-client-ui-slots/client'), 'utf8'), {
+    window: { __ModuleLoader__: { load(entry) { clientExports = entry.factory(() => ({})); } } },
+    queueMicrotask, setTimeout, clearTimeout, console,
+  });
+  return clientExports;
+})();
 const { build } = web('esbuild');
 const built = await build({ entryPoints: [fileURLToPath(new URL('../src/client/native-authoring.tsx', import.meta.url))], bundle: true, platform: 'node', format: 'esm', write: false, alias: { react: fileURLToPath(new URL('.', pathToFileURL(react.resolve('react')))), 'workdsh-contracts': fileURLToPath(new URL('../../../contracts/src/index.ts', import.meta.url)) } });
 const { mountNativeWorkbenchAuthoring: mount, WORKBENCH_AUTHORING_PANEL: key } = await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);

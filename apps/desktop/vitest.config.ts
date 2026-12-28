@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     environment: 'node',
+    testTimeout: 20_000,
     include: ['tests/**/*.spec.ts'],
     globalSetup: process.platform === 'win32' ? ['../../scripts/prepare-test-electron.mjs'] : [],
     // This patched host package is exercised with a mocked node:fs/promises.

@@ -32,6 +32,16 @@ const MARKET_QUERY_DEBOUNCE_MS = 250;
 /** 是否内置筛选的两个胶囊：与业务场景胶囊同款样式，单选，都不选即「全部」。 */
 const BUILTIN_OPTIONS = ['内置', '非内置'] as const;
 const BUILTIN_YES = BUILTIN_OPTIONS[0];
+/** 是否查看客户端内置技能：首次进入默认关闭，用户选择结果持久化到本地存储。 */
+const SHOW_CLIENT_BUILTIN_STORAGE_KEY = 'workdsh.skills.showClientBuiltin';
+function readStoredShowClientBuiltin(): boolean {
+  try { return window.localStorage.getItem(SHOW_CLIENT_BUILTIN_STORAGE_KEY) === '1'; }
+  catch { return false; }
+}
+function persistShowClientBuiltin(value: boolean): void {
+  try { window.localStorage.setItem(SHOW_CLIENT_BUILTIN_STORAGE_KEY, value ? '1' : '0'); }
+  catch { /* 本地存储不可用时保持当前页面状态，不阻断交互。 */ }
+}
 /** 安装状态是本机判定，只在客户端过滤；授权状态与申请状态交给服务端。 */
 const INSTALL_OPTIONS = ['已安装', '未安装'] as const;
 const AUTH_OPTIONS = ['已授权', '未授权'] as const;
@@ -104,8 +114,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [query, setQuery] = useState('');
   /** 已选业务场景（多选，数组顺序即用户选择顺序）；空数组等价于「全部」。 */
   const [scenes, setScenes] = useState<readonly string[]>([]);
-  /** 是否内置筛选（单选）；undefined 等价于「全部」。两个页签各自独立，切页签时重置。 */
+  /** 是否内置筛选（单选）；undefined 等价于「全部」。技能市场页签保留该筛选。 */
   const [builtinFilter, setBuiltinFilter] = useState<boolean>();
+  /** 是否查看客户端内置技能：默认关闭，选择结果持久化；关闭时本地与市场都隐藏客户端内置技能。 */
+  const [showClientBuiltin, setShowClientBuiltin] = useState<boolean>(() => readStoredShowClientBuiltin());
   /** 安装状态在本机判定、客户端过滤；授权状态与申请状态下发给服务端。undefined 均等价于「全部」。 */
   const [installFilter, setInstallFilter] = useState<'installed' | 'uninstalled'>();
   const [authFilter, setAuthFilter] = useState<'Y' | 'N'>();
@@ -171,6 +183,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [creating, setCreating] = useState(false);
   /** 试用失败按技能分别记录：错误显示在对应卡片/详情上，不占用列表顶部的全局提示。 */
   const [trialErrors, setTrialErrors] = useState<Record<string, string>>({});
+  /** 正在执行「恢复原状」的客户端内置技能名。 */
+  const [restoring, setRestoring] = useState<string>();
   /** 上架申请跳转的请求占用：与创建流程分开，避免互相禁用。 */
   const [ssoBusy, setSsoBusy] = useState(false);
   /** 绑定不可用时待确认打开的单点地址，非空即弹出提醒。 */
@@ -195,6 +209,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const search = useRef<HTMLInputElement>(null);
   /** 分类字典的同步快照：发请求时立即读取，避免等待 state 更新。 */
   const dictionaryRef = useRef<readonly SkillScene[]>([]);
+  /** 查看客户端内置技能的同步快照：首屏与请求回调里立即读取最新选择。 */
+  const showClientBuiltinRef = useRef(showClientBuiltin);
   /** 请求代号：筛选变化时递增，用于丢弃过期响应，避免旧结果覆盖新筛选。 */
   const generationRef = useRef(0);
   /** 我的申请请求代号：与市场分开，两个页签互不影响。 */
@@ -270,7 +286,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       try { available = (await management.marketAvailable()).available; } catch { available = false; }
       if (!active) return;
       setMarketOn(available);
-      if (available) await loadMarket({ scenes: [], keyword: '' });
+      if (available) await loadMarket({ scenes: [], keyword: '', showClientBuiltin: showClientBuiltinRef.current });
     })();
     return () => { active = false; };
   }, [management, loadMarket]);
@@ -344,7 +360,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       void loadAuthorized(true);
       if (!marketOn) return;
       if (tab === 'market') {
-        void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, auth: authFilter, apply: applyFilter });
+        void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
       } else if (tab === 'applications') {
         void loadApplications({ keyword: query, status: applicationStatus });
       }
@@ -359,7 +375,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onReturn);
     };
-  }, [tab, marketOn, loadMarket, loadAuthorized, loadApplications, scenes, query, builtinFilter, installFilter, authFilter, applyFilter, applicationStatus]);
+  }, [tab, marketOn, loadMarket, loadAuthorized, loadApplications, scenes, query, builtinFilter, installFilter, showClientBuiltin, authFilter, applyFilter, applicationStatus]);
 
   /**
    * 刷新：只重取当前页签真正展示的数据，避免一次点击同时打本地索引、市场页与快照校验。
@@ -465,6 +481,21 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setError('');
     try { await management.setEnabled(skill.name, enabled); await refresh(); if (selected?.name === skill.name) await openDetail(skill.name); }
     catch (cause) { setError(messageOf(cause)); }
+  };
+  /** 恢复客户端内置技能到安装包原始副本：不依赖技能市场或后台。 */
+  const restoreClientBuiltin = async (skill: ManagedSkillSummary | ManagedSkillDetail) => {
+    if (restoring) return;
+    setError(''); setNotice('');
+    setRestoring(skill.name);
+    try {
+      const receipt = await management.restoreClientBuiltin(skill.name);
+      await refresh();
+      if (selected?.name === skill.name) await openDetail(skill.name);
+      setNotice(receipt.restartRequired
+        ? `已恢复「${skill.name}」的原始文件，请重启客户端后使用。`
+        : `已恢复「${skill.name}」为客户端内置版本。`);
+    } catch (cause) { setError(messageOf(cause)); }
+    finally { setRestoring(undefined); }
   };
   /** 打开技能根目录：工具栏入口，直接定位共享技能安装位置。 */
   const openRootDirectory = async () => {
@@ -679,10 +710,23 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setNotice('');
     // 用户主动点页签：每次进入都按当前筛选重新取数，但保留已选业务场景/内置筛选/关键词。
     setTab(next);
-    if (next === 'market' && marketOn) void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, auth: authFilter, apply: applyFilter });
+    if (next === 'market' && marketOn) void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
     if (next === 'applications' && marketOn) void loadApplications({ keyword: query, status: applicationStatus });
     // 本地页签的业务场景/内置属性/申请状态都来自授权索引：切回来时强制重取，不走 60s 缓存。
     if (next === 'local' && marketOn) void loadAuthorized(true);
+  };
+  /**
+   * 查看客户端内置技能：本地页签直接按本地结论过滤；市场页签关闭时把 excludeClientBuiltin
+   * 下发给后台，只返回非客户端内置记录，开启时不下发该条件、返回全部。
+   */
+  const toggleShowClientBuiltin = () => {
+    const next = !showClientBuiltin;
+    showClientBuiltinRef.current = next;
+    setShowClientBuiltin(next);
+    persistShowClientBuiltin(next);
+    window.clearTimeout(queryTimerRef.current);
+    if (tab !== 'market' || !marketOn) return;
+    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin: next, auth: authFilter, apply: applyFilter });
   };
   /** 是否内置是单选：胶囊栏只在「选中一个」与「全部」之间切换。 */
   const changeBuiltin = (next: readonly string[]) => {
@@ -690,7 +734,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setBuiltinFilter(value);
     window.clearTimeout(queryTimerRef.current);
     if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, auth: authFilter, apply: applyFilter });
+    void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
   };
   /**
    * 安装状态：本机判定，只改客户端过滤条件。其它服务端条件不变，因此不重新请求后台，
@@ -703,7 +747,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     window.clearTimeout(queryTimerRef.current);
     if (tab !== 'market' || !marketOn) return;
     if (!needsFill(market.items, value) || !market.hasMore) return;
-    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: value, auth: authFilter, apply: applyFilter });
+    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: value, showClientBuiltin, auth: authFilter, apply: applyFilter });
   };
   /** 授权状态是服务端条件：明确的一次点击，立即从第 1 页重新取数。 */
   const changeAuth = (next: readonly string[]) => {
@@ -712,7 +756,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setAuthFilter(value);
     window.clearTimeout(queryTimerRef.current);
     if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, auth: value, apply: applyFilter });
+    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: value, apply: applyFilter });
   };
   /** 申请状态是服务端条件：与授权状态同口径，点击即重新取数。 */
   const changeApply = (next: readonly string[]) => {
@@ -721,14 +765,14 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setApplyFilter(value);
     window.clearTimeout(queryTimerRef.current);
     if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, auth: authFilter, apply: value });
+    void loadMarket({ scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: value });
   };
   const changeScene = (next: readonly string[]) => {
     setScenes(next);
     // 业务场景是明确的一次点击，立即取数；同时作废还在等待中的关键词请求，避免重复请求。
     window.clearTimeout(queryTimerRef.current);
     if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: next, keyword: query, builtin: builtinFilter, install: installFilter, auth: authFilter, apply: applyFilter });
+    void loadMarket({ scenes: next, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
   };
   const changeQuery = (next: string) => {
     setQuery(next);
@@ -736,7 +780,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     if (tab === 'local' || (!marketOn && tab !== 'applications')) return;
     window.clearTimeout(queryTimerRef.current);
     queryTimerRef.current = window.setTimeout(() => {
-      if (tab === 'market') void loadMarket({ scenes: activeScenes, keyword: next, builtin: builtinFilter, install: installFilter, auth: authFilter, apply: applyFilter });
+      if (tab === 'market') void loadMarket({ scenes: activeScenes, keyword: next, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
       else if (tab === 'applications') void loadApplications({ keyword: next, status: applicationStatus });
     }, MARKET_QUERY_DEBOUNCE_MS);
   };
@@ -845,6 +889,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
    * 索引里完全匹配不到或市场不可用时回退到宿主按随包来源给出的本地兜底。
    */
   const clientBuiltinOf = (skill: ManagedSkillSummary): boolean => {
+    // 宿主按客户端基线/随包来源给出的本地结论优先，避免市场索引缺少运行时技能时误判为非内置。
+    if (skill.clientBuiltin === true) return true;
     const id = skill.assetId?.trim().toLowerCase();
     const indexed = authorizedReady
       ? (id ? clientBuiltinIndex.ids.get(id) : undefined)
@@ -852,7 +898,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         ?? clientBuiltinIndex.titles.get((skill.title ?? '').trim().toLowerCase())
         ?? clientBuiltinIndex.titles.get(skill.name.trim().toLowerCase())
       : undefined;
-    return indexed ?? skill.clientBuiltin === true;
+    return indexed ?? false;
   };
   /**
    * 本地技能对应的市场索引项：按后台 id（安装清单 assetId）优先，其次技能标识、名称。
@@ -890,7 +936,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const options = dictTexts;
   /** 只保留当前页签仍存在的选中项：切页签或字典变化后，失效的选择自动丢弃。 */
   const activeScenes = scenes.filter(name => options.includes(name));
-  const filter: SkillMarketFilter = { scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, ...(gateEnforced ? { auth: authFilter, apply: applyFilter } : {}) };
+  const filter: SkillMarketFilter = { scenes: activeScenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, ...(gateEnforced ? { auth: authFilter, apply: applyFilter } : {}) };
   /** 安装状态是客户端过滤：卡片渲染只用这里的可见条目。 */
   const marketEntries = marketItemsByInstall(market.items, installFilter);
 
@@ -898,12 +944,21 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   // 窗口焦点、visibilitychange 等隐式信号不触发任何查询。
 
   const normalizedQuery = query.trim().toLowerCase();
-  const visibleLocal = skills.filter(skill => {
+  const matchesLocalFilter = (skill: ManagedSkillSummary): boolean => {
     const sceneLabels = scenesOf(skill);
-    if (builtinFilter !== undefined && builtinOf(skill) !== builtinFilter) return false;
     const text = `${skill.name} ${titleOf(skill)} ${skill.localizedDescription ?? skill.description} ${skill.whenToUse ?? ''} ${sceneLabels.join(' ')}`;
     return text.toLowerCase().includes(normalizedQuery) && (!activeScenes.length || sceneLabels.some(label => activeScenes.includes(label)));
-  });
+  };
+  /** 本地技能不再分组：开关关闭时隐藏客户端内置技能，开启后与非客户端内置技能一起平铺展示。 */
+  const visibleLocal = skills.filter(skill => matchesLocalFilter(skill) && (showClientBuiltin || !clientBuiltinOf(skill)));
+  /** 当前筛选条件下被开关隐藏的本地客户端内置技能数量：用于空状态引导。 */
+  const hiddenLocalClientBuiltin = showClientBuiltin ? 0 : skills.filter(skill => clientBuiltinOf(skill) && matchesLocalFilter(skill)).length;
+  /** 标题行开关旁的数量角标：随当前页签展示对应的客户端内置技能数量。 */
+  const clientBuiltinCount = tab === 'local'
+    ? skills.filter(skill => clientBuiltinOf(skill)).length
+    : tab === 'market' && authorizedReady
+      ? authorized.filter(row => row.clientBuiltin === true).length
+      : undefined;
   const marketEntry = marketDetailId ? market.items.find(entry => entry.id === marketDetailId) : undefined;
   /**
    * 已有数据时后台静默刷新：重取列表（切页签、换筛选）不把正在展示的卡片换成空白或「读取中」，
@@ -961,7 +1016,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     const version = skill.version ? `v${skill.version.replace(/^v/iu, '')}` : undefined;
     return <article className={`card local-card ${skill.state === 'disabled' || blocked ? 'disabled' : skill.state === 'invalid' ? 'invalid' : ''}`} key={skill.name}>
       <div className="card-top">{batchMode && skill.manageable ? <button className="batch-check" role="checkbox" aria-checked={selectedNames.includes(skill.name)} aria-label={`选择技能 ${skill.name}`} onClick={() => toggleBatchSelection(skill.name)}>{selectedNames.includes(skill.name) ? '✓' : ''}</button> : null}<button className="card-open" aria-label={`查看技能 ${skill.name}`} onClick={() => batchMode && skill.manageable ? toggleBatchSelection(skill.name) : void openDetail(skill.name)}><SkillMark name={skill.name} title={title} iconUrl={marketIconOf(skill)} /><span className="card-title"><strong title={title}>{title}</strong>{title !== skill.name ? <small className="market-slug" title={skill.name}>{skill.name}</small> : null}</span></button>
-        {!batchMode && <button className="switch" role="switch" disabled={!skill.manageable || skill.state === 'invalid' || blocked || clientBuiltin} aria-checked={clientBuiltin || (skill.state === 'enabled' && !blocked)} aria-label={`${clientBuiltin || skill.state === 'enabled' ? '停用' : '启用'}技能 ${skill.name}`} onClick={() => void setEnabled(skill, skill.state !== 'enabled')} />}
+        {!batchMode && !clientBuiltin && <button className="switch" role="switch" disabled={!skill.manageable || skill.state === 'invalid' || blocked} aria-checked={skill.state === 'enabled' && !blocked} aria-label={`${skill.state === 'enabled' ? '停用' : '启用'}技能 ${skill.name}`} onClick={() => void setEnabled(skill, skill.state !== 'enabled')} />}
       </div>
       {sceneText ? <span className="skill-scene" title={sceneText}>{sceneText}</span> : null}
       <p className="card-summary">{skill.localizedDescription ?? skill.description}</p>
@@ -969,14 +1024,18 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       {/* 与技能市场一致：第一行状态标签靠左，第二行操作按钮靠右。 */}
       <div className="market-card-foot">
         <div className="market-card-tags">
+          {clientBuiltin ? <TongyunTagSingle tone="green">已启用</TongyunTagSingle> : null}
           {version ? <TongyunTagSingle>{formatTagVersion(version)}</TongyunTagSingle> : null}
-          <TongyunTagSingle tone={builtinOf(skill) ? 'gray' : 'cyan'}>{builtinOf(skill) ? '内置' : '非内置'}</TongyunTagSingle>
           {revoked ? <TongyunTagSingle auth={false}>未授权</TongyunTagSingle> : null}
           {unlisted ? <TongyunTagSingle auth={false}>未登记</TongyunTagSingle> : null}
           {expired ? <TongyunTagSingle auth={false}>{expired}</TongyunTagSingle> : null}
           {revoked && applyRef ? <TongyunTagSingle tone={applyStatusTone(applyRef)}>{APPLY_LABEL[applyRef]}</TongyunTagSingle> : null}
         </div>
         <div className="market-card-actions">
+          {/* 客户端内置技能被修改后提供一键还原；其他技能不展示该入口。 */}
+          {clientBuiltin && skill.integrityState !== undefined
+            ? <button type="button" className="market-action primary" aria-label={`恢复原状 ${title}`} disabled={Boolean(restoring)} onClick={() => void restoreClientBuiltin(skill)}>{restoring === skill.name ? '恢复中…' : '恢复原状'}</button>
+            : null}
           {/* 不可用的技能不展示「去试试」：试用只对当前真正可调用的技能有意义。 */}
           {(skill.state === 'enabled' || skill.state === 'readonly') && !blocked
             ? <button type="button" className="market-action primary" aria-label={`试用技能 ${title}`} onClick={() => void trial(skill.name)}>去试试</button>
@@ -1075,7 +1134,11 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       <Button variant="primary" className="add-skill" disabled={ssoBusy} onClick={() => void openListingAdmin()}>上架申请</Button>
       {tab === 'local' ? <Button className="open-root" onClick={() => void openRootDirectory()}>打开文件夹</Button> : null}
     </header>
-    <div className="section-head"><h1>技能管理</h1></div>
+    <div className="section-head"><h1>技能管理</h1>{tab !== 'applications' ? <div className="view-option">
+      <span className="view-option-label" id="show-client-builtin-label">查看客户端内置技能</span>
+      {clientBuiltinCount !== undefined ? <i className="count" title="客户端内置技能数量">{clientBuiltinCount}</i> : null}
+      <button type="button" className="switch" role="switch" aria-checked={showClientBuiltin} aria-labelledby="show-client-builtin-label" onClick={toggleShowClientBuiltin} />
+    </div> : null}</div>
     <nav className="source-tabs" aria-label="技能来源">
       <button className={tab === 'local' ? 'active' : ''} aria-current={tab === 'local' ? 'page' : undefined} onClick={() => switchTab('local')}>本地技能<i className="count" title="本机已安装技能数量">{skills.length}</i></button>
       {marketOn ? <button className={tab === 'market' ? 'active' : ''} aria-current={tab === 'market' ? 'page' : undefined} onClick={() => switchTab('market')}>技能市场{/* 数量取后台返回的总数，首次加载完成前不显示 0 */}{marketBusy && !market.items.length ? null : <i className="count" title="技能总数">{market.total}</i>}</button> : null}
@@ -1083,10 +1146,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     {tab === 'applications'
       ? <div className="listing-toolbar"><label className="listing-status-filter"><span>审批状态</span><Select aria-label="审批状态" value={applicationStatus} disabled={listingOptionsBusy} onChange={event => changeApplicationStatus(event.currentTarget.value)}><option value="">全部</option>{applicationStatusOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</Select></label>{listingOptionsError ? <span className="muted">状态字典读取失败，可按「刷新」重试。</span> : null}</div>
       : <div className="skill-filters">
-        {/* 是否内置、业务场景与本机/服务端状态条件都是「胶囊栏 + 前置说明」，各自独立、可同时生效。 */}
-        <div className="filter-group builtin-filter"><span className="filter-label">是否内置：</span><CategoryBar categories={BUILTIN_OPTIONS} values={builtinFilter === undefined ? [] : [builtinFilter ? BUILTIN_YES : BUILTIN_OPTIONS[1]]} onChange={changeBuiltin} /></div>
-        {/* 三个状态条件只作用于技能市场；本地技能页签里它们没有意义。 */}
+        {/* 是否内置筛选只作用于技能市场；本地技能改为客户端内置/非客户端内置分组。 */}
         {tab === 'market' ? <>
+          <div className="filter-group builtin-filter"><span className="filter-label">是否内置：</span><CategoryBar categories={BUILTIN_OPTIONS} values={builtinFilter === undefined ? [] : [builtinFilter ? BUILTIN_YES : BUILTIN_OPTIONS[1]]} onChange={changeBuiltin} /></div>
+          {/* 三个状态条件只作用于技能市场；本地技能页签里它们没有意义。 */}
           <div className="filter-group"><span className="filter-label">安装状态：</span><CategoryBar categories={INSTALL_OPTIONS} values={installFilter === undefined ? [] : [installFilter === 'installed' ? INSTALL_OPTIONS[0] : INSTALL_OPTIONS[1]]} onChange={changeInstall} /></div>
           {gateEnforced ? <>
             <div className="filter-group"><span className="filter-label">授权状态：</span><CategoryBar categories={AUTH_OPTIONS} values={authFilter === undefined ? [] : [authFilter === 'Y' ? AUTH_OPTIONS[0] : AUTH_OPTIONS[1]]} onChange={changeAuth} /></div>
@@ -1100,9 +1163,16 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     {countsLine}
 
     {tab === 'local' ? <>
-      {localSkeleton ? <div className="grid"><CardSkeleton /></div> : null}
-      {!busy && !visibleLocal.length ? <div className="empty"><span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span></div> : null}
-      {visibleLocal.length ? <div className="grid">{visibleLocal.map(renderSkillCard)}</div> : null}
+      {localSkeleton ? <div className="grid"><CardSkeleton /></div> : <>
+        {!busy && !visibleLocal.length ? <div className="empty">
+          <span className="empty-text">{hiddenLocalClientBuiltin > 0 ? '当前筛选下没有可显示的技能' : normalizedQuery || activeScenes.length ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span>
+          {hiddenLocalClientBuiltin > 0 ? <>
+            <span className="muted">还有 {hiddenLocalClientBuiltin} 个客户端内置技能已隐藏，打开右上角「查看客户端内置技能」后可查看。</span>
+            <div className="empty-action"><Button variant="primary" onClick={toggleShowClientBuiltin}>打开「查看客户端内置技能」</Button></div>
+          </> : null}
+        </div> : null}
+        {visibleLocal.length ? <div className="grid">{visibleLocal.map(renderSkillCard)}</div> : null}
+      </>}
     </> : tab === 'market' ? <>
       {marketError ? <p className="error" role="alert">{marketError}<Button className="secondary" disabled={marketBusy} onClick={() => void loadMarket(filter)}>重试</Button></p> : null}
       {marketMoreError ? <p className="error" role="alert">{marketMoreError}<Button className="secondary" disabled={marketMore} onClick={() => void loadMoreMarket()}>重试</Button></p> : null}
@@ -1110,7 +1180,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       {marketSkeleton ? <div className="grid"><CardSkeleton /></div> : null}
       {marketVisible ? <div className="grid">{marketEntries.map(renderMarketCard)}</div> : null}
       {marketVisible && !marketBusy ? <div className="market-foot" role="status">{marketMore ? <span className="muted">正在加载更多…</span> : market.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {marketEntries.length} 个技能</span>}</div> : null}
-      {marketEmpty ? <div className="empty"><span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length || installFilter !== undefined || authFilter !== undefined || applyFilter !== undefined ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span></div> : null}
+      {marketEmpty ? <div className="empty">
+        <span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length || installFilter !== undefined || authFilter !== undefined || applyFilter !== undefined ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span>
+        {!showClientBuiltin ? <span className="muted">客户端内置技能已隐藏，可在右上角打开「查看客户端内置技能」查看。</span> : null}
+      </div> : null}
     </> : <>
       {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query, status: applicationStatus })}>重试</Button></p> : null}
       {applicationMoreError ? <p className="error" role="alert">{applicationMoreError}<Button className="secondary" disabled={applicationMore} onClick={() => void loadMoreApplications()}>重试</Button></p> : null}
@@ -1140,13 +1213,13 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       </article>}
     </Modal>
     <Modal open={Boolean(selected)} label={selected ? `${selected.name} 技能详情` : '技能详情'} className="skill-detail-dialog" onClose={() => { setSelected(undefined); setEditing(false); setResource(undefined); }}>
-      {selected && <article data-testid="skill-detail"><div className="detail-hero"><SkillMark large name={selected.name} title={titleOf(selected)} iconUrl={marketIconOf(selected)} /><div className="detail-title"><h1>{titleOf(selected)}</h1>{titleOf(selected) !== selected.name ? <p className="slug">{selected.name}</p> : null}<div className="detail-actions"><Button className="try" disabled={(selected.state !== 'enabled' && selected.state !== 'readonly') || selected.authState !== undefined || selected.integrityState !== undefined} onClick={() => void trial(selected.name)}>去试试</Button>{(selected.manageable || selected.directoryPath) && <Button disabled={!selected.directoryPath} onClick={() => void openDirectory(selected)}>打开文件夹</Button>}{selected.manageable && !clientBuiltinOf(selected) && <Button tone="danger" className="danger" onClick={() => void prepareUninstall(selected)}>卸载</Button>}</div></div><button className="switch" role="switch" disabled={!selected.manageable || selected.state === 'invalid' || clientBuiltinOf(selected)} aria-checked={clientBuiltinOf(selected) || selected.state === 'enabled'} onClick={() => void setEnabled(selected, selected.state !== 'enabled')} /></div>
+      {selected && <article data-testid="skill-detail"><div className="detail-hero"><SkillMark large name={selected.name} title={titleOf(selected)} iconUrl={marketIconOf(selected)} /><div className="detail-title"><h1>{titleOf(selected)}</h1>{titleOf(selected) !== selected.name ? <p className="slug">{selected.name}</p> : null}<div className="detail-actions"><Button className="try" disabled={(selected.state !== 'enabled' && selected.state !== 'readonly') || selected.authState !== undefined || selected.integrityState !== undefined} onClick={() => void trial(selected.name)}>去试试</Button>{clientBuiltinOf(selected) && selected.integrityState !== undefined ? <Button className="try" disabled={Boolean(restoring)} onClick={() => void restoreClientBuiltin(selected)}>{restoring === selected.name ? '恢复中…' : '恢复原状'}</Button> : null}{(selected.manageable || selected.directoryPath) && <Button disabled={!selected.directoryPath} onClick={() => void openDirectory(selected)}>打开文件夹</Button>}{selected.manageable && !clientBuiltinOf(selected) && <Button tone="danger" className="danger" onClick={() => void prepareUninstall(selected)}>卸载</Button>}</div></div>{clientBuiltinOf(selected) ? <TongyunTagSingle tone="green">已启用</TongyunTagSingle> : <button className="switch" role="switch" disabled={!selected.manageable || selected.state === 'invalid'} aria-checked={selected.state === 'enabled'} onClick={() => void setEnabled(selected, selected.state !== 'enabled')} />}</div>
         <p className="detail-summary">{selected.localizedDescription ?? selected.description}</p>
         {blockedReasonOf(selected) ? <p className="error" role="alert">{blockedReasonOf(selected)}</p> : null}
         {expiryNoticeOf(selected.expiresAt) ? <p className="error" role="alert">{expiryNoticeOf(selected.expiresAt)}</p> : null}
         {trialErrors[selected.name] ? <p className="error" role="alert">{trialErrors[selected.name]}</p> : null}
         <h2 className="detail-section-title">{icon('library')}概述</h2>
-        <div className="detail-body">{resource ? <><div className="resource-editor-head"><Button onClick={() => setResource(undefined)}>返回概述</Button><strong>{resource.path}</strong></div><label className="editor-label" htmlFor="resource-document">资源文件</label><Textarea id="resource-document" className="skill-editor" value={resourceDocument} onChange={event => setResourceDocument(event.currentTarget.value)} spellCheck={false} /><div className="editor-actions"><Button onClick={() => { setResourceDocument(resource.document); setResource(undefined); }}>取消</Button><Button variant="primary" className="save" disabled={busy || (!resource.isNew && resourceDocument === resource.document)} onClick={() => void saveResource()}>保存资源</Button></div></> : editing ? <><label className="editor-label" htmlFor="skill-document">SKILL.md</label><Textarea id="skill-document" className="skill-editor" value={skillDocument} onChange={event => setSkillDocument(event.currentTarget.value)} spellCheck={false} /><div className="editor-actions"><Button onClick={() => { setSkillDocument(selected.document ?? ''); setEditing(false); }}>取消</Button><Button variant="primary" className="save" disabled={busy || skillDocument === selected.document} onClick={() => void save()}>保存并重新发现</Button></div></> : <><dl><dt>名称</dt><dd>{selected.name}</dd><dt>业务场景</dt><dd>{scenesOf(selected).join(' · ') || '未标注'}</dd><dt>状态</dt><dd>{selected.state === 'enabled' ? '已启用' : selected.state === 'disabled' ? '已停用' : selected.state === 'invalid' ? '需要修复' : '只读'}</dd><dt>调用方式</dt><dd><code className="command">/{selected.name}</code></dd></dl>{selected.diagnostics?.length ? <section className="validation-errors"><h3>校验问题</h3><ul>{selected.diagnostics.map(item => <li key={`${item.code}-${item.path ?? ''}`}>{item.message}</li>)}</ul><Button onClick={() => setEditing(true)}>修复 SKILL.md</Button></section> : null}{selected.manageable && <section className="resource-section"><h3>资源文件</h3>{selected.resources.length ? <div className="resource-list">{selected.resources.map(path => <Button key={path} onClick={() => void openResource(path)}>{path}</Button>)}</div> : <p className="muted">暂无附加资源</p>}<div className="new-resource"><Input aria-label="新资源路径" placeholder="例如 references/guide.md" value={newResourcePath} onChange={event => setNewResourcePath(event.currentTarget.value)} /><Button disabled={!newResourcePath.trim()} onClick={beginResource}>新建资源</Button></div></section>}<pre className="skill-document">{selected.document ?? selected.whenToUse ?? selected.description}</pre></>}{error && <p className="error" role="alert">{error}</p>}</div>
+        <div className="detail-body">{resource ? <><div className="resource-editor-head"><Button onClick={() => setResource(undefined)}>返回概述</Button><strong>{resource.path}</strong></div><label className="editor-label" htmlFor="resource-document">资源文件</label><Textarea id="resource-document" className="skill-editor" value={resourceDocument} onChange={event => setResourceDocument(event.currentTarget.value)} spellCheck={false} /><div className="editor-actions"><Button onClick={() => { setResourceDocument(resource.document); setResource(undefined); }}>取消</Button><Button variant="primary" className="save" disabled={busy || (!resource.isNew && resourceDocument === resource.document)} onClick={() => void saveResource()}>保存资源</Button></div></> : editing ? <><label className="editor-label" htmlFor="skill-document">SKILL.md</label><Textarea id="skill-document" className="skill-editor" value={skillDocument} onChange={event => setSkillDocument(event.currentTarget.value)} spellCheck={false} /><div className="editor-actions"><Button onClick={() => { setSkillDocument(selected.document ?? ''); setEditing(false); }}>取消</Button><Button variant="primary" className="save" disabled={busy || skillDocument === selected.document} onClick={() => void save()}>保存并重新发现</Button></div></> : <><dl><dt>名称</dt><dd>{selected.name}</dd><dt>业务场景</dt><dd>{scenesOf(selected).join(' · ') || '未标注'}</dd><dt>状态</dt><dd>{clientBuiltinOf(selected) ? '已启用' : selected.state === 'enabled' ? '已启用' : selected.state === 'disabled' ? '已停用' : selected.state === 'invalid' ? '需要修复' : '只读'}</dd><dt>调用方式</dt><dd><code className="command">/{selected.name}</code></dd></dl>{selected.diagnostics?.length ? <section className="validation-errors"><h3>校验问题</h3><ul>{selected.diagnostics.map(item => <li key={`${item.code}-${item.path ?? ''}`}>{item.message}</li>)}</ul><Button onClick={() => setEditing(true)}>修复 SKILL.md</Button></section> : null}{selected.manageable && <section className="resource-section"><h3>资源文件</h3>{selected.resources.length ? <div className="resource-list">{selected.resources.map(path => <Button key={path} onClick={() => void openResource(path)}>{path}</Button>)}</div> : <p className="muted">暂无附加资源</p>}<div className="new-resource"><Input aria-label="新资源路径" placeholder="例如 references/guide.md" value={newResourcePath} onChange={event => setNewResourcePath(event.currentTarget.value)} /><Button disabled={!newResourcePath.trim()} onClick={beginResource}>新建资源</Button></div></section>}<pre className="skill-document">{selected.document ?? selected.whenToUse ?? selected.description}</pre></>}{error && <p className="error" role="alert">{error}</p>}</div>
       </article>}
     </Modal>
     <Modal open={Boolean(applicationEntry)} label={applicationEntry ? `${applicationEntry.title} 上架申请` : '上架申请详情'} className="skill-detail-dialog" onClose={() => setApplicationId(undefined)}>

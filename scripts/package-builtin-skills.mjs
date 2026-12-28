@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 把随包发布的 14 个内置技能各打一个 zip，供后台逐个上传建记录。
+ * 把随包发布的 8 个内置技能各打一个 zip，供后台逐个上传建记录。
  *
  * 用法：node scripts/package-builtin-skills.mjs [--out <目录>]
  *
@@ -37,9 +37,9 @@ const SOURCES = [
     names: ['workdsh-expert-manager'],
   },
   {
-    label: '官方 office-skills（0.2.1-rc.5 归档）',
-    root: join(REPO, 'apps', 'desktop', 'build', 'official-release-cache', 'mac-arm64-0.2.1-rc.5', 'runtime', 'office-skills'),
-    names: ['office', 'office-docx', 'office-export-pdf', 'office-pptx', 'office-recalculate', 'office-render', 'office-xlsx'],
+    label: '官方 dsh-skill-office 包内资产（0.4.0-rc.1）',
+    root: join(REPO, 'apps', 'desktop', 'build', 'workdsh-runtime', 'profiles', 'workdsh', 'node_modules', '@deepseek-ai', 'dsh-skill-office', 'assets'),
+    names: ['office'],
   },
 ];
 

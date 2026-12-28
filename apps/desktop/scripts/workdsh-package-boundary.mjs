@@ -7,7 +7,6 @@ export const PRODUCT_PACKAGES = Object.freeze([
   'workdsh-plugin-experts',
   'workdsh-plugin-library',
   'workdsh-plugin-model-market',
-  'workdsh-plugin-page-capture',
   'workdsh-plugin-profile-sync',
   'workdsh-plugin-projects',
   'workdsh-plugin-prompts',
@@ -29,7 +28,7 @@ export const ENTERPRISE_PACKAGES = Object.freeze([
 // Keep the already shipped community catalog integrations on the same Profile.
 export const CATALOG_PACKAGES = Object.freeze({
   '@cocofhu/skillhub': '0.2.16',
-  dshmarket: '1.66.8',
+  dshmarket: '1.89.1',
 })
 
 // Third-party plugin bundles installed into the immutable runtime at build time,
@@ -37,7 +36,7 @@ export const CATALOG_PACKAGES = Object.freeze({
 // Their own `dsh.bundle.patch` supplies the Loader entries; never copy those rows
 // into the Profile patch, which would duplicate entry ids.
 export const BUILTIN_BUNDLES = Object.freeze({
-  'dsh-mnemon': '0.5.57',
+  'dsh-mnemon': '1.0.8',
 })
 
 // Loader ids each built-in bundle must contribute to the default composition.
@@ -48,7 +47,14 @@ export const BUILTIN_BUNDLE_ENTRIES = Object.freeze({
     'mnemon-source-runtime',
     'mnemon-source-documents',
     'mnemon-source-memory-spaces',
+    'mnemon-source-skills',
+    'mnemon-source-mneko',
     'mnemon-strategy-default-three-tier',
+    'mnemon-strategy-general',
+    'mnemon-strategy-auto-capture',
+    'mnemon-strategy-light-context',
+    'mnemon-strategy-scoped',
+    'mneko',
   ]),
 })
 
@@ -75,7 +81,6 @@ export const RELEASE_PACKAGES = Object.freeze([
   'workdsh-bundle',
   'workdsh-plugin-projects',
   'workdsh-plugin-model-market',
-  'workdsh-plugin-page-capture',
   'workdsh-plugin-profile-sync',
   'workdsh-plugin-prompts',
   'workdsh-plugin-session-recycle',
@@ -109,7 +114,6 @@ export const PACKAGE_DIRECTORIES = Object.freeze({
   'workdsh-plugin-profile-sync': '../../packages/plugins/profile-sync',
   'workdsh-plugin-projects': '../../packages/plugins/projects',
   'workdsh-plugin-model-market': '../../packages/plugins/model-market',
-  'workdsh-plugin-page-capture': '../../packages/plugins/page-capture',
   'workdsh-plugin-prompts': '../../packages/plugins/prompts',
   'workdsh-plugin-session-recycle': '../../packages/plugins/session-recycle',
   'workdsh-plugin-session-transfer': '../../packages/plugins/session-transfer',

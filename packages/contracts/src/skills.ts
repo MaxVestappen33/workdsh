@@ -98,6 +98,8 @@ export interface SkillMutationReceipt {
   readonly name: string;
   readonly state: ManagedSkillState | 'uninstalled';
   readonly path: string;
+  /** 恢复客户端内置技能后，如果运行时仍缓存旧内容，需要重启客户端完成恢复。 */
+  readonly restartRequired?: boolean;
 }
 
 export interface SkillDependency {
@@ -313,7 +315,7 @@ export interface SkillListingUpload {
   readonly size: number;
 }
 
-export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-sso';
+export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'restore-client-builtin' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-sso';
 export interface SkillManagementFailure { readonly code: string; readonly message: string; }
 export type SkillManagementResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: SkillManagementFailure };
 
@@ -414,6 +416,8 @@ export interface SkillManagementService extends SkillRevisionProvider {
   backfillInstallManifests?(): Promise<{ readonly scanned: number; readonly written: number; readonly failed: number }>;
   listTrash(): Promise<readonly TrashedSkillSummary[]>;
   restore(id: string): Promise<SkillMutationReceipt>;
+  /** 恢复客户端自带技能（随包文件技能/官方运行时技能）到安装包原始副本。 */
+  restoreClientBuiltin?(name: string): Promise<SkillMutationReceipt>;
   /** Local catalog metadata joined with the current discovery state. */
   catalog(signal?: AbortSignal): Promise<SkillCatalogSummary>;
   /** Installs one catalog payload through the shared import verification path. */

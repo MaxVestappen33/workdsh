@@ -92,6 +92,8 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     batch: (names: readonly string[], action: SkillBatchAction) => invoke<SkillBatchResult>('batch', { names, action }),
     listTrash: () => invoke<readonly TrashedSkillSummary[]>('trash-list', {}),
     restore: (id: string) => invoke<SkillMutationReceipt>('restore', { id }),
+    /** 恢复客户端内置技能到安装包原始副本；需要重启时返回 restartRequired。 */
+    restoreClientBuiltin: (name: string) => invoke<SkillMutationReceipt>('restore-client-builtin', { name }),
     stageImport: async (file: File, signal?: AbortSignal) => {
       return request<StagedSkillImport>(`${path}/import`, {
         method: 'POST', credentials: 'same-origin',
@@ -135,7 +137,7 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     },
     openDirectory: async (path: string) => {
       lifetime?.throwIfAborted();
-      const result = await ctx.remote.session.openWorkspacePath({ path, action: 'reveal' });
+      const result = await ctx.remote.desktopFiles.open({ path, action: 'reveal' });
       if (!result.ok) throw failure(result.error);
     },
   };

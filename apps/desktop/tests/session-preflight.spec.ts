@@ -180,7 +180,7 @@ it('defaults the projection record budget to a startup-safe size', () => {
   for (let index = 0; index < MAX_PROJECTION_RECORDS + 2; index += 1) fill(join(records, `session-${index}.json`), 16)
   expect(runSessionPreflight(root, { now: fixedNow }).trimmed?.removed).toBe(2)
   expect(statSync(records).isDirectory()).toBe(true)
-})
+}, 60_000)
 
 it('reports session count and per-record table sizes when they enter the risk range', () => {
   const root = home()

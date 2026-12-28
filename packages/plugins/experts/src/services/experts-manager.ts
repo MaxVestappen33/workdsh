@@ -367,7 +367,7 @@ export interface ExpertsManagerOptions {
 
 export class ExpertsManager extends Service implements ExpertsService {
   static inject = [
-    'loader', 'storageDomain', 'agentPresets', 'sessionController', 'agents', 'sessionQuery',
+    'loader', 'storageDomain', 'agentPresets', 'sessionController',
     'workdshIdentity', 'workdshAccess', 'workdshAudit', 'workdshSessionAccess', 'workdshSkills',
   ];
 
@@ -2146,7 +2146,8 @@ export class ExpertsManager extends Service implements ExpertsService {
 
   /** Only a live Agent can change its preset; a closed Session has nothing to recompose. */
   private liveAgent(sessionId: string, verb: string): Agent {
-    const agent = this.ctx.agents.get(sessionId as SessionId);
+    const agents = this.ctx.reflect.get('agents') as Context['agents'] | undefined;
+    const agent = agents?.get(sessionId as SessionId);
     if (!agent) throw new ExpertsError('experts/unavailable', `该会话当前未打开，无法${verb}；请先打开会话后重试。`);
     return agent;
   }

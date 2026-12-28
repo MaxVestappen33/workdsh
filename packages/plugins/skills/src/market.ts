@@ -163,6 +163,11 @@ export interface SkillMarketQuery {
    * 缺省表示不筛选；后台按该条件过滤。
    */
   readonly builtin?: boolean;
+  /**
+   * 是否排除客户端内置技能：为 true 时下发 `excludeClientBuiltin=1`，
+   * 后台只返回 isClientBuiltin 不为 1 的记录；缺省表示不过滤，返回全部。
+   */
+  readonly excludeClientBuiltin?: boolean;
   /** 授权状态：下发为 `authStatus`（Y 已授权、N 未授权）；缺省表示不筛选。 */
   readonly authStatus?: 'Y' | 'N';
   /** 授权申请状态：下发为 `applyStatus`；缺省表示不筛选。 */
@@ -527,6 +532,8 @@ export class SkillMarketClient {
     if (keyword) query.set('keyword', keyword);
     // 是否内置由后台过滤：1 是、0 否；缺省不下发，避免与「全部」混淆。
     if (input.builtin !== undefined) query.set('isNzzc', input.builtin ? '1' : '0');
+    // 是否排除客户端内置技能：仅开关关闭时下发，开关开启时不下发以返回全部。
+    if (input.excludeClientBuiltin === true) query.set('excludeClientBuiltin', '1');
     // 授权状态与申请状态同样交给后台过滤；缺省不下发。
     if (input.authStatus !== undefined) query.set('authStatus', input.authStatus);
     if (input.applyStatus !== undefined) query.set('applyStatus', input.applyStatus);

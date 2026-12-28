@@ -7,6 +7,8 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller';
 import { defineDomain, domainTable, type KvTable } from '@deepseek-ai/dsh-storage-domain';
 import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence';
+import { inspectSessionCold } from './session-inspect.js';
 import type { PreToolDecision, ToolExecution, ToolExecutionResult, ToolExecutionToken } from '@deepseek-ai/dsh-tools';
 import { z } from 'zod';
 import {
@@ -420,7 +422,7 @@ export class SessionAccessBridge extends Service {
     if (request.sessionId !== undefined && !this.ctx.workdshAccess.sessionOwner(String(sessionId))) {
       let exists = false;
       try {
-        await this.ctx.sessionController.inspect(sessionId, signal);
+        await inspectSessionCold(this.ctx, sessionId, signal);
         exists = true;
       } catch (error) {
         if (!(error instanceof ApiSessionNotFound) && !hasErrorCode(error, 'session/not-found')) throw error;
@@ -452,12 +454,30 @@ export class SessionAccessBridge extends Service {
   }
 
   /** Private enterprise Session reads never inherit admin or material-sharing grants. */
-  async inspect(sessionId: SessionId, signal?: AbortSignal): Promise<Awaited<ReturnType<Context['sessionController']['inspect']>>> {
+  async inspect(sessionId: SessionId, signal?: AbortSignal): Promise<SessionInspection> {
     signal?.throwIfAborted();
     const profile = this.ctx.workdshIdentity.profile();
     const personal = profile.organization.kind === 'personal';
     const unbound = !this.ctx.workdshAccess.sessionOwner(String(sessionId));
-    const result = await this.ctx.sessionController.inspect(sessionId, signal);
+    if (!personal) {
+      // 能在读取前判定的越权直接拒绝，避免为外来/未绑定会话触发原生持久化读取。
+      const profileActor = { principalId: profile.principalId, organizationId: profile.organization.id } as ActorContext;
+      if (unbound) {
+        if (!this.canBindFixedMemberSession(profileActor)) throw new ApiSessionNotFound('Session not found');
+        const selected = await this.ctx.workdshIdentity.resolve({ sessionId: String(sessionId) }, signal);
+        if (selected.principalId !== profile.principalId || selected.organizationId !== profile.organization.id
+          || !this.canBindFixedMemberSession(selected)) throw new ApiSessionNotFound('Session not found');
+      } else {
+        this.assertPrivateSessionOwner(profileActor, String(sessionId));
+      }
+    }
+    let result: SessionInspection;
+    try {
+      result = await inspectSessionCold(this.ctx, sessionId, signal);
+    } catch (error) {
+      if (hasErrorCode(error, 'session/not-found')) throw new ApiSessionNotFound('Session not found');
+      throw error;
+    }
     signal?.throwIfAborted();
     if (!personal) {
       // 只在读后向 Main 复验一次身份：与启动时缓存的身份快照比对即可发现请求期间的账号切换，

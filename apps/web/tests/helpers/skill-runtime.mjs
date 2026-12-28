@@ -6,7 +6,9 @@ export { WorkingDirectory };
 import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from '@deepseek-ai/dsh-session-store';
+import SessionData from '@deepseek-ai/dsh-session-data-persisted';
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from '@deepseek-ai/dsh-tools';
@@ -33,4 +35,4 @@ export class SkillRequestAdapter extends LlmAdapter {
   }
 }
 
-export { createMessage, Context, Agents, AgentLoop, Sessions, Projections, SystemPrompt, Tools, Llm, Skills, filesystem, skillTool };
+export { createMessage, Context, Agents, AgentLoop, SessionData, Sessions, NativeRegistry, Projections, SystemPrompt, Tools, Llm, Skills, filesystem, skillTool };

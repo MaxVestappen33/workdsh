@@ -58,6 +58,26 @@ test('按 ids 查询固定第一页，pageSize 取去重后的主键数量并下
   assert.equal(calls[0].query.get('pageSize'), '3');
 });
 
+test('关闭查看客户端内置技能时下发 excludeClientBuiltin=1，开启时不下发', async () => {
+  const calls = [];
+  const client = new SkillMarketClient({
+    paths: {
+      list: '/desktop-client/skill/queryAuthorizedSkillList',
+      categories: '/desktop-client/queryBizSceneList',
+    },
+    backend: {
+      get: async (path, query) => { calls.push({ path, query }); return { records: [], total: 0, current: 1 }; },
+      post: async () => ({}),
+    },
+  });
+  await client.list({ excludeClientBuiltin: true });
+  await client.list({});
+  await client.list({ excludeClientBuiltin: false });
+  assert.equal(calls[0].query.get('excludeClientBuiltin'), '1');
+  assert.equal(calls[1].query.has('excludeClientBuiltin'), false);
+  assert.equal(calls[2].query.has('excludeClientBuiltin'), false);
+});
+
 test('未传 ids 时不带 ids 参数，分页沿用调用方参数', async () => {
   const calls = [];
   const client = new SkillMarketClient({

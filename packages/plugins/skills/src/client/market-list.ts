@@ -20,6 +20,8 @@ export interface SkillMarketFilter {
   readonly keyword: string;
   /** 是否内置：缺省表示「全部」；true 只看内置，false 只看非内置。 */
   readonly builtin?: boolean;
+  /** 是否查看客户端内置技能：关闭时下发 excludeClientBuiltin，后台只返回非客户端内置记录；开启时返回全部。 */
+  readonly showClientBuiltin: boolean;
   /** 安装状态：本机判定，只在客户端过滤；缺省表示「全部」。 */
   readonly install?: 'installed' | 'uninstalled';
   /** 授权状态：服务端参数 authStatus；缺省表示「全部」。 */
@@ -50,6 +52,7 @@ export function skillMarketQuery(filter: SkillMarketFilter, page: number, dictio
     ...(scenes.length ? { scene: scenes.join(',') } : {}),
     ...(keyword ? { keyword } : {}),
     ...(filter.builtin === undefined ? {} : { builtin: filter.builtin }),
+    ...(filter.showClientBuiltin ? {} : { excludeClientBuiltin: true }),
     ...(filter.auth === undefined ? {} : { authStatus: filter.auth }),
     ...(filter.apply === undefined ? {} : { applyStatus: filter.apply }),
   };

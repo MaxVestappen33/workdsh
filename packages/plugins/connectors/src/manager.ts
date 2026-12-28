@@ -543,7 +543,7 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
   /** 该连接器当前实际注册的工具名。 */
   private liveToolNames(definition: ConnectorDefinition): readonly string[] {
     const prefix = `mcp__${definition.serverName}__`;
-    try { return this.ctx.tools.schemas().map(tool => tool.name).filter(name => name.startsWith(prefix)); }
+    try { return this.ctx.tools.getAll().map(tool => tool.name).filter(name => name.startsWith(prefix)); }
     catch { return []; }
   }
 
@@ -569,7 +569,7 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
     const runtime = this.runtime(definition.id);
     if (!definition.enabled) return { state: 'disabled', toolNames: [], tools: [], resourceCount: 0, resourceTemplateCount: 0 };
     const prefix = `mcp__${definition.serverName}__`;
-    const schemas = this.ctx.tools.schemas().filter(tool => tool.name.startsWith(prefix));
+    const schemas = this.ctx.tools.getAll().filter(tool => tool.name.startsWith(prefix));
     const toolNames = schemas.map(tool => tool.name); const tools = schemas.map(toolDetail);
     if (!runtime.child) return { state: runtime.state, toolNames, tools, resourceCount: 0, resourceTemplateCount: 0, ...(runtime.diagnostic ? { diagnostic: runtime.diagnostic } : {}) };
     if (!toolNames.length) {
@@ -584,8 +584,14 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
         return { state: 'ready', toolNames, tools, resourceCount: 0, resourceTemplateCount: 0, diagnostic: runtime.diagnostic };
       }
       const call = async (name: string, args: JsonRecord) => {
-        const output = await this.ctx.tools.execute({ name, arguments: args, callId: randomUUID() as never, agent, signal: signal ?? new AbortController().signal });
-        if (output.isError) throw output.error; return record(output.value) ?? {};
+        const batch = await this.ctx.tools.execute({
+          calls: [{ type: 'tool-call', id: randomUUID() as never, name, arguments: JSON.stringify(args) }],
+          agent,
+          signal: signal ?? new AbortController().signal,
+        });
+        const output = batch.results[0]?.result;
+        if (!output) throw new Error(`工具 ${name} 未返回结果`);
+        if (output.isError) throw new Error(output.error.message); return record(output.value) ?? {};
       };
       // Resources are optional MCP capabilities. A server with working tools must not
       // be reported offline only because it does not expose resource endpoints.
@@ -662,7 +668,7 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
     this.restrictions.get(agent)?.();
     this.restrictions.delete(agent);
     const selected = new Set(this.effectiveSelection(String(agent.id)));
-    const schemas = this.ctx.tools.schemas().map(tool => tool.name);
+    const schemas = this.ctx.tools.getAll().map(tool => tool.name);
     const denied: string[] = [];
     for (const [id, definition] of this.table().entries()) {
       const prefix = `mcp__${definition.serverName}__`;

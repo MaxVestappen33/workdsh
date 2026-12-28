@@ -64,15 +64,6 @@ declare global {
       setPanelMode?: (mode: string) => Promise<string>;
       capturePage?: () => Promise<PanelCaptureOutcome>;
       registerPageAnalysisSession?: (sessionId: string) => Promise<boolean>;
-      onConfirmRequest?: (callback: (request: {
-        id: string;
-        action: string;
-        risk?: string;
-        intent?: string;
-        detail?: string;
-        window?: { id?: string; title?: string; app?: string };
-      }) => void) => () => void;
-      respondConfirm?: (id: string, approved: boolean) => void;
     };
     workdshShell?: {
       reportTaskCount?: (count: number) => void;
@@ -1119,7 +1110,14 @@ function MiniHeader({ ctx }: { readonly ctx: Context }): React.ReactElement {
   const state = usePanelSnapshot();
   const taskMode = state.mode === 'task';
   return (
-    <div className="tongyun-mini-header">
+    <div
+      className="tongyun-mini-header"
+      data-workdsh-mini-header=""
+      onKeyDown={(event) => {
+        // 头部按钮不响应回车/空格激活，避免输入消息回车时误触「收起」关闭窗口。
+        if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.preventDefault();
+      }}
+    >
       <div className="tongyun-mini-bar">
         <div className="tongyun-mini-group">
           <button
@@ -1210,7 +1208,9 @@ function TaskDrawerToggle({ ctx }: { readonly ctx: Context }): React.ReactElemen
     }
     document.documentElement.dataset.workdshTaskDrawer = 'open';
     // 面板窗口很窄时官方侧栏会以 56px 图标栏启动，抽屉里需要完整列表：先替用户展开一次。
-    const column = document.querySelector('.pI_x6G_sidebarCol');
+    const column = document.querySelector<HTMLElement>('.pI_x6G_sidebarCol');
+    // 窄窗抽屉模式下官方会给侧栏列加 inert，导致覆盖层里的所有按钮都无法点击（点击穿透到会话区）。
+    column?.removeAttribute('inert');
     if (column?.querySelector('.hHd-Xa_collapsed') != null) {
       column.querySelector<HTMLButtonElement>('.hHd-Xa_toggle')?.click();
     }
@@ -1227,7 +1227,7 @@ function TaskDrawerToggle({ ctx }: { readonly ctx: Context }): React.ReactElemen
     });
     // 用户点官方「收起侧边栏」时侧栏回到收起态，抽屉必须一起关闭，否则只剩一块空白面板。
     // 打开抽屉时可能刚由收起态展开，先等它真正展开后再监听，避免误关。
-    const column = document.querySelector('.pI_x6G_sidebarCol');
+    const column = document.querySelector<HTMLElement>('.pI_x6G_sidebarCol');
     let sawExpanded = column?.querySelector('.hHd-Xa_collapsed') == null;
     const watchCollapsed = new MutationObserver(() => {
       if (column?.querySelector('.hHd-Xa_collapsed') != null) {
@@ -1237,6 +1237,26 @@ function TaskDrawerToggle({ ctx }: { readonly ctx: Context }): React.ReactElemen
       sawExpanded = true;
     });
     if (column !== null) watchCollapsed.observe(column, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    // 官方 AppFrame 在窄窗抽屉收起态会给侧栏列加 inert，覆盖层虽然可见但整块不可点击，
+    // 点击会穿透到后面的会话区；抽屉打开期间移除并持续监听，避免官方重渲染重新加上。
+    const watchInert = new MutationObserver(() => {
+      if (column?.hasAttribute('inert') === true) column.removeAttribute('inert');
+    });
+    column?.removeAttribute('inert');
+    if (column !== null) watchInert.observe(column, { attributes: true, attributeFilter: ['inert'] });
+    // 面板里官方侧栏始终处于收起态（data-sidebar-collapsed），点击抽屉右上角官方自带的
+    // 收起按钮只会切换官方抽屉状态，不会改变我们通过 dataset 控制的覆盖层，表现为点了没反应。
+    // 这里在文档捕获阶段拦截该按钮并把抽屉收起，确保不被官方内部事件先消费，
+    // 同时避免官方进入 drawerOpen（会给主内容加 inert）。
+    const onDocumentClick = (event: Event): void => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest('[data-sidebar-toggle]') === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      apply(false);
+    };
+    document.addEventListener('click', onDocumentClick, true);
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') apply(false);
     };
@@ -1244,6 +1264,8 @@ function TaskDrawerToggle({ ctx }: { readonly ctx: Context }): React.ReactElemen
     return () => {
       off();
       watchCollapsed.disconnect();
+      watchInert.disconnect();
+      document.removeEventListener('click', onDocumentClick, true);
       document.removeEventListener('keydown', onKey);
     };
   }, [ctx, open]);
@@ -1385,52 +1407,6 @@ async function cancelWebTask(ctx: Context): Promise<void> {
   }
 }
 
-interface PendingConfirm {
-  readonly id: string;
-  readonly action: string;
-  readonly risk?: string;
-  readonly intent?: string;
-  readonly detail?: string;
-  readonly window?: { readonly id?: string; readonly title?: string; readonly app?: string };
-}
-
-/** 写操作确认卡片：由载体推送，用户选择后回传，Host 侧才继续执行动作。 */
-function PageConfirmModal(): React.ReactElement | null {
-  const [request, setRequest] = React.useState<PendingConfirm | undefined>(undefined);
-  React.useEffect(() => {
-    const bridge = window.workdshMiniAssistant;
-    if (bridge?.onConfirmRequest === undefined) return;
-    return bridge.onConfirmRequest((next) => setRequest(next));
-  }, []);
-  if (request === undefined) return null;
-  const respond = (approved: boolean): void => {
-    window.workdshMiniAssistant?.respondConfirm?.(request.id, approved);
-    setRequest(undefined);
-  };
-  const windowLabel = [request.window?.app, request.window?.title]
-    .filter((item): item is string => typeof item === 'string' && item !== '')
-    .join(' / ');
-  return (
-    <div className="tongyun-mini-confirm-backdrop" role="dialog" aria-modal="true" aria-label="页面操作确认">
-      <div className="tongyun-mini-confirm-card">
-        <div className="tongyun-mini-confirm-title">页面操作确认</div>
-        <div className="tongyun-mini-confirm-row">动作：{request.action}</div>
-        {windowLabel === '' ? null : <div className="tongyun-mini-confirm-row">窗口：{windowLabel}</div>}
-        {request.intent === undefined || request.intent === '' ? null : (
-          <div className="tongyun-mini-confirm-row">说明：{request.intent}</div>
-        )}
-        {request.detail === undefined || request.detail === '' ? null : (
-          <div className="tongyun-mini-confirm-row">原因：{request.detail}</div>
-        )}
-        <div className="tongyun-mini-confirm-actions">
-          <button className="tongyun-mini-confirm-deny" type="button" onClick={() => respond(false)}>拒绝</button>
-          <button className="tongyun-mini-confirm-allow" type="button" onClick={() => respond(true)}>允许本次</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** 收起当前会话的说明卡片：只写会话级标记，新建会话会重新出现。 */
 function dismissWebIntro(): void {
   const key = webIntroKey();
@@ -1481,16 +1457,55 @@ export function apply(ctx: Context): void {
   if (taskShell?.reportTaskCount !== undefined) {
     // Main workbench window: relay the running-session count to the floating ball.
     const sessions = ctx.sessions as unknown as ISessions;
+    // 列表快照里可能还没有刚创建/在面板里创建的会话，status 事件先到的运行态不能被列表覆盖掉。
+    const runningIds = new Set<string>();
+    const statusSeen = new Set<string>();
     let lastCount = -1;
     const report = () => {
-      const byId = sessions.list.getSnapshot().byId as Record<string, { running?: boolean } | undefined>;
-      const count = Object.values(byId).filter(item => item?.running === true).length;
+      const count = runningIds.size;
       if (count === lastCount) return;
       lastCount = count;
       taskShell.reportTaskCount?.(count);
     };
-    report();
-    ctx.effect(() => sessions.list.subscribe(report), 'workdsh.tongyun-mini.task-count');
+    const syncFromList = () => {
+      const byId = sessions.list.getSnapshot().byId as Record<string, { running?: boolean } | undefined>;
+      const listed = new Set<string>();
+      for (const [id, item] of Object.entries(byId)) {
+        if (item === undefined) continue;
+        listed.add(id);
+        if (statusSeen.has(id)) continue;
+        if (item.running === true) runningIds.add(id);
+        else runningIds.delete(id);
+      }
+      for (const id of [...runningIds]) {
+        if (!listed.has(id) && !statusSeen.has(id)) runningIds.delete(id);
+      }
+      report();
+    };
+    syncFromList();
+    ctx.effect(() => {
+      type RemoteEvents = { $on?: (event: string, listener: (...args: unknown[]) => void) => (() => void) | void };
+      const remote = ctx.remote as unknown as RemoteEvents | undefined;
+      const offStatus = remote?.$on?.('api-session/status', (sessionId, running) => {
+        if (typeof sessionId !== 'string') return;
+        statusSeen.add(sessionId);
+        if (running === true) runningIds.add(sessionId);
+        else runningIds.delete(sessionId);
+        report();
+      });
+      const offRemoved = remote?.$on?.('api-session/removed', (sessionId) => {
+        if (typeof sessionId !== 'string') return;
+        statusSeen.delete(sessionId);
+        runningIds.delete(sessionId);
+        report();
+      });
+      const offList = sessions.list.subscribe(syncFromList);
+      return () => {
+        offList();
+        if (typeof offStatus === 'function') offStatus();
+        if (typeof offRemoved === 'function') offRemoved();
+      };
+    }, 'workdsh.tongyun-mini.task-count');
     ctx.effect(() => {
       const off = taskShell.onOpenSession?.((sessionId) => {
         const sessions = ctx.sessions as unknown as ISessions;
@@ -1617,7 +1632,7 @@ export function apply(ctx: Context): void {
   // 页面分析模式的能力说明与不可用原因都显示在输入框上方，不占用消息区。
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
     { name: 'conversation.input.dock', id: 'tongyun-mini-web-mode' },
-    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /><WebRunningBar ctx={ctx} /><PageConfirmModal /></>));
+    () => <><WebModeNotice /><WebModeIntro /><WebPreparing /><WebRunningBar ctx={ctx} /></>));
 
   // 跟随用户在面板里的工作区/会话导航：记录到当前模式，供重开面板与「打开主窗口」使用。
   ctx.effect(() => watchPanelNavigation(ctx), 'workdsh.tongyun-mini.panel-navigation');

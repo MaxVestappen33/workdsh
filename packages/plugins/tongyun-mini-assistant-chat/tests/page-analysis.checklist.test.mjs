@@ -23,7 +23,6 @@ const read = (relative) => readFile(new URL(relative, import.meta.url), 'utf8')
 const CLIENT = await read('../src/client.tsx')
 const STYLES = await read('../src/client/styles.ts')
 const CAPTURE_SERVICE = await read('../../../../apps/desktop/src/page-capture-service.ts')
-const CAPTURE_TOOL = await read('../../page-capture/src/index.ts')
 const SKILLHUB_PATCH = await read('../../../../apps/desktop/scripts/catalog-defaults.patch.yml')
 
 const emptySkill = { skillName: '', modelKey: 'market:1', modelLabel: '视觉模型' }
@@ -174,7 +173,6 @@ test('[3.8] 新建会话后说明卡片重新出现（关闭状态按会话记�
 test('[5.1] 与技术无关的问题只回复模式边界，不执行任务', () => {
   assert.match(PAGE_ANALYSIS_SKILL.content, /本面板只做页面分析，请切换到助理模式或任务模式/u)
   assert.match(PAGE_ANALYSIS_SKILL.content, /只做当前页面\/窗口相关任务/u)
-  assert.match(CAPTURE_TOOL, /This panel only analyses pages/u)
 })
 
 test('[5.2] 连续两次回车只提交一次（捕获期拦截 + 1.5s 去抖）', () => {
@@ -204,21 +202,19 @@ test('[5.4] 面板内不出现 SkillHub 技能推荐卡片', () => {
 
 /* ------------------------------------------------------------------ 4. 页面分析专项（提示词层） */
 
-test('[4.3.1] 多窗口先列窗口再请用户确认，不按标题猜', () => {
-  assert.match(CAPTURE_TOOL, /ask_user_question/u)
-  assert.match(CAPTURE_TOOL, /Never pick a window by guessing from its title/u)
+test('[4.3.1] 多窗口先请用户确认，不按标题猜', () => {
+  assert.match(PAGE_ANALYSIS_SKILL.content, /ask_user_question/u)
   assert.match(PAGE_ANALYSIS_SKILL.content, /禁止按标题猜测/u)
 })
 
 test('[4.4.2] 内容没显示全时要求自主滚动/翻页并校验，不凭猜测补全', () => {
-  assert.match(PAGE_ANALYSIS_SKILL.content, /workdsh_scroll|翻页/u)
+  assert.match(PAGE_ANALYSIS_SKILL.content, /cua_run_code|翻页/u)
   assert.match(PAGE_ANALYSIS_SKILL.content, /不要猜测补全/u)
 })
 
-test('[4.4.3] 多步任务继续用统一工具观察/操作，不再要求用户手动滚动', () => {
+test('[4.4.3] 多步任务继续用官方 CUA 观察/操作，不再要求用户手动滚动', () => {
   assert.match(PAGE_ANALYSIS_SKILL.content, /规划 → 观察 → 行动 → 验证/u)
-  assert.match(PAGE_ANALYSIS_SKILL.content, /workdsh_click/u)
-  assert.match(CAPTURE_TOOL, /workdsh_click\/type\/scroll/u)
+  assert.match(PAGE_ANALYSIS_SKILL.content, /cua_run_code/u)
 })
 
 test('[4.1] 截图缩略图最长边上限为 2560px（清晰度上限）', () => {

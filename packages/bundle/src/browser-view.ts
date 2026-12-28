@@ -7,6 +7,24 @@ import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-attachment';
 
 export const browserViewPath = '/api/workdsh-agent-browser';
+interface BrowserToolCall {
+  readonly id: ToolCallId;
+  readonly name: string;
+  readonly arguments?: Record<string, unknown>;
+  readonly agent?: unknown;
+  readonly signal: AbortSignal;
+}
+async function executeBrowserTool(ctx: Context, call: BrowserToolCall) {
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: call.id, name: call.name, arguments: JSON.stringify(call.arguments ?? {}) }],
+    ...(call.agent === undefined ? {} : { agent: call.agent as never }),
+    signal: call.signal,
+  });
+  const outcome = batch.results[0];
+  if (outcome === undefined) throw new Error(`工具 ${call.name} 未返回结果`);
+  return outcome.result;
+}
+
 const browserPrefix = 'mcp__playwright-mcp__browser_';
 const screenshotName = `${browserPrefix}take_screenshot`;
 // Information/installation tools do not establish a page that should be shown.
@@ -110,10 +128,8 @@ export function registerBrowserView(ctx: Context): void {
     const preceding = queues.get(sessionId) ?? Promise.resolve();
     const queued = preceding.catch(() => undefined).then(async () => {
       if (disposed || controller.signal.aborted || frames.get(sessionId) !== frame) return;
-      const screenshot = await ctx.tools.execute({
-        callId: ToolCallId(`workdsh-browser-view-${randomUUID()}`),
-        rootCallId: exec.rootCallId,
-        parent: exec.token,
+      const screenshot = await executeBrowserTool(ctx, {
+        id: ToolCallId(`workdsh-browser-view-${randomUUID()}`),
         name: screenshotName,
         arguments: {},
         agent: exec.agent,
@@ -166,8 +182,8 @@ export function registerBrowserView(ctx: Context): void {
         const action = browserActionCall(body.action);
         const agent = agents.get(sessionId);
         if (!action || !agent || !frames.has(sessionId)) return Response.json({ error: 'Browser action unavailable' }, { status: 400 });
-        const result = await ctx.tools.execute({
-          callId: ToolCallId(`workdsh-browser-input-${randomUUID()}`), name: action.name,
+        const result = await executeBrowserTool(ctx, {
+          id: ToolCallId(`workdsh-browser-input-${randomUUID()}`), name: action.name,
           arguments: action.arguments, agent, signal: AbortSignal.timeout(20_000),
         });
         if (result.isError) return Response.json({ error: 'Browser action failed' }, { status: 502 });
