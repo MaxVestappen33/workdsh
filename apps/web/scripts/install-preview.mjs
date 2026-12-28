@@ -18,7 +18,7 @@ if (typeof baseVersion !== 'string') throw new Error('Missing pinned @deepseek-a
 if (typeof webAppVersion !== 'string') throw new Error('Missing pinned @deepseek-ai/dsh-web-app version in package.json pnpm.overrides.');
 const baseSpec = `@deepseek-ai/dsh-base@${baseVersion}`;
 const webAppSpec = `@deepseek-ai/dsh-web-app@${webAppVersion}`;
-const marketVersion = '1.88.8';
+const marketVersion = '1.89.1';
 const marketSpec = `dshmarket@${marketVersion}`;
 const groupVersion = rootManifest.pnpm?.overrides?.['@deepseek-ai/cordis-plugin-group'];
 if (typeof groupVersion !== 'string') throw new Error('Missing exact Cordis group pin.');

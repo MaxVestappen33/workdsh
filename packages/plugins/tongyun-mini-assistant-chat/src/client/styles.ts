@@ -21,7 +21,7 @@ html.workdsh-mini .pI_x6G_frame {
 html.workdsh-mini .pI_x6G_sidebarCol,
 html.workdsh-mini .pI_x6G_rightbarCol,
 html.workdsh-mini .pI_x6G_handle,
-/* DSH 0.3.0-rc.5 起侧栏隐藏时会在 shell.leading 挂出「打开侧边栏 / 新会话」控件，
+/* DSH 0.4.0-rc.1 起侧栏隐藏时会在 shell.leading 挂出「打开侧边栏 / 新会话」控件，
    悬浮面板不需要这两个入口，避免左上角出现侧边栏按钮。 */
 html.workdsh-mini .pI_x6G_leadingSeat,
 html.workdsh-mini [data-shell-leading] {
@@ -566,7 +566,7 @@ html.workdsh-mini[data-workdsh-task-drawer="open"] .pI_x6G_sidebarCol {
   top: 0 !important;
   bottom: 0 !important;
   left: 0 !important;
-  /* DSH 0.3.0-rc.5 的官方窄窗抽屉会按 data-sidebar-collapsed 给侧栏列加
+  /* DSH 0.4.0-rc.1 的官方窄窗抽屉会按 data-sidebar-collapsed 给侧栏列加
      translateX(-100%) + visibility:hidden（优先级高于本规则之外的隐藏样式），
      面板里侧栏列常驻收起态，必须显式还原，否则点任务列表后抽屉不可见。 */
   visibility: visible !important;

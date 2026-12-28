@@ -1,9 +1,9 @@
 {
   "package": "@deepseek-ai/dsh-client-ui-conversation",
-  "version": "0.3.0-rc.5",
+  "version": "0.4.0-rc.1",
   "file": "lib/client.js",
-  "originalSha256": "6bc8a50d7032c42eca5ba2b16b73777a5cf3624fb1586ee1b98f0df95b623d53",
-  "patchedSha256": "4fdb1e6931fa285d11b192d2b336e87669a6d1e3a021e634bcebffe4594d8e82",
+  "originalSha256": "35b1769faff40b2a12f1be42a3f94adea6cab73acab75c4d29d4826da0178b32",
+  "patchedSha256": "cce7f42627f90e83cf61e50f23821f610da646a83803501f7d84ace2f043ad35",
   "replacements": [
     [
       "function ConversationPanel({renderSlot}){return renderSlot(`main.conversation`,{})}",
@@ -30,8 +30,8 @@
       "\"conversation.composer.dock\":{kind:`list`,scope:`session`},\"conversation.context.panel.footer\":{kind:`list`,scope:`session`}};"
     ],
     [
-      "(0,react_jsx_runtime.jsx)(`span`,{children:headline??t(`hero.headline`)})",
-      "(0,react_jsx_runtime.jsx)(`span`,{children:headline??globalThis.__WORKDSH_BRAND__?.hero.title??t(`hero.headline`)})"
+      "const defaultHeadline=(0,react_jsx_runtime.jsx)(`span`,{children:t(`hero.headline`)})",
+      "const defaultHeadline=(0,react_jsx_runtime.jsx)(`span`,{children:globalThis.__WORKDSH_BRAND__?.hero.title??t(`hero.headline`)})"
     ],
     [
       "headline===void 0&&(0,react_jsx_runtime.jsx)(`span`,{className:HeroShell_module_css_default.previewBadge,children:t(`hero.preview`)})",

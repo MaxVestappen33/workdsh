@@ -5,7 +5,7 @@ import type {Context} from '@deepseek-ai/cordis';
 import type {IdentityService,RuntimeBindingService} from 'workdsh-contracts';
 import type {QualityAiTools} from './ai-tools.js';
 import type {QualityAiReportTarget} from './ai-session-store.js';
-import {attachQualitySession,createQualityWorkspace,qualityWorkspacePorts,registerQualityWorkspace} from './session-workspace.js';
+import {attachQualitySession,createQualityWorkspace,qualityWorkspaceDirectory,qualityWorkspacePorts,registerQualityWorkspace,verifyAttachedSessionDirectory} from './session-workspace.js';
 import {inspectSessionCold} from './session-inspect.js';
 type RunView={recordId:string;runId:string;contentHash:string};
 export type QualityAiRunSessionRequest=RunView&{reportTarget?:QualityAiReportTarget|null};
@@ -56,7 +56,9 @@ export async function ensureQualityRunSession(ctx:Context,view:RunView,verifyRun
   const inspected=await inspect(id,signal);authorizeSession();
   if(typeof inspected.meta?.cwd!=='string'||!inspected.meta.cwd)throw Error('quality/service/workspace-conflict');
   const workspace=await registerQualityWorkspace(ports,inspected.meta.cwd,authorizeSession);
-  await attachQualitySession(workspace,id,authorizeSession);await verifyRun();authorizeSession();
+  await attachQualitySession(workspace,id,authorizeSession);
+  await verifyAttachedSessionDirectory(ports,workspace,id,authorizeSession);
+  await verifyRun();authorizeSession();
   return {recordId:view.recordId,runId:view.runId,contentHash:view.contentHash,sessionId};
  }
  const workspace=prior?.workspaceId===undefined?await createQualityWorkspace(ports,actor,view.recordId,authorizeSession,workspaceRoot):ports.registry.get(prior.workspaceId as NonNullable<SessionCreateRequest['workspaceId']>);
@@ -67,7 +69,7 @@ export async function ensureQualityRunSession(ctx:Context,view:RunView,verifyRun
  if(prior){
   const inspected=await inspect(id,signal);authorizeSession();
   if(typeof inspected.meta?.cwd!=='string'||!inspected.meta.cwd)throw Error('quality/service/workspace-conflict');
-  if(await realpath(inspected.meta.cwd)!==await realpath(workspace.path))throw Error('quality/service/workspace-conflict');
+  if(await realpath(inspected.meta.cwd)!==await realpath(qualityWorkspaceDirectory(ports,workspace)))throw Error('quality/service/workspace-conflict');
   await verifyRun();authorizeSession();
   await attachQualitySession(workspace,id,authorizeSession);
   return {recordId:view.recordId,runId:view.runId,contentHash:view.contentHash,sessionId};

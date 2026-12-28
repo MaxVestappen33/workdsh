@@ -1,16 +1,16 @@
 {
   "schemaVersion": 2,
-  "dshVersion": "0.3.0-rc.5",
+  "dshVersion": "0.4.0-rc.1",
   "sources": [
     {
       "package": "@deepseek-ai/dsh-base",
       "file": "cordis.patch.yml",
-      "sha256": "846fdee7e4847b661d906fdd6fc08c0d267bdade2826da06679a91c91ad7e3fb"
+      "sha256": "ed6e2df2ffe66a7befa0acaa053a8075334585a33088f8008da0f4d6823292a0"
     },
     {
       "package": "@deepseek-ai/dsh-web-app",
       "file": "cordis.patch.yml",
-      "sha256": "b35257903a28d7a94f44539cf0a05b4b8b8163165e52b98fab295323cb704773"
+      "sha256": "419e447aaa4751458e6f69de2e78c6279e402f5fb765fb7775e6201d0c68f6a7"
     }
   ],
   "note": "Derived from published dsh.client metadata in the locked base + Web patches. Includes dual-face services and their exact official conditions; this is not an authorization policy.",
@@ -18,7 +18,7 @@
     {
       "id": "typert",
       "package": "@deepseek-ai/dsh-typert-registry",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-base/cordis.patch.yml",
       "row": {
         "id": "typert",
@@ -34,7 +34,7 @@
     {
       "id": "typert-gateway",
       "package": "@deepseek-ai/dsh-api-gateway",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-base/cordis.patch.yml",
       "row": {
         "id": "typert-gateway",
@@ -53,7 +53,7 @@
     {
       "id": "remote-access",
       "package": "@deepseek-ai/dsh-api-remote-access",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-base/cordis.patch.yml",
       "row": {
         "id": "remote-access",
@@ -74,15 +74,15 @@
     {
       "id": "product-analytics",
       "package": "@deepseek-ai/dsh-client-product-analytics",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "product-analytics",
         "name": "@deepseek-ai/dsh-client-product-analytics",
-        "disabled": "ctx.get('profileContext')?.name !== 'desktop'",
+        "disabled": "ctx.get('profileContext')?.name !== 'desktop' && (ctx.get('profileContext')?.name !== 'web' || !ctx.get('profileContext')?.runtimeVersion)",
         "config": {
           "enabled": true,
-          "appVersion": "process.env.DSH_CLIENT_VERSION"
+          "appVersion": "ctx.get('profileContext')?.name === 'web' ? ctx.get('profileContext').runtimeVersion : process.env.DSH_CLIENT_VERSION"
         }
       },
       "client": {
@@ -96,7 +96,7 @@
     {
       "id": "session-log-download",
       "package": "@deepseek-ai/dsh-session-log-export",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "session-log-download",
@@ -105,7 +105,7 @@
       "client": {
         "inject": [
           "@deepseek-ai/dsh-client-locale",
-          "@deepseek-ai/dsh-client-ui-commands",
+          "@deepseek-ai/dsh-client-commands",
           "@deepseek-ai/dsh-client-ui-context-menu",
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-layout",
@@ -118,7 +118,7 @@
     {
       "id": "ui-file-actions",
       "package": "@deepseek-ai/dsh-client-ui-file-actions",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-file-actions",
@@ -137,7 +137,7 @@
     {
       "id": "ui-context-menu",
       "package": "@deepseek-ai/dsh-client-ui-context-menu",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-context-menu",
@@ -156,7 +156,7 @@
     {
       "id": "ui-open-in-app",
       "package": "@deepseek-ai/dsh-client-ui-open-in-app",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-open-in-app",
@@ -186,7 +186,7 @@
     {
       "id": "shared-texture",
       "package": "@deepseek-ai/dsh-shared-texture",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "shared-texture",
@@ -200,7 +200,7 @@
     {
       "id": "directory-picker",
       "package": "@deepseek-ai/dsh-host-directory-picker-auto",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "directory-picker",
@@ -218,7 +218,7 @@
     {
       "id": "session-controller",
       "package": "@deepseek-ai/dsh-api-session-controller",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "session-controller",
@@ -239,7 +239,7 @@
     {
       "id": "job-controller",
       "package": "@deepseek-ai/dsh-api-job-controller",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "job-controller",
@@ -260,7 +260,7 @@
     {
       "id": "terminal-controller",
       "package": "@deepseek-ai/dsh-api-terminal-controller",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "terminal-controller",
@@ -280,7 +280,7 @@
     {
       "id": "workspace-files",
       "package": "@deepseek-ai/dsh-api-workspace-files",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "workspace-files",
@@ -298,7 +298,7 @@
     {
       "id": "ui-settings-account",
       "package": "@deepseek-ai/dsh-client-ui-settings-account",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-account",
@@ -309,6 +309,7 @@
           "@deepseek-ai/dsh-api-remotes",
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-chat",
+          "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-layout",
           "@deepseek-ai/dsh-client-ui-settings",
           "@deepseek-ai/dsh-client-ui-theme",
@@ -321,7 +322,7 @@
     {
       "id": "ui-account-notifications",
       "package": "@deepseek-ai/dsh-client-ui-account-notifications",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-account-notifications",
@@ -340,7 +341,7 @@
     {
       "id": "workspace-controller",
       "package": "@deepseek-ai/dsh-api-workspace-controller",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "workspace-controller",
@@ -361,7 +362,7 @@
     {
       "id": "client-hmr",
       "package": "@deepseek-ai/dsh-client-hmr",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "client-hmr",
@@ -384,7 +385,7 @@
     {
       "id": "modules",
       "package": "@deepseek-ai/dsh-client-modules",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "modules",
@@ -400,7 +401,7 @@
     {
       "id": "script-realm",
       "package": "@deepseek-ai/dsh-client-script-realm",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "script-realm",
@@ -414,7 +415,7 @@
     {
       "id": "script-realm-iframe",
       "package": "@deepseek-ai/dsh-client-script-realm-iframe",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "script-realm-iframe",
@@ -431,7 +432,7 @@
     {
       "id": "connection",
       "package": "@deepseek-ai/dsh-client-connection",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "connection",
@@ -453,7 +454,7 @@
     {
       "id": "file-upload",
       "package": "@deepseek-ai/dsh-client-file-upload",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "file-upload",
@@ -471,7 +472,7 @@
     {
       "id": "api-remotes",
       "package": "@deepseek-ai/dsh-api-remotes",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "api-remotes",
@@ -489,7 +490,7 @@
     {
       "id": "cordis-client-runner",
       "package": "@deepseek-ai/dsh-cordis-client-runner",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "cordis-client-runner",
@@ -509,7 +510,7 @@
     {
       "id": "ui-theme",
       "package": "@deepseek-ai/dsh-client-ui-theme",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-theme",
@@ -532,7 +533,7 @@
     {
       "id": "locale",
       "package": "@deepseek-ai/dsh-client-locale",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "locale",
@@ -553,7 +554,7 @@
     {
       "id": "shortcuts",
       "package": "@deepseek-ai/dsh-client-shortcuts",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "shortcuts",
@@ -570,7 +571,7 @@
     {
       "id": "ui-shortcuts",
       "package": "@deepseek-ai/dsh-client-ui-shortcuts",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-shortcuts",
@@ -590,7 +591,7 @@
     {
       "id": "ui-layout",
       "package": "@deepseek-ai/dsh-client-ui-layout",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-layout",
@@ -611,7 +612,7 @@
     {
       "id": "ui-responsive",
       "package": "@deepseek-ai/dsh-client-ui-responsive",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-responsive",
@@ -628,7 +629,7 @@
     {
       "id": "ui-react",
       "package": "@deepseek-ai/dsh-client-ui-react",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-react",
@@ -643,7 +644,7 @@
     {
       "id": "ui-slots",
       "package": "@deepseek-ai/dsh-client-ui-slots",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-slots",
@@ -659,7 +660,7 @@
     {
       "id": "ui-primitives",
       "package": "@deepseek-ai/dsh-client-ui-primitives",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-primitives",
@@ -675,7 +676,7 @@
     {
       "id": "ui-dockkit",
       "package": "@deepseek-ai/dsh-client-ui-dockkit",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-dockkit",
@@ -691,7 +692,7 @@
     {
       "id": "ui-renderer",
       "package": "@deepseek-ai/dsh-client-ui-renderer",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-renderer",
@@ -709,7 +710,7 @@
     {
       "id": "ui-session",
       "package": "@deepseek-ai/dsh-client-ui-session",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-session",
@@ -728,7 +729,7 @@
     {
       "id": "ui-session-status",
       "package": "@deepseek-ai/dsh-client-ui-session-status",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-session-status",
@@ -753,7 +754,7 @@
     {
       "id": "resources",
       "package": "@deepseek-ai/dsh-client-resources",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "resources",
@@ -770,7 +771,7 @@
     {
       "id": "ui-sidebar",
       "package": "@deepseek-ai/dsh-client-ui-sidebar",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar",
@@ -793,7 +794,7 @@
     {
       "id": "ui-sidebar-right",
       "package": "@deepseek-ai/dsh-client-ui-sidebar-right",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar-right",
@@ -815,9 +816,29 @@
       "conditional": false
     },
     {
+      "id": "ui-code-viewer",
+      "package": "@deepseek-ai/dsh-client-ui-code-viewer",
+      "version": "0.4.0-rc.1",
+      "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
+      "row": {
+        "id": "ui-code-viewer",
+        "name": "@deepseek-ai/dsh-client-ui-code-viewer"
+      },
+      "client": {
+        "platform": "web",
+        "inject": [
+          "@deepseek-ai/dsh-client-ui-renderer",
+          "@deepseek-ai/dsh-client-locale",
+          "@deepseek-ai/dsh-client-shortcuts",
+          "@deepseek-ai/dsh-client-ui-theme"
+        ]
+      },
+      "conditional": false
+    },
+    {
       "id": "ui-sidebar-documentpreview",
       "package": "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar-documentpreview",
@@ -834,8 +855,7 @@
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-settings",
           "@deepseek-ai/dsh-client-ui-file-drag",
-          "@deepseek-ai/dsh-client-ui-context-menu",
-          "@deepseek-ai/dsh-client-shortcuts"
+          "@deepseek-ai/dsh-client-ui-context-menu"
         ],
         "platform": "web"
       },
@@ -844,7 +864,7 @@
     {
       "id": "ui-sidebar-browser",
       "package": "@deepseek-ai/dsh-client-ui-sidebar-browser",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar-browser",
@@ -864,7 +884,7 @@
     {
       "id": "ui-sidebar-terminal",
       "package": "@deepseek-ai/dsh-client-ui-sidebar-terminal",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar-terminal",
@@ -885,7 +905,7 @@
     {
       "id": "ui-sidebar-files",
       "package": "@deepseek-ai/dsh-client-ui-sidebar-files",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-sidebar-files",
@@ -907,7 +927,7 @@
     {
       "id": "ui-settings",
       "package": "@deepseek-ai/dsh-client-ui-settings",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings",
@@ -924,7 +944,7 @@
     {
       "id": "ui-settings-general",
       "package": "@deepseek-ai/dsh-client-ui-settings-general",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-general",
@@ -948,7 +968,7 @@
     {
       "id": "device-hub",
       "package": "@deepseek-ai/dsh-device-hub",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "device-hub",
@@ -968,7 +988,7 @@
     {
       "id": "ui-device-info",
       "package": "@deepseek-ai/dsh-client-ui-device-info",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-device-info",
@@ -982,7 +1002,7 @@
     {
       "id": "remote-connection",
       "package": "@deepseek-ai/dsh-client-remote-connection",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "remote-connection",
@@ -1004,7 +1024,7 @@
     {
       "id": "ui-settings-models",
       "package": "@deepseek-ai/dsh-client-ui-settings-models",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-models",
@@ -1023,7 +1043,7 @@
     {
       "id": "ui-plugin-manager",
       "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-plugin-manager",
@@ -1035,9 +1055,11 @@
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-modules",
           "@deepseek-ai/dsh-client-ui-conversation",
-          "@deepseek-ai/dsh-client-ui-input-trigger",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-ui-layout",
-          "@deepseek-ai/dsh-client-ui-sidebar"
+          "@deepseek-ai/dsh-client-ui-responsive",
+          "@deepseek-ai/dsh-client-ui-sidebar",
+          "@deepseek-ai/dsh-client-ui-theme"
         ],
         "platform": "web"
       },
@@ -1046,7 +1068,7 @@
     {
       "id": "ui-connector-account",
       "package": "@deepseek-ai/dsh-client-ui-connector-account",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-connector-account",
@@ -1066,7 +1088,7 @@
     {
       "id": "ui-conversation",
       "package": "@deepseek-ai/dsh-client-ui-conversation",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-conversation",
@@ -1075,7 +1097,9 @@
       "client": {
         "inject": [
           "@deepseek-ai/dsh-api-session-controller",
+          "@deepseek-ai/dsh-client-commands",
           "@deepseek-ai/dsh-client-file-upload",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-layout",
           "@deepseek-ai/dsh-client-ui-renderer",
@@ -1093,7 +1117,7 @@
     {
       "id": "ui-approval",
       "package": "@deepseek-ai/dsh-client-ui-approval",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-approval",
@@ -1115,7 +1139,7 @@
     {
       "id": "message-quotes",
       "package": "@deepseek-ai/dsh-message-quotes",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "message-quotes",
@@ -1136,7 +1160,7 @@
     {
       "id": "ui-chat",
       "package": "@deepseek-ai/dsh-client-ui-chat",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-chat",
@@ -1149,7 +1173,7 @@
           "@deepseek-ai/dsh-client-connection",
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-conversation",
-          "@deepseek-ai/dsh-client-ui-input-trigger",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-ui-layout",
           "@deepseek-ai/dsh-client-ui-renderer",
           "@deepseek-ai/dsh-client-ui-session",
@@ -1166,7 +1190,7 @@
     {
       "id": "ui-brand-official",
       "package": "@deepseek-ai/dsh-client-ui-brand-official",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-brand-official",
@@ -1186,7 +1210,7 @@
     {
       "id": "ui-attachment",
       "package": "@deepseek-ai/dsh-client-ui-attachment",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-attachment",
@@ -1210,7 +1234,7 @@
     {
       "id": "ui-file-drag",
       "package": "@deepseek-ai/dsh-client-ui-file-drag",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-file-drag",
@@ -1227,7 +1251,7 @@
     {
       "id": "ui-tool",
       "package": "@deepseek-ai/dsh-client-ui-tool",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-tool",
@@ -1248,7 +1272,7 @@
     {
       "id": "ui-cordis",
       "package": "@deepseek-ai/dsh-client-ui-cordis",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-cordis",
@@ -1272,7 +1296,7 @@
     {
       "id": "ui-deliverables",
       "package": "@deepseek-ai/dsh-client-ui-deliverables",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-deliverables",
@@ -1298,7 +1322,7 @@
     {
       "id": "client-ui-action-cards",
       "package": "@deepseek-ai/dsh-client-ui-action-cards",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "client-ui-action-cards",
@@ -1320,7 +1344,7 @@
     {
       "id": "client-ui-creation-recommendations",
       "package": "@deepseek-ai/dsh-client-ui-creation-recommendations",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "client-ui-creation-recommendations",
@@ -1338,7 +1362,7 @@
     {
       "id": "client-ui-plugin-recommendations",
       "package": "@deepseek-ai/dsh-client-ui-plugin-recommendations",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "client-ui-plugin-recommendations",
@@ -1348,6 +1372,7 @@
         "platform": "web",
         "inject": [
           "@deepseek-ai/dsh-api-remotes",
+          "@deepseek-ai/dsh-client-connection",
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-plugin-manager",
           "@deepseek-ai/dsh-client-ui-action-cards"
@@ -1358,7 +1383,7 @@
     {
       "id": "ui-workspace",
       "package": "@deepseek-ai/dsh-client-ui-workspace",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-workspace",
@@ -1388,7 +1413,7 @@
     {
       "id": "ui-directory-picker-browse",
       "package": "@deepseek-ai/dsh-client-ui-directory-picker-browse",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-directory-picker-browse",
@@ -1408,7 +1433,7 @@
     {
       "id": "ui-directory-picker-native",
       "package": "@deepseek-ai/dsh-client-ui-directory-picker-native",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-directory-picker-native",
@@ -1424,24 +1449,18 @@
       "conditional": false
     },
     {
-      "id": "ui-workflow-run",
-      "package": "@deepseek-ai/dsh-client-ui-workflow-run",
-      "version": "0.3.0-rc.5",
+      "id": "input-trigger",
+      "package": "@deepseek-ai/dsh-client-input-trigger",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
-        "id": "ui-workflow-run",
-        "name": "@deepseek-ai/dsh-client-ui-workflow-run"
+        "id": "input-trigger",
+        "name": "@deepseek-ai/dsh-client-input-trigger"
       },
       "client": {
         "inject": [
           "@deepseek-ai/dsh-api-session-controller",
-          "@deepseek-ai/dsh-client-locale",
-          "@deepseek-ai/dsh-client-ui-chat",
-          "@deepseek-ai/dsh-client-ui-conversation",
-          "@deepseek-ai/dsh-client-ui-renderer",
-          "@deepseek-ai/dsh-client-ui-session",
-          "@deepseek-ai/dsh-client-ui-session-status",
-          "@deepseek-ai/dsh-client-ui-workspace"
+          "@deepseek-ai/dsh-client-locale"
         ],
         "platform": "web"
       },
@@ -1450,7 +1469,7 @@
     {
       "id": "ui-input-trigger",
       "package": "@deepseek-ai/dsh-client-ui-input-trigger",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-input-trigger",
@@ -1459,6 +1478,7 @@
       "client": {
         "inject": [
           "@deepseek-ai/dsh-api-session-controller",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-renderer"
@@ -1468,9 +1488,23 @@
       "conditional": false
     },
     {
+      "id": "client-commands",
+      "package": "@deepseek-ai/dsh-client-commands",
+      "version": "0.4.0-rc.1",
+      "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
+      "row": {
+        "id": "client-commands",
+        "name": "@deepseek-ai/dsh-client-commands"
+      },
+      "client": {
+        "platform": "web"
+      },
+      "conditional": false
+    },
+    {
       "id": "ui-commands",
       "package": "@deepseek-ai/dsh-client-ui-commands",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-commands",
@@ -1480,8 +1514,11 @@
         "inject": [
           "@deepseek-ai/dsh-api-remotes",
           "@deepseek-ai/dsh-client-locale",
-          "@deepseek-ai/dsh-client-ui-input-trigger",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-ui-conversation"
+        ],
+        "external": [
+          "@deepseek-ai/dsh-client-commands/client"
         ],
         "platform": "web"
       },
@@ -1490,7 +1527,7 @@
     {
       "id": "ui-skill",
       "package": "@deepseek-ai/dsh-client-ui-skill",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-skill",
@@ -1503,7 +1540,7 @@
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-renderer",
           "@deepseek-ai/dsh-client-ui-tool",
-          "@deepseek-ai/dsh-client-ui-input-trigger",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-api-remotes",
           "@deepseek-ai/dsh-client-ui-sidebar-right"
         ],
@@ -1514,7 +1551,7 @@
     {
       "id": "ui-agent-team",
       "package": "@deepseek-ai/dsh-client-ui-agent-team",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-agent-team",
@@ -1537,7 +1574,7 @@
     {
       "id": "ui-subagent",
       "package": "@deepseek-ai/dsh-client-ui-subagent",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-subagent",
@@ -1564,7 +1601,7 @@
     {
       "id": "ui-reference",
       "package": "@deepseek-ai/dsh-client-ui-reference",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-reference",
@@ -1578,7 +1615,7 @@
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-renderer",
-          "@deepseek-ai/dsh-client-ui-input-trigger",
+          "@deepseek-ai/dsh-client-input-trigger",
           "@deepseek-ai/dsh-client-ui-sidebar-right",
           "@deepseek-ai/dsh-client-ui-context-menu"
         ],
@@ -1589,7 +1626,7 @@
     {
       "id": "ui-secret-mask",
       "package": "@deepseek-ai/dsh-client-ui-secret-mask",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-secret-mask",
@@ -1608,7 +1645,7 @@
     {
       "id": "ui-jobs",
       "package": "@deepseek-ai/dsh-client-ui-jobs",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-jobs",
@@ -1628,7 +1665,7 @@
     {
       "id": "ui-schedule",
       "package": "@deepseek-ai/dsh-client-ui-schedule",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-schedule",
@@ -1656,7 +1693,7 @@
     {
       "id": "ui-session-panel",
       "package": "@deepseek-ai/dsh-client-ui-session-panel",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-session-panel",
@@ -1680,7 +1717,7 @@
     {
       "id": "ui-goal",
       "package": "@deepseek-ai/dsh-client-ui-goal",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-goal",
@@ -1703,7 +1740,7 @@
     {
       "id": "ui-message-feedback",
       "package": "@deepseek-ai/dsh-client-ui-message-feedback",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-message-feedback",
@@ -1716,7 +1753,7 @@
           "@deepseek-ai/dsh-client-locale",
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-client-ui-renderer",
-          "@deepseek-ai/dsh-client-ui-commands"
+          "@deepseek-ai/dsh-client-commands"
         ],
         "platform": "web"
       },
@@ -1725,7 +1762,7 @@
     {
       "id": "ui-model-selection",
       "package": "@deepseek-ai/dsh-client-ui-model-selection",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-model-selection",
@@ -1735,7 +1772,7 @@
         "inject": [
           "@deepseek-ai/dsh-api-session-controller",
           "@deepseek-ai/dsh-client-locale",
-          "@deepseek-ai/dsh-client-ui-commands",
+          "@deepseek-ai/dsh-client-commands",
           "@deepseek-ai/dsh-api-remotes",
           "@deepseek-ai/dsh-client-ui-responsive"
         ],
@@ -1746,7 +1783,7 @@
     {
       "id": "ui-permission",
       "package": "@deepseek-ai/dsh-client-ui-permission-presets",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-permission",
@@ -1757,7 +1794,7 @@
           "@deepseek-ai/dsh-api-session-controller",
           "@deepseek-ai/dsh-client-connection",
           "@deepseek-ai/dsh-client-locale",
-          "@deepseek-ai/dsh-client-ui-commands",
+          "@deepseek-ai/dsh-client-commands",
           "@deepseek-ai/dsh-client-ui-conversation",
           "@deepseek-ai/dsh-api-remotes",
           "@deepseek-ai/dsh-client-ui-settings"
@@ -1769,7 +1806,7 @@
     {
       "id": "ui-agent-preset",
       "package": "@deepseek-ai/dsh-client-ui-agent-preset",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-agent-preset",
@@ -1794,7 +1831,7 @@
     {
       "id": "entry-customization",
       "package": "@deepseek-ai/dsh-client-ui-entry-customization",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "entry-customization",
@@ -1813,7 +1850,7 @@
     {
       "id": "ui-settings-session-log",
       "package": "@deepseek-ai/dsh-client-ui-settings-session-log",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-session-log",
@@ -1832,7 +1869,7 @@
     {
       "id": "deepseek-chat-import",
       "package": "@deepseek-ai/dsh-deepseek-chat-import",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "deepseek-chat-import",
@@ -1859,7 +1896,7 @@
     {
       "id": "ui-settings-shell",
       "package": "@deepseek-ai/dsh-client-ui-settings-shell",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-shell",
@@ -1878,7 +1915,7 @@
     {
       "id": "ui-settings-agent-loop",
       "package": "@deepseek-ai/dsh-client-ui-settings-agent-loop",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-agent-loop",
@@ -1897,7 +1934,7 @@
     {
       "id": "ui-settings-subagent",
       "package": "@deepseek-ai/dsh-client-ui-settings-subagent",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-subagent",
@@ -1917,7 +1954,7 @@
     {
       "id": "ui-settings-web-search",
       "package": "@deepseek-ai/dsh-client-ui-settings-web-search",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-settings-web-search",
@@ -1937,7 +1974,7 @@
     {
       "id": "ui-plan",
       "package": "@deepseek-ai/dsh-client-ui-plan",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-plan",
@@ -1961,7 +1998,7 @@
     {
       "id": "ui-user-questions",
       "package": "@deepseek-ai/dsh-client-ui-user-questions",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-user-questions",
@@ -1984,7 +2021,7 @@
     {
       "id": "ui-trajectory",
       "package": "@deepseek-ai/dsh-client-ui-trajectory",
-      "version": "0.3.0-rc.5",
+      "version": "0.4.0-rc.1",
       "source": "@deepseek-ai/dsh-web-app/cordis.patch.yml",
       "row": {
         "id": "ui-trajectory",

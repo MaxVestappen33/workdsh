@@ -205,10 +205,45 @@ export function sessionFactsReader(ctx: HostContext): SessionFactsReader {
   }
 }
 
+/**
+ * DSH 0.4.0 moved a Workspace's directory from the registry entity to its
+ * default environment. Keep the rest of this plugin on the 0.3-style
+ * `workspace.path` view by deriving the canonical main directory.
+ */
+export function presentWorkspaceRegistry(raw: RegistryLike): RegistryLike {
+  const environments = (raw as unknown as { environments?: { mainDirectory?(id: string): string } }).environments
+  if (typeof environments?.mainDirectory !== 'function') return raw
+  const decorate = (workspace: WorkspaceLike): WorkspaceLike => {
+    if (typeof (workspace as unknown as { path?: unknown }).path === 'string') return workspace
+    const environmentId = (workspace as unknown as { defaultEnvironmentId?: string }).defaultEnvironmentId
+    const path = environmentId === undefined ? undefined : environments.mainDirectory!(environmentId)
+    if (typeof path !== 'string') throw new TransferError(ERR.unavailable, '工作区主目录信息不可用，请稍后重试。')
+    return new Proxy(workspace, {
+      get(target, property, receiver) {
+        if (property === 'path') return path
+        const value = Reflect.get(target, property, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
+  return new Proxy(raw, {
+    get(target, property, receiver) {
+      if (property === 'get') return (id: string) => { const found = target.get(id); return found === undefined ? undefined : decorate(found) }
+      if (property === 'list') return () => target.list().map(decorate)
+      if (property === 'resolveByPath') return async (path: string) => { const found = await target.resolveByPath(path); return found === undefined ? undefined : decorate(found) }
+      if (property === 'create') return async (path: string, title?: string) => decorate(await target.create(path, title))
+      const value = Reflect.get(target, property, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+
 /** 装配本插件需要的服务；persistence / registry / identity 为必需。 */
 export function services(ctx: HostContext): Services {
   const persistence = ctx.get('sessionPersistence') as PersistenceLike | undefined
-  const registry = ctx.get('workspaceRegistry') as RegistryLike | undefined
+  const rawRegistry = ctx.get('workspaceRegistry') as RegistryLike | undefined
+  const registry = rawRegistry === undefined ? undefined : presentWorkspaceRegistry(rawRegistry)
   const identity = ctx.get('workdshIdentity') as IdentityLike | undefined
   if (persistence === undefined || registry === undefined || identity === undefined) {
     throw new TransferError(ERR.unavailable, '会话服务尚未就绪，请稍后重试。')

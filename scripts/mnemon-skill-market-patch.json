@@ -1,6 +1,6 @@
 {
   "package": "dsh-mnemon-source-skills",
-  "version": "0.6.3",
+  "version": "0.6.5",
   "file": "lib/client.js",
   "originalSha256": "a7f456ec97cb3b6b11f37240318b3076e4d981484e486ef897a1c669f84fd0e1",
   "patchedSha256": "3088bdf3cc8691a50d28333507fda1bdd93ee27e8ebedeae880bc235c278c3e8",

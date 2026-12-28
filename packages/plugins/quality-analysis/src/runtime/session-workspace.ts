@@ -12,15 +12,20 @@ type SessionId=NonNullable<SessionCreateRequest['sessionId']>;
  * consumer interfaces. Their registry remains the only membership owner. */
 export interface QualityNativeWorkspace {
  readonly id:WorkspaceId;
- readonly path:string;
+ /** 0.4.0 renamed the default directory owner to the workspace's default environment. */
+ readonly defaultEnvironmentId:string;
  readonly sessionIds:readonly SessionId[];
  setTitle(title:string):Promise<void>;
  attachSession(sessionId:SessionId):Promise<void>;
+ getSessionHeaders?():readonly {id:unknown;cwd?:string}[];
+ detachSession?(sessionId:SessionId):Promise<void>;
 }
 export interface QualityWorkspacePorts {
  controller:{create(request:{path:string}):Promise<{workspace:{workspaceId:WorkspaceId;path:string};created:boolean}>};
- registry:{get(id:WorkspaceId):QualityNativeWorkspace|undefined};
+ registry:{get(id:WorkspaceId):QualityNativeWorkspace|undefined;environments:{mainDirectory(environmentId:string):string}};
 }
+/** The canonical main directory of a Workspace's default environment (DSH 0.4.0 workspace model). */
+export function qualityWorkspaceDirectory(ports:QualityWorkspacePorts,workspace:QualityNativeWorkspace){return ports.registry.environments.mainDirectory(workspace.defaultEnvironmentId);}
 export function qualityWorkspacePorts(ctx:Context):QualityWorkspacePorts {
  const controller=ctx.get('workspaceController') as QualityWorkspacePorts['controller']|undefined;
  const registry=ctx.get('workspaceRegistry') as QualityWorkspacePorts['registry']|undefined;
@@ -34,7 +39,7 @@ export async function registerQualityWorkspace(ports:QualityWorkspacePorts,path:
  authorize();if(!isAbsolute(path))throw Error('quality/service/workspace-conflict');
  const receipt=await ports.controller.create({path});authorize();
  const workspace=ports.registry.get(receipt.workspace.workspaceId);
- if(!workspace||workspace.path!==receipt.workspace.path)throw Error('quality/service/workspace-conflict');
+ if(!workspace||qualityWorkspaceDirectory(ports,workspace)!==receipt.workspace.path)throw Error('quality/service/workspace-conflict');
  if(receipt.created){await workspace.setTitle('质量分析');authorize();}
  return workspace;
 }
@@ -61,4 +66,21 @@ export async function createQualityWorkspace(ports:QualityWorkspacePorts,actor:A
 export async function attachQualitySession(workspace:QualityNativeWorkspace,sessionId:SessionId,authorize:()=>void){
  authorize();await workspace.attachSession(sessionId);authorize();
  if(!workspace.sessionIds.includes(sessionId))throw Error('quality/service/workspace-conflict');
+}
+
+/** DSH 0.4.0 no longer compares a Session header cwd with the Workspace main
+ * directory during attachSession. Legacy repair still refuses to adopt a
+ * Session whose persisted header directory differs from the Workspace we
+ * created, detaching it again before reporting the conflict. */
+export async function verifyAttachedSessionDirectory(ports:QualityWorkspacePorts,workspace:QualityNativeWorkspace,sessionId:SessionId,authorize:()=>void){
+ authorize();
+ const headers=workspace.getSessionHeaders?.();
+ if(!headers)return;
+ const header=headers.find(entry=>String(entry.id)===String(sessionId));
+ const directory=qualityWorkspaceDirectory(ports,workspace);
+ if(!header||typeof header.cwd!=='string'||await realpath(header.cwd)!==await realpath(directory)){
+  if(workspace.detachSession)await workspace.detachSession(sessionId);
+  throw Error('quality/service/cannot-attach-workspace-directory');
+ }
+ authorize();
 }

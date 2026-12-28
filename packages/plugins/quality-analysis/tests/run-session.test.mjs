@@ -29,8 +29,8 @@ async function fixture(t,kind='personal'){
  const actor={principalId:'member',organizationId:'org',resolvedBy:'identity'};
  const services={workdshIdentity:{resolve:async()=>actor,profile:()=>({principalId:principal,resolvedBy:'identity',organization:{id:'org',kind}}),membership:()=>({state:'active'})},workdshAccess:{sessionOwner:id=>owners.get(id),bindSession:async(actor,{sessionId,workspaceId})=>{const owner={ownerPrincipalId:actor.principalId,organizationId:actor.organizationId,...workspaceId?{workspaceId}:{}};const prior=owners.get(sessionId);if(prior){assert.deepEqual(prior,owner);return prior;}owners.set(sessionId,owner);return owner;}},
  workspaceRegistry:native.workspaceRegistry,
- workspaceController:{async create({path}){const prior=native.workspaceRegistry.list().find(w=>w.path===path),workspace=await native.workspaceRegistry.create(path);return {workspace:{workspaceId:workspace.id,path:workspace.path},created:!prior};}},
- sessionController:{async create({sessionId,workspaceId}){creates++;const workspace=native.workspaceRegistry.get(workspaceId);assert.ok(workspace,'native creation requires a real registered Workspace');const prior=sessions.get(sessionId);if(prior)assert.equal(prior.meta.cwd,workspace.path,'native Session immutable cwd');else sessions.set(sessionId,{meta:{id:sessionId,cwd:workspace.path},events:[]});await workspace.attachSession(sessionId);return {sessionId};},async inspect(sessionId){const value=sessions.get(sessionId);if(!value)throw Error('fixture/session-not-found');return structuredClone(value);}}};
+ workspaceController:{async create({path}){const main=w=>native.workspaceRegistry.environments.mainDirectory(w.defaultEnvironmentId);const prior=native.workspaceRegistry.list().find(w=>main(w)===path),workspace=await native.workspaceRegistry.create(path);return {workspace:{workspaceId:workspace.id,path:main(workspace)},created:!prior};}},
+ sessionController:{async create({sessionId,workspaceId}){creates++;const workspace=native.workspaceRegistry.get(workspaceId);assert.ok(workspace,'native creation requires a real registered Workspace');const dir=native.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId);const prior=sessions.get(sessionId);if(prior)assert.equal(prior.meta.cwd,dir,'native Session immutable cwd');else sessions.set(sessionId,{meta:{id:sessionId,cwd:dir},events:[]});await workspace.attachSession(sessionId);return {sessionId};},async inspect(sessionId){const value=sessions.get(sessionId);if(!value)throw Error('fixture/session-not-found');return structuredClone(value);}}};
  const ctx={get:key=>services[key],fiber:{assertActive(){}}};roots.set(ctx,root);
  return {ctx,native,root,actor,services,owners,sessions,creates:()=>creates,switchAccount:()=>{principal='other';}};
 }
@@ -65,7 +65,7 @@ test('Host directory relocation preserves the owned Session header and history w
  const session=f.sessions.get(first.sessionId),workspace=f.native.workspaceRegistry.get(f.owners.get(first.sessionId).workspaceId);
  session.events=[{type:'assistant/message',text:'原生对话历史'}];
  const before=structuredClone(session),moved=join(f.root,'relocated-business-directory');
- await rename(workspace.path,moved);await symlink(moved,workspace.path,'dir');
+ const dir=f.native.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId);await rename(dir,moved);await symlink(moved,dir,'dir');
  f.services.sessionController.create=async()=>{throw Error('must not recreate an existing native Session');};
  const reopened=await ensure(f.ctx,view,async()=>{});
  assert.deepEqual(reopened,first);assert.deepEqual(f.sessions.get(first.sessionId),before);
@@ -125,7 +125,7 @@ test('older owned Session gains native membership in its original cwd, without r
  const first=await ensure(f.ctx,view,async()=>{}),second=await ensure(f.ctx,view,async()=>{});
  assert.equal(first.sessionId,sessionId);assert.deepEqual(second,first);assert.equal(f.creates(),0);
  assert.deepEqual(f.sessions.get(sessionId),{meta:{id:sessionId,cwd},events});assert.deepEqual(f.owners.get(sessionId),owner);
- const workspace=f.native.workspaceRegistry.list().find(workspace=>workspace.path===cwd);assert.deepEqual(workspace.sessionIds,[sessionId]);
+ const workspace=f.native.workspaceRegistry.list().find(workspace=>f.native.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)===cwd);assert.deepEqual(workspace.sessionIds,[sessionId]);
 });
 
 test('legacy repair cannot attach a foreign owned Session, misrepresent its cwd, or run after identity revocation',async t=>{
@@ -135,7 +135,7 @@ test('legacy repair cannot attach a foreign owned Session, misrepresent its cwd,
  await assert.rejects(ensure(f.ctx,view,async()=>{}),/access-denied/);assert.equal(f.native.workspaceRegistry.list().length,0);
  f.owners.set(sessionId,{organizationId:'org',ownerPrincipalId:'member'});
  f.services.sessionController.inspect=async()=>({meta:{cwd:wrong}});
- await assert.rejects(ensure(f.ctx,view,async()=>{}),/cannot attach/);assert.equal(f.native.workspaceRegistry.list().some(workspace=>workspace.sessionIds.includes(sessionId)),false);
+ await assert.rejects(ensure(f.ctx,view,async()=>{}),/cannot-attach-workspace-directory/);assert.equal(f.native.workspaceRegistry.list().some(workspace=>workspace.sessionIds.includes(sessionId)),false);
  f.services.sessionController.inspect=async()=>{f.switchAccount();return {meta:{cwd}};};
  await assert.rejects(ensure(f.ctx,view,async()=>{}),/access-denied/);assert.equal(f.creates(),0);
 });
