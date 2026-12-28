@@ -24,6 +24,11 @@ declare module '@deepseek-ai/dsh-session-log-export' {
   export const SESSION_LOG_FILENAME: string
 
   export function sessionLogExportDeps(ctx: unknown): SessionLogExportDeps
+  export function flushLiveSessionLog(
+    deps: Pick<SessionLogExportDeps, 'sessions'>,
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<void>
   export function readSessionLogText(
     persistence: unknown,
     id: string,

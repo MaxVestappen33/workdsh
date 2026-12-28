@@ -31,6 +31,18 @@ interface SessionState {
 }
 
 const safeSegment = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, '_')
+const safeVersion = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, '_')
+
+/** 会话日志下载文件名：警务助手会话日志-<版本号>-<会话ID>.zip，会话ID去掉 `session-` 前缀。 */
+export function sessionLogDownloadFileName(version: string, sessionId: string): string {
+  const id = sessionId.replace(/^session-/, '')
+  return `警务助手会话日志-${safeVersion(version || 'dev')}-${safeSegment(id)}.zip`
+}
+
+/** RFC 5987 编码：Content-Disposition 头只允许 ASCII，中文文件名走 filename*。 */
+function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+}
 
 /** 读取官方导出包的版本号；读不到就用 null，不影响导出。 */
 function officialVersion(): string | null {
@@ -86,7 +98,9 @@ async function handle(ctx: HostContext, request: Request): Promise<Response> {
     if (resolved.sessionQuery === undefined || resolved.sessionPersistence === undefined || resolved.attachments === undefined) {
       throw new Error('missing session-query, session-persistence, or attachments service')
     }
-    const content = await loaded.readSessionLogText(resolved.sessionPersistence, sessionId)
+    // 与官方下载路由一致：先 flush 活跃会话，避免刚产生的事件还没落到磁盘。
+    await loaded.flushLiveSessionLog(resolved, sessionId, request.signal)
+    const content = await loaded.readSessionLogText(resolved.sessionPersistence, sessionId, request.signal)
     if (content === undefined) throw new Error(`session "${sessionId}" has no stored log`)
     official = loaded
     deps = resolved
@@ -98,10 +112,12 @@ async function handle(ctx: HostContext, request: Request): Promise<Response> {
     rootContent = undefined
   }
 
-  const filename = `workdsh-diagnostics-${safeSegment(process.env.WORKDSH_APP_VERSION ?? 'dev')}-${safeSegment(sessionId)}.zip`
+  const version = process.env.WORKDSH_APP_VERSION ?? 'dev'
+  const filename = sessionLogDownloadFileName(version, sessionId)
+  const fallback = `police-assistant-session-log-${safeVersion(version)}-${safeSegment(sessionId.replace(/^session-/, ''))}.zip`
   const headers = {
     'content-type': 'application/zip',
-    'content-disposition': `attachment; filename="${filename}"`,
+    'content-disposition': `attachment; filename="${fallback}"; filename*=UTF-8''${encodeRfc5987(filename)}`,
     'cache-control': 'no-store',
   }
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers })

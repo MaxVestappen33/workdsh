@@ -55,7 +55,8 @@ function syncNav(): void {
   const official = cell?.previousElementSibling;
   if (!cell || !(official instanceof HTMLElement)) return;
   // 前一行不是官方模型页时保持原样，避免误隐藏其他设置分区。
-  if (!OFFICIAL_MODELS_LABELS.has(official.querySelector('span')?.textContent?.trim() ?? '')) return;
+  // 0.4.0 起导航按钮内先渲染空的图标 span、再渲染文案 span，不能取第一个 span。
+  if (!OFFICIAL_MODELS_LABELS.has(official.textContent?.trim() ?? '')) return;
 
   if (replacedCell !== official) {
     replacedCell = official;

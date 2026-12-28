@@ -53,10 +53,10 @@ export function DiagnosticsExportButton({ sessionId }: DiagnosticsExportButtonPr
   }, [sessionId])
 
   return (
-    <Tooltip label={error ?? '下载诊断包'} side="bottom">
+    <Tooltip label={error ?? '下载会话日志'} side="bottom">
       <Button
         size="sm"
-        aria-label={error ?? '下载诊断包'}
+        aria-label={error ?? '下载会话日志'}
         onClick={() => void exportDiagnostics()}
         style={{ width: 28, padding: 0, color: 'var(--dsw-alias-label-secondary)' }}
       >

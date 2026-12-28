@@ -61,3 +61,15 @@
 # （__WORKDSH_PROJECTS_SIDEBAR__ / __WORKDSH_WORKBENCHES_SIDEBAR__，默认 false）。
 # 两个入口的 main 面板仍然注册，项目任务会话、工作台业务页等程序化打开链路不受影响。
 # 恢复侧栏入口：以 WORKDSH_SIDEBAR_PROJECTS=1 / WORKDSH_SIDEBAR_WORKBENCHES=1 重新构建插件包并重新打包。
+# WorkDSH 定制：默认关闭「在使用官方模型 API 时上传 Session Log」。
+# 官方 dsh-session-log-deepseek 的 enabled 默认 true；置为 false 后不再随官方 DeepSeek 请求携带 dsh_session_log。
+# 通用设置里的「数据管理」分组同时由 bundle 客户端 OfficialEntriesHidden 视觉隐藏。
+- id: session-log-deepseek
+  name: "@deepseek-ai/dsh-session-log-deepseek"
+  config:
+    enabled: false
+# WorkDSH 定制：停用 dsh-mnemon 的「技能管理」Source，隐藏记忆系统顶部的「技能管理」页签。
+# 该 Source 只负责技能管理/自进化界面与本地记录，不向模型注入技能（技能仍走 DSH 自带 skill 工具）；
+# WorkDSH 自有「专家 · 技能 · 连接器」里的技能管理不受影响。恢复：删除下面两行。
+- id: mnemon-source-skills
+  disabled: true

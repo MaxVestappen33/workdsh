@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client';
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client';
 import type {} from '@deepseek-ai/dsh-client-ui-session/client';
@@ -18,6 +19,7 @@ import { DiagnosticsMark } from '../components/Brand.js';
 import { DiagnosticsPanel, type Inventory } from '../components/DiagnosticsPanel.js';
 import { NavigationLocation } from '../components/NavigationLocation.js';
 import { OfficialEntriesHidden } from '../components/OfficialEntriesHidden.js';
+import { PLUGIN_SETTINGS_LABEL, PluginSettingsRedirect, installPluginPageOpener } from '../components/FeatureSettingsPanel.js';
 import { AgentBrowserPage, agentBrowserKind, readAgentBrowserFrame } from '../components/AgentBrowserPage.js';
 
 declare module '@deepseek-ai/cordis' {
@@ -50,6 +52,18 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'workdsh-official-entries-hidden',
   }, OfficialEntriesHidden));
+  // 侧栏「插件」入口隐藏后，在设置导航末尾保留单个「插件设置」入口；
+  // 选中后直接打开官方插件页，再在插件页内切换具体插件配置（自动电脑操作、会话标题等）。
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'workdsh-plugin-settings',
+    label: PLUGIN_SETTINGS_LABEL,
+    order: 100,
+  }, PluginSettingsRedirect as never));
+  ctx.inject(['pluginNavigation'], scope => {
+    installPluginPageOpener(() => scope.pluginNavigation.openList());
+    scope.effect(() => () => installPluginPageOpener(undefined), 'workdsh.plugin-settings.opener');
+  });
   // SkillHub keeps the plaza as a third-party overlay that positions itself
   // against the conversation. Its sidebar row duplicates the account-menu
   // entry that opens that same overlay, so hide the row and keep the overlay.

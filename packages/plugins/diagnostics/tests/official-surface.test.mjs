@@ -31,6 +31,7 @@ test('官方导出依赖的模块导出仍然存在且签名未变', async () =>
   assert.equal(typeof mod.sessionLogExportDeps, 'function');
   assert.equal(typeof mod.sessionLogZipEntries, 'function');
   assert.equal(typeof mod.readSessionLogText, 'function');
+  assert.equal(typeof mod.flushLiveSessionLog, 'function');
   assert.equal(typeof mod.sessionLogZipFilename, 'function');
   assert.equal(mod.sessionLogExportDeps.length, 1);
   assert.equal(mod.sessionLogZipEntries.length, 5);
