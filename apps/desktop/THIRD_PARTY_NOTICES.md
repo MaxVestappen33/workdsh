@@ -16,10 +16,10 @@ The Desktop Profile bundles three separate third-party plugins:
 - [`@cocofhu/skillhub`](https://www.npmjs.com/package/@cocofhu/skillhub)
   version 0.2.16 for SkillHub integration. Source and MIT license:
   <https://github.com/cocofhu/skillhub>.
-- [`dshmarket`](https://www.npmjs.com/package/dshmarket) version 1.66.8 for
+- [`dshmarket`](https://www.npmjs.com/package/dshmarket) version 1.89.1 for
   DSH community plugin discovery. Source and MIT license:
   <https://github.com/dsh-market/dsh-market>.
-- [`dsh-mnemon`](https://www.npmjs.com/package/dsh-mnemon) version 0.5.57 as the
+- [`dsh-mnemon`](https://www.npmjs.com/package/dsh-mnemon) version 1.0.8 as the
   built-in memory and skill-evolution bundle. Source and MIT license:
   <https://github.com/omdsh-dev/dsh-mnemon>.
 

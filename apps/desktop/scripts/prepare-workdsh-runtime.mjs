@@ -10,6 +10,7 @@ import { BUILTIN_BUNDLE_ENTRIES, BUILTIN_BUNDLES, CATALOG_PACKAGES, ENTERPRISE_P
 import { composeProfilePatches, verifyDefaultComposition, verifyDefaultProfile, verifyInstalledDshVersions, verifyOfficialWebPackages, verifyPackageDshReferences, verifyProfileRelease, verifyReleaseArchives } from './verify-profile-release.mjs'
 import { runtimeArchitecture, runtimeArchitectureYaml, isCrossTarget } from './runtime-architecture.mjs'
 import { ensureMnemonSkillMarket, verifyMnemonSkillMarket } from '../../../scripts/mnemon-skill-market-patch.mjs'
+import { generateClientSkillsBaseline } from '../../../scripts/generate-client-skills-baseline.mjs'
 const architecture = runtimeArchitecture()
 // 交叉构建（例如在 macOS 上产出 linux-arm64）无法用宿主 Node 加载目标平台的
 // Profile 原生依赖，因此这些执行型校验留到目标机上完成，只保留静态校验。
@@ -24,7 +25,7 @@ if (!existsSync(manifestFile)) throw new Error('Pack built current WorkDSH sourc
 const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
 verifyProfileRelease(manifest, DSH_VERSION, RELEASE_PACKAGES)
 verifyReleaseArchives(manifest, release)
-const marker = JSON.stringify({ harness: DSH_VERSION, pnpm: OFFICIAL_PNPM_VERSION, layout: 'workbench-platform-external-enterprise-v7', architecture, release: manifest })
+const marker = JSON.stringify({ harness: DSH_VERSION, pnpm: OFFICIAL_PNPM_VERSION, layout: 'workbench-platform-external-enterprise-v7', clientSkillsBaseline: 1, architecture, release: manifest })
 const markerPath = join(profile, '.workdsh-desktop-release.json')
 const defaultBundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', ...PRODUCT_PACKAGES, ...Object.keys(CATALOG_PACKAGES), ...Object.keys(BUILTIN_BUNDLES)]
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -113,6 +114,7 @@ try {
   if (prepared) {
     await ensureMnemonSkillMarket(profile)
     await verifyInstalled()
+    if (!existsSync(join(profile, 'workdsh-client-skills.json'))) throw new Error('Client skills baseline is missing from the reused runtime')
   }
 } catch { prepared = false }
 if (!prepared) {
@@ -168,6 +170,8 @@ if (!prepared) {
     writeFileSync(join(profile, 'cordis.patch.yml'), composeProfilePatches(patches))
     await ensureMnemonSkillMarket(profile)
     await verifyInstalled()
+    const clientSkills = await generateClientSkillsBaseline(profile)
+    console.log(`[client-skills] baseline generated: ${clientSkills.skills} skills -> ${clientSkills.baselinePath}`)
     writeFileSync(markerPath, marker + '\n')
     rmSync(backup, { recursive: true, force: true })
   } catch (error) {

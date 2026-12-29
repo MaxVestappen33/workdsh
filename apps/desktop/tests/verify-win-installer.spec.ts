@@ -35,7 +35,7 @@ function fixture(
   const runtime = join(unpacked, 'resources', 'workdsh-runtime', 'primary-runtime')
   mkdirSync(join(runtime, 'dependencies', 'python'), { recursive: true })
   mkdirSync(join(runtime, 'dependencies', 'node', 'bin'), { recursive: true })
-  writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ desktopVersion: runtimeVersion, platform: 'win32', arch: 'x64', python: '3.12.14', node: '24.21.0' }))
+  writeFileSync(join(runtime, 'runtime.json'), JSON.stringify({ desktopVersion: runtimeVersion, platform: 'win32', arch: 'x64', python: '3.12.14', node: '24.22.3' }))
   writeFileSync(join(runtime, 'dependencies', 'python', 'python.exe'), portableExecutable())
   writeFileSync(join(runtime, 'dependencies', 'node', 'bin', 'node.exe'), portableExecutable())
   return { root, installer, application }

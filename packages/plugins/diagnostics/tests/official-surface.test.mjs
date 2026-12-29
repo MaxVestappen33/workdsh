@@ -31,6 +31,7 @@ test('官方导出依赖的模块导出仍然存在且签名未变', async () =>
   assert.equal(typeof mod.sessionLogExportDeps, 'function');
   assert.equal(typeof mod.sessionLogZipEntries, 'function');
   assert.equal(typeof mod.readSessionLogText, 'function');
+  assert.equal(typeof mod.flushLiveSessionLog, 'function');
   assert.equal(typeof mod.sessionLogZipFilename, 'function');
   assert.equal(mod.sessionLogExportDeps.length, 1);
   assert.equal(mod.sessionLogZipEntries.length, 5);
@@ -42,12 +43,16 @@ test('官方导出路由常量未变', async () => {
   assert.equal(mod.SESSION_LOG_EXPORT_PATH, '/api/session.export');
 });
 
-test('官方“…”仍注册在同一个会话头部槽位（我们的按钮按 order 排在它左侧）', () => {
+test('官方导出菜单仍注册在会话头部上下文菜单（我们的按钮按 order 仍排在官方“…”左侧）', () => {
   const client = readFileSync(join(directory, 'lib/client.js'), 'utf8');
-  assert.match(client, /conversation\.session\.header\.utilities/);
-  assert.match(client, /id: "session-log-download"/);
-  // 官方菜单与下载弹窗继续由官方占位者拥有；我们的按钮只是同槽里的另一个占位者。
-  assert.match(client, /provide\("sessionLogDownload"/);
+  const conversationEntry = readdirSync(join(REPO, 'apps/web/node_modules/.pnpm')).find((name) => name.startsWith('@deepseek-ai+dsh-client-ui-conversation@'));
+  const conversation = readFileSync(join(REPO, 'apps/web/node_modules/.pnpm', conversationEntry, 'node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js'), 'utf8');
+  // 0.3.0 起官方导出并入 sessionHeader 上下文菜单；头部 utilities 槽位仍在且渲染在“…”按钮左侧。
+  assert.match(client, /target:`sessionHeader`/);
+  assert.match(client, /id:`session-log-download\.export`/);
+  assert.match(client, /provide\(`sessionLogDownload`/);
+  assert.match(conversation, /renderSlot\(`conversation\.session\.header\.utilities`,\s*\{\}\)/);
+  assert.match(conversation, /renderFactorySlot\(`contextMenu\.button`,\{target:\{kind:`sessionHeader`,value:\{sessionId\}\}/);
 });
 
 test('官方包版本与产品锁定的 DSH 版本一致', () => {

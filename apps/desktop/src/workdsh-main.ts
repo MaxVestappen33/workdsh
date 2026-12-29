@@ -46,14 +46,11 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, getMiniAssistantPanelWindow, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelVisible, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelForeground, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
-import { captureLikelyTarget, startPageCaptureService, type PageCaptureEndpoint, type PageConfirmRequest } from './page-capture-service.ts'
+import { captureLikelyTarget } from './page-capture-service.ts'
 
-/** 页面截图服务：仅在 app ready 后可用，端口与令牌每次启动重新生成且不落盘。 */
-let pageCaptureEndpoint: PageCaptureEndpoint | undefined
-
-/** 页面分析会话登记文件：Host 侧插件据此判断工具是否只在页面分析面板生效。 */
+/** 页面分析会话登记文件：Host 侧据此只向页面分析面板自动注入页面分析技能。 */
 function pageAnalysisSessionsFile(): string {
   return join(app.getPath('userData'), 'page-analysis-sessions.json')
 }
@@ -72,45 +69,6 @@ function registerPageAnalysisSession(sessionId: string): void {
   } catch (error) {
     recordCarrier('page-analysis', `register session failed: ${error instanceof Error ? error.message : String(error)}`)
   }
-}
-
-/** 写操作确认：面板可见时推送到面板确认卡片，否则退回原生对话框。 */
-const pendingPageConfirms = new Map<string, {
-  resolve: (approved: boolean) => void
-  timer: ReturnType<typeof setTimeout>
-}>()
-
-function confirmPageAction(request: PageConfirmRequest): Promise<boolean> {
-  const windowInfo = request.window === undefined
-    ? ''
-    : [request.window.app, request.window.title].filter((item): item is string => typeof item === 'string' && item !== '').join(' / ')
-  const message = `页面分析助手请求执行写操作：${request.action}`
-  const detail = [
-    windowInfo === '' ? '' : `目标窗口：${windowInfo}`,
-    request.intent === undefined || request.intent === '' ? '' : `操作说明：${request.intent}`,
-    request.detail === undefined || request.detail === '' ? '' : `操作详情：${request.detail}`,
-  ].filter(line => line !== '').join('\n')
-  const panel = getMiniAssistantPanelWindow()
-  if (panel !== undefined && isMiniAssistantPanelVisible()) {
-    return new Promise<boolean>((resolve) => {
-      const id = `confirm-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      const timer = setTimeout(() => {
-        pendingPageConfirms.delete(id)
-        resolve(false)
-      }, 120_000)
-      pendingPageConfirms.set(id, { resolve, timer })
-      panel.webContents.send('workdsh:mini-assistant-confirm', { id, ...request })
-    })
-  }
-  return dialog.showMessageBox({
-    type: 'question',
-    buttons: ['拒绝', '允许'],
-    defaultId: 0,
-    cancelId: 0,
-    title: '页面分析操作确认',
-    message,
-    detail: detail === '' ? '该操作可能修改页面数据，是否允许执行？' : detail,
-  }).then(result => result.response === 1)
 }
 
 const PROFILE_NAME = 'workdsh'
@@ -279,7 +237,7 @@ function runtimeLogFileName(now: Date): string {
   const pad = (value: number): string => String(value).padStart(2, '0')
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`
     + `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
-  return `PoliceAssistant-${app.getVersion()}-runtime-logs-${stamp}.zip`
+  return `警务助手运行日志-${app.getVersion()}-${stamp}.zip`
 }
 
 /**
@@ -1892,6 +1850,11 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
     // 只能用 process.defaultApp 判断：开发态（Electron 二进制 + app 目录）下 app.isPackaged
     // 也会报成 true，误开校验会让随包技能卡片显示「技能文件或安装清单缺失」。
     WORKDSH_PACKAGED: process.defaultApp ? '0' : '1',
+    // 客户端自带技能（随包文件技能 + 官方运行时技能）的基线与原始副本：
+    // 基线随安装包资源发布，不依赖用户数据目录里的清单，也不依赖技能市场。
+    WORKDSH_PROFILE_ROOT: join(home, 'profiles', 'workdsh'),
+    WORKDSH_CLIENT_SKILLS_BASELINE: join(bundledProfileDirectory(), 'workdsh-client-skills.json'),
+    WORKDSH_CLIENT_SKILLS_PRISTINE: join(bundledProfileDirectory(), 'workdsh-client-skills-pristine'),
     // A packaged carrier embeds the WorkDSH entry point, but a development
     // Electron binary needs the app directory as the worker's first argument.
     // 这里只能用 process.defaultApp 判断：当前 Electron 在开发态（二进制 + app 目录）
@@ -1903,13 +1866,7 @@ function runtimeEnvironment(home: string): NodeJS.ProcessEnv {
     // 仅个人工作区注入：企业运行的模型配置由企业侧提供，载体不代注入（enterpriseEnvironment 走白名单）。
     // 启动环境显式提供的同名变量优先，文件值只作兜底（见 readModelCredentials）。
     ...(enterprise ? {} : readModelCredentials(process.resourcesPath ?? '', process.env)),
-    // WorkDSH 定制：页面截图能力由载体提供，Host 侧插件凭这里的地址与令牌调用。
-    // 令牌每次启动重新生成，只存在于进程环境，不写任何配置文件。
-    ...(pageCaptureEndpoint === undefined ? {} : {
-      WORKDSH_PAGE_CAPTURE_URL: pageCaptureEndpoint.url,
-      WORKDSH_PAGE_CAPTURE_TOKEN: pageCaptureEndpoint.token,
-    }),
-    // 页面分析会话登记文件：Host 侧只向页面分析面板开放操作类工具。
+    // 页面分析会话登记文件：Host 侧只向页面分析面板自动注入页面分析技能。
     WORKDSH_PAGE_ANALYSIS_SESSIONS_FILE: pageAnalysisSessionsFile(),
     ELECTRON_RUN_AS_NODE: undefined,
     // WorkDSH 定制：让载体打包的 Node 信任系统证书库（--use-system-ca）。
@@ -2928,7 +2885,8 @@ function focusMainWindow(): void {
 
 function installMiniAssistantHandlers(): void {
   const toggleMiniAssistantPanel = (): void => {
-    if (isMiniAssistantPanelVisible()) {
+    // 面板在前台时点击球才收起；被其他窗口遮挡时先置前，避免第一次点击误收起。
+    if (isMiniAssistantPanelForeground()) {
       closeMiniAssistantPanel(recordCarrier)
       return
     }
@@ -2994,22 +2952,11 @@ function installMiniAssistantHandlers(): void {
       : `client capture skipped: ${outcome.error}`)
     return outcome
   })
-  // 页面分析会话登记：只记录 sessionId，Host 侧据此决定工具可见性与执行许可。
+  // 页面分析会话登记：只记录 sessionId，Host 侧据此只向页面分析面板自动注入页面分析技能。
   ipcMain.handle('workdsh:mini-assistant-register-page-analysis-session', (_event, sessionId: unknown) => {
     if (typeof sessionId !== 'string' || sessionId.trim() === '') return false
     registerPageAnalysisSession(sessionId.trim())
     return true
-  })
-  // 面板确认卡片的用户选择回传。
-  ipcMain.on('workdsh:mini-assistant-confirm-response', (_event, payload: unknown) => {
-    if (payload === null || typeof payload !== 'object') return
-    const value = payload as { id?: unknown; approved?: unknown }
-    if (typeof value.id !== 'string') return
-    const pending = pendingPageConfirms.get(value.id)
-    if (pending === undefined) return
-    pendingPageConfirms.delete(value.id)
-    clearTimeout(pending.timer)
-    pending.resolve(value.approved === true)
   })
   // 悬浮面板会话统一放在这个目录：渲染进程拿不到 userData，只能由载体提供路径并保证目录存在。
   ipcMain.handle('workdsh:floating-workspace-dir', () => {
@@ -3189,8 +3136,6 @@ if (!app.requestSingleInstanceLock()) {
   }
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => terminateOnSignal(signal))
   app.on('before-quit', event => {
-    pageCaptureEndpoint?.stop()
-    pageCaptureEndpoint = undefined
     if (quitting) { stopRuntime(); return }
     // 安装器交接期间不再接受普通退出请求，避免清理与安装并发。
     if (updaterInstalling) { event.preventDefault(); return }
@@ -3241,20 +3186,6 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => { void cleanProgressHelper() }, 60_000)
     startupLogFile = join(app.getPath('userData'), 'startup-timing.log')
     markStartup('app.whenReady 触发')
-    // 页面截图服务：Host 侧插件通过它枚举窗口、隐藏悬浮界面并截图。
-    // 不阻塞启动流程；登录到拉起 Host 之间通常有数秒，足够服务就绪。
-    void startPageCaptureService({
-      hideSurfaces: hideMiniAssistantSurfacesForCapture,
-      // Host 侧工具同样要能分析工作台自己：只排除悬浮界面，不排除主窗口。
-      excludeNativeIds: miniAssistantSurfaceNativeIds,
-      panelNativeId: miniAssistantPanelNativeId,
-      confirm: confirmPageAction,
-      log: message => recordCarrier('page-capture', message),
-    }).then(endpoint => {
-      pageCaptureEndpoint = endpoint
-    }).catch(error => {
-      recordCarrier('page-capture', `start failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
     // 以 ready 之后的声明为准：部分 macOS 启动路径会忽略 ready 前的 activation policy。
     if (process.platform === 'darwin') {
       app.setActivationPolicy('regular')

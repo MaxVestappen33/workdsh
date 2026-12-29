@@ -1,37 +1,41 @@
 {
   "package": "@deepseek-ai/dsh-client-ui-conversation",
-  "version": "0.2.1-rc.5",
+  "version": "0.4.0-rc.1",
   "file": "lib/client.js",
-  "originalSha256": "cfbd9fd95b0509f7c93a22a62a67ebc10481c8eda611704ea50c2e195b9a5a69",
-  "patchedSha256": "4d1fa140eb743ca1305ec1fcf57f5b4604d3d08633ac53ca9588e58bf7d5a985",
+  "originalSha256": "35b1769faff40b2a12f1be42a3f94adea6cab73acab75c4d29d4826da0178b32",
+  "patchedSha256": "cce7f42627f90e83cf61e50f23821f610da646a83803501f7d84ace2f043ad35",
   "replacements": [
     [
-      "return renderSlot(\"main.conversation\", {});",
-      "const conversation = renderSlot(\"main.conversation\", {});\n\t\t\treturn renderSlot(\"workdsh.workbench.frame\", { conversation }, { fallback: conversation });"
+      "function ConversationPanel({renderSlot}){return renderSlot(`main.conversation`,{})}",
+      "function ConversationPanel({renderSlot}){const conversation=renderSlot(`main.conversation`,{});return renderSlot(`workdsh.workbench.frame`,{conversation},{fallback:conversation})}"
     ],
     [
-      "children: { \"main.conversation\": {\n\t\t\t\t\t\tkind: \"single\",\n\t\t\t\t\t\tscope: \"session-maybe\"\n\t\t\t\t\t} }",
-      "children: { \"main.conversation\": { kind: \"single\", scope: \"session-maybe\" }, \"workdsh.workbench.frame\": { kind: \"single\", scope: \"root\" } }"
+      "children:{\"main.conversation\":{kind:`single`,scope:`session-maybe`,inject:shellInjected}}",
+      "children:{\"main.conversation\":{kind:`single`,scope:`session-maybe`,inject:shellInjected},\"workdsh.workbench.frame\":{kind:`single`,scope:`root`}}"
     ],
     [
-      "function ContextMeter({ useProjection, t }) {",
-      "function ContextMeter({ useProjection, t, renderSlot }) {"
+      "function ContextMeter({useProjection,t,Portal}){",
+      "function ContextMeter({useProjection,t,Portal,renderSlot}){"
     ],
     [
-      "(0, react_jsx_runtime.jsx)(ContextMeter, {\n\t\t\t\t\t\t\tuseProjection,\n\t\t\t\t\t\t\tt\n\t\t\t\t\t\t})",
-      "(0, react_jsx_runtime.jsx)(ContextMeter, {\n\t\t\t\t\t\t\tuseProjection,\n\t\t\t\t\t\t\tt,\n\t\t\t\t\t\t\trenderSlot\n\t\t\t\t\t\t})"
+      "(0,react_jsx_runtime.jsx)(ContextMeter,{useProjection,t,Portal})",
+      "(0,react_jsx_runtime.jsx)(ContextMeter,{useProjection,t,Portal,renderSlot})"
     ],
     [
-      "\t\t\t\t\t\t})\n\t\t\t\t\t]\n\t\t\t\t}), document.body)]",
-      "\t\t\t\t\t\t}),\n\t\t\t\t\t\trenderSlot(\"conversation.context.panel.footer\", {})\n\t\t\t\t\t]\n\t\t\t\t}), document.body)]"
+      "(0,react_jsx_runtime.jsx)(`dd`,{children:`~${formatTokens(breakdown[row.key],t)}`})]},row.key))})]})})]})}function observeControlRow",
+      "(0,react_jsx_runtime.jsx)(`dd`,{children:`~${formatTokens(breakdown[row.key],t)}`})]},row.key))}),renderSlot(`conversation.context.panel.footer`,{})]})})]})}function observeControlRow"
     ],
     [
-      "\t\t\t\t\t\"conversation.composer.dock\": {\n\t\t\t\t\t\tkind: \"list\",\n\t\t\t\t\t\tscope: \"session\"\n\t\t\t\t\t}\n\t\t\t\t},",
-      "\t\t\t\t\t\"conversation.composer.dock\": {\n\t\t\t\t\t\tkind: \"list\",\n\t\t\t\t\t\tscope: \"session\"\n\t\t\t\t\t},\n\t\t\t\t\t\"conversation.context.panel.footer\": {\n\t\t\t\t\t\tkind: \"list\",\n\t\t\t\t\t\tscope: \"session\"\n\t\t\t\t\t}\n\t\t\t\t},"
+      "\"conversation.composer.dock\":{kind:`list`,scope:`session`}};",
+      "\"conversation.composer.dock\":{kind:`list`,scope:`session`},\"conversation.context.panel.footer\":{kind:`list`,scope:`session`}};"
     ],
     [
-      "children: [(0, react_jsx_runtime.jsx)(\"span\", { children: t(\"hero.headline\") }), (0, react_jsx_runtime.jsx)(\"span\", {\n\t\t\t\t\t\t\t\tclassName: HeroShell_module_css_default.previewBadge,\n\t\t\t\t\t\t\t\tchildren: t(\"hero.preview\")\n\t\t\t\t\t\t\t})]",
-      "children: [(0, react_jsx_runtime.jsx)(\"span\", { children: globalThis.__WORKDSH_BRAND__?.hero.title ?? t(\"hero.headline\") }), (globalThis.__WORKDSH_BRAND__?.hero.badge.label === null ? null : (0, react_jsx_runtime.jsx)(\"span\", {\n\t\t\t\t\t\t\t\tclassName: HeroShell_module_css_default.previewBadge,\n\t\t\t\t\t\t\t\tchildren: globalThis.__WORKDSH_BRAND__?.hero.badge.label ?? t(\"hero.preview\")\n\t\t\t\t\t\t\t}))]"
+      "const defaultHeadline=(0,react_jsx_runtime.jsx)(`span`,{children:t(`hero.headline`)})",
+      "const defaultHeadline=(0,react_jsx_runtime.jsx)(`span`,{children:globalThis.__WORKDSH_BRAND__?.hero.title??t(`hero.headline`)})"
+    ],
+    [
+      "headline===void 0&&(0,react_jsx_runtime.jsx)(`span`,{className:HeroShell_module_css_default.previewBadge,children:t(`hero.preview`)})",
+      "headline===void 0&&(globalThis.__WORKDSH_BRAND__?.hero.badge.label===null?null:(0,react_jsx_runtime.jsx)(`span`,{className:HeroShell_module_css_default.previewBadge,children:globalThis.__WORKDSH_BRAND__?.hero.badge.label??t(`hero.preview`)}))"
     ]
   ]
 }

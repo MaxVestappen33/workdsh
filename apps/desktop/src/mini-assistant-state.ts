@@ -76,9 +76,9 @@ export function readBallScale(state: MiniAssistantState): number {
   return normalizeBallScale(state.ballScale)
 }
 
-/** 面板置顶开关：默认不置顶，只有用户显式开启过才置顶。 */
+/** 面板置顶开关：默认置顶，只有用户显式关闭过才取消置顶。 */
 export function readPanelPinned(state: MiniAssistantState): boolean {
-  return state.panelPinned === true
+  return state.panelPinned !== false
 }
 
 /** 上次使用的面板模式，缺省按任务面板处理（旧版本只有任务面板）。 */
@@ -174,4 +174,51 @@ export function fitPanelSize(workArea: Bounds, preferred: Size, minimum: Size): 
     width: Math.max(minimum.width, Math.min(preferred.width, Math.round(workArea.width))),
     height: Math.max(minimum.height, Math.min(preferred.height, Math.round(workArea.height))),
   }
+}
+
+export interface TaskPillPlacementOptions {
+  readonly ball: Bounds
+  readonly pill: Size
+  readonly display: Bounds
+  /** 需要避开的遮挡区域（例如可见的悬浮面板）。 */
+  readonly obstacle?: Bounds | undefined
+  readonly gap?: number
+}
+
+const TASK_PILL_OBSTACLE_MARGIN = 4
+
+function rectanglesOverlap(a: Bounds, b: Bounds): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+/**
+ * 计算任务胶囊相对悬浮球的位置：优先球下方，其次上方，再尝试左右两侧。
+ * 传入 obstacle 时自动避开与遮挡区域重叠的位置，避免胶囊压在面板上。
+ */
+export function placeTaskPill(options: TaskPillPlacementOptions): Point {
+  const gap = options.gap ?? 6
+  const { ball, pill, display, obstacle } = options
+  const clamp = (point: Point): Point => clampToBounds(point, pill.width, pill.height, display)
+  const centeredX = Math.round(ball.x + ball.width / 2 - pill.width / 2)
+  const centeredY = Math.round(ball.y + ball.height / 2 - pill.height / 2)
+  const belowY = ball.y + ball.height + gap
+  const below = clamp({ x: centeredX, y: belowY })
+  const above = clamp({ x: centeredX, y: ball.y - pill.height - gap })
+  const right = clamp({ x: ball.x + ball.width + gap, y: centeredY })
+  const left = clamp({ x: ball.x - pill.width - gap, y: centeredY })
+  const fallback = belowY + pill.height <= display.y + display.height
+    ? below
+    : above
+  if (obstacle === undefined) return fallback
+  const blocked: Bounds = {
+    x: obstacle.x - TASK_PILL_OBSTACLE_MARGIN,
+    y: obstacle.y - TASK_PILL_OBSTACLE_MARGIN,
+    width: obstacle.width + TASK_PILL_OBSTACLE_MARGIN * 2,
+    height: obstacle.height + TASK_PILL_OBSTACLE_MARGIN * 2,
+  }
+  for (const candidate of [below, above, right, left]) {
+    const rect: Bounds = { ...candidate, width: pill.width, height: pill.height }
+    if (!rectanglesOverlap(rect, blocked)) return candidate
+  }
+  return fallback
 }

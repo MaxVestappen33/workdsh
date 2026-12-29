@@ -7,10 +7,10 @@
   "files": [
     {
       "path": "SKILL.md",
-      "size": 7767,
-      "sha256": "f1161e183defda119f2823568d6520a37f9f71a77777b81f46962d479d6e98d7",
-      "mtimeMs": 1797917641107
+      "size": 9091,
+      "sha256": "3e8892f3c44094a95cc9799f42141c06d7dbee0f6a48b61af53f18f16e7a1b36",
+      "mtimeMs": 1798073640565
     }
   ],
-  "digest": "0581b2ac2295e4caef3a35de0381f3a1d334fbbedde5a5d940934646e8b05ea5"
+  "digest": "5a5bcc3a6c1ef0a9d034db53778591528dea56dfd55370c3af81803b9603a243"
 }

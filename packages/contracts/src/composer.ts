@@ -3,7 +3,7 @@ export interface ComposerReference {
   source: string;
   ref: string;
   readonly label: string;
-  readonly appearance?: 'session' | 'file' | 'folder';
+  readonly appearance?: 'session' | 'file' | 'folder' | 'browser-tab';
   readonly clipboardText: string;
   readonly offset: number;
   readonly length: number;

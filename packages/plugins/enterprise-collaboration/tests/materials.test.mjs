@@ -29,7 +29,7 @@ test('material handoff streams original bytes and handles the official sha256-pr
  const bytes=Buffer.from('original workbook bytes');const digest=createHash('sha256').update(bytes).digest('hex');
  const file={attachmentId:`sha256:${digest}`,name:'source.xlsx',bytes:bytes.length};
  let route,bundle;const conversations=new Map();
- const ctx={inject(_services,callback){callback(this);},effect(callback){callback();},
+ const ctx={inject(_services,callback){callback(this);},effect(callback){callback();},get(name){return name==='sessionController'?this.sessionController:undefined;},
   workdshIdentity:{},connection:{fetch:{register(value){if(value.path==='/api/workdsh-collaboration-materials')route=value;return()=>{};}}},tools:{register(){return()=>{};}},
   sessionController:{async inspect(){return{events:[{type:'user/message',seq:1,data:{source:{kind:'user'},content:[...text('核对'),{type:'file',attachment:file}]}},{type:'assistant/message',seq:2,data:{message:{content:text('已核对')}}}]};}},
   attachments:{async *readFileStream(){yield bytes.subarray(0,5);yield bytes.subarray(5);}}};
@@ -52,7 +52,7 @@ test('generated outcomes are read through the scoped filesystem, frozen in attac
  const {installMaterials}=await import('../dist/material-host.js');const {createHash}=await import('node:crypto');
  const bytes=Buffer.from('generated docx');const digest=createHash('sha256').update(bytes).digest('hex');
  const routes=new Map();let bundle;let inside=true;let resolveCount=0;
- const ctx={inject(_services,callback){callback(this);},effect(callback){callback();},workdshIdentity:{},
+ const ctx={inject(_services,callback){callback(this);},effect(callback){callback();},get(name){return name==='sessionController'?this.sessionController:undefined;},workdshIdentity:{},
   connection:{fetch:{register(route){routes.set(route.path,route);return()=>{};}}},tools:{register(){return()=>{};}},
   sessionController:{async inspect(){return{meta:{cwd:'/workspace'},events:[events[1],{type:'deliverables/presented',seq:2,data:{files:[{path:'output/report.docx'}]}},events[4]]};},async resolveAgent(){resolveCount++;return{agent:{ctx:{get fs(){throw new Error('cannot get property fs without inject');},get(name){assert.equal(name,'fs');return {async resolve(path){return path;},contains(){return inside;},async readBytes(){return bytes;}};}}}};}},
   attachments:{async saveFile(){return{attachmentId:`sha256:${digest}`,name:'report.docx',bytes:bytes.length};},async *readFileStream(){yield bytes;}}};

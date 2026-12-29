@@ -7,6 +7,12 @@ Var pid
 !ifndef BUILD_UNINSTALLER
   Var dshInstallCompleted
   Var dshUpdating
+  Var dshDirPage
+  Var dshDirEdit
+  Var dshDirBrowse
+  Var dshDirSpaceReq
+  Var dshDirSpaceAvail
+  Var dshSpaceText
 !endif
 ; Set by the uninstall page below; "1" means the user asked to remove local data.
 ; Declared only for the uninstaller pass: the installer pass never expands the
@@ -75,78 +81,254 @@ Var pid
   ${EndIf}
 !macroend
 
-; ── 安装目录规范化：所选目录最后一级不是 PoliceAssistant 时自动追加 ──────────
-; electron-builder 自带的 instFilesPre 只按子串判断，若所选路径中别处含
-; PoliceAssistant（如 D:\software\PoliceAssistantOld）会误判为已带目录名。
-; 这里改为按最后一级目录名判断（忽略大小写），并把 / 统一为 \：
-; - D:\software 或 D:/software        → D:\software\PoliceAssistant
-; - D:\software\PoliceAssistant       → 保持原样，不重复追加
-; - D:\software\PoliceAssistant\      → 去掉末尾分隔符后保持原样
-; - 覆盖升级（--updated）沿用原安装位置，不做任何追加。
+; ── 安装目录选择页 ────────────────────────────────────────────────────────
+; package.json 中关闭了 electron-builder 内置目录页，用自定义 nsDialogs 页面还原
+; 原版外观与标准文案，仅通过“浏览”选择文件夹时按需追加 PoliceAssistant：
+; - 默认路径保持原样，不做任何修改；
+; - 用户手工修改输入框时不追加、不改写（仅把 / 转为 \ 以避免 NSIS 吞斜杠）；
+; - 点击“浏览”选择文件夹后，若最后一级目录不是 PoliceAssistant（忽略大小写）则追加；
+; - 覆盖升级（--updated）跳过本页并沿用原安装位置。
+!macro customHeader
+  ; 关闭内置目录页会让 installUtil.nsh 的 setIsTryToKeepShortcuts 少走
+  ; allowToChangeInstallationDirectory 分支；这里补回标记以保持原快捷方式语义。
+  !define allowToChangeInstallationDirectory
+!macroend
+
 !macro customPageAfterChangeDir
-  ; 替换 assistedInstaller.nsh 设置的 MUI_PAGE_CUSTOMFUNCTION_PRE（内置 instFilesPre）。
-  !ifdef MUI_PAGE_CUSTOMFUNCTION_PRE
-    !undef MUI_PAGE_CUSTOMFUNCTION_PRE
-  !endif
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE dshInstFilesPre
+  ; 让 MUI 语言文件加载 MUI_TEXT_DIRECTORY_TITLE / SUBTITLE 等标准目录页字符串。
+  !define MUI_DIRECTORYPAGE ""
+  Page custom dshDirPageCreate dshDirPageLeave
 
-  Function dshInstFilesPre
-    ; 覆盖升级沿用注册表中的原安装位置，避免升级到新目录。
-    StrCmp $dshUpdating "1" dsh_dir_done
-
-    ; 1. 逐字符把正斜杠规范为反斜杠，兼容用户手工输入 D:/software。
-    StrCpy $R0 $INSTDIR
+  ; 将 / 统一为 \，输入输出均为 $R0。
+  Function dshNormalizeSlashes
     StrCpy $R1 ""
     StrCpy $R2 0
-    dsh_dir_norm_loop:
+    dsh_sl_loop:
       StrCpy $R3 $R0 1 $R2
-      StrCmp $R3 "" dsh_dir_norm_done
-      StrCmp $R3 "/" 0 +2
+      StrCmp $R3 "" dsh_sl_done
+      StrCmp $R3 "/" 0 dsh_sl_append
         StrCpy $R3 "\"
+      dsh_sl_append:
       StrCpy $R1 "$R1$R3"
       IntOp $R2 $R2 + 1
-      Goto dsh_dir_norm_loop
-    dsh_dir_norm_done:
+      Goto dsh_sl_loop
+    dsh_sl_done:
+    StrCpy $R0 $R1
+  FunctionEnd
 
-    ; 2. 去掉末尾多余的分隔符（D:\software\ 与 D:\software 等价）。
-    dsh_dir_trim_loop:
+  ; 规范化“浏览”选中的目录，输入输出均使用 $R0：
+  ; - 去除首尾空格与引号
+  ; - / 统一为 \
+  ; - 去掉末尾多余分隔符（保留盘符根 D:\）
+  ; - 最后一级不是 PoliceAssistant（忽略大小写）时追加 \PoliceAssistant
+  Function dshNormalizeDir
+    dsh_norm_leading:
+      StrLen $R1 $R0
+      IntCmp $R1 0 dsh_norm_empty
+      StrCpy $R2 $R0 1 0
+      StrCmp $R2 " " 0 dsh_norm_leading_quote
+        IntOp $R1 $R1 - 1
+        StrCpy $R0 $R0 $R1 1
+        Goto dsh_norm_leading
+      dsh_norm_leading_quote:
+      StrCmp $R2 "$\"" 0 dsh_norm_leading_done
+        IntOp $R1 $R1 - 1
+        StrCpy $R0 $R0 $R1 1
+        Goto dsh_norm_leading
+    dsh_norm_leading_done:
+    dsh_norm_trailing:
+      StrLen $R1 $R0
+      IntCmp $R1 0 dsh_norm_empty
+      StrCpy $R2 $R0 1 -1
+      StrCmp $R2 " " 0 dsh_norm_trailing_quote
+        IntOp $R1 $R1 - 1
+        StrCpy $R0 $R0 $R1
+        Goto dsh_norm_trailing
+      dsh_norm_trailing_quote:
+      StrCmp $R2 "$\"" 0 dsh_norm_trimmed
+        IntOp $R1 $R1 - 1
+        StrCpy $R0 $R0 $R1
+        Goto dsh_norm_trailing
+    dsh_norm_trimmed:
+
+    Call dshNormalizeSlashes
+    StrCpy $R1 $R0
+
+    dsh_norm_trim_sep:
       StrLen $R2 $R1
-      IntCmp $R2 0 dsh_dir_trim_done
+      IntCmp $R2 0 dsh_norm_empty
       StrCpy $R3 $R1 1 -1
-      StrCmp $R3 "\" 0 dsh_dir_trim_done
-      IntOp $R2 $R2 - 1
-      StrCpy $R1 $R1 $R2
-      Goto dsh_dir_trim_loop
-    dsh_dir_trim_done:
-    StrCmp $R1 "" dsh_dir_done
+      StrCmp $R3 "\" 0 dsh_norm_trim_sep_done
+        IntOp $R2 $R2 - 1
+        StrCpy $R1 $R1 $R2
+        Goto dsh_norm_trim_sep
+    dsh_norm_trim_sep_done:
 
-    ; 3. 取最后一级目录名。
     StrLen $R4 $R1
     StrCpy $R5 0
     StrCpy $R6 0
-    dsh_dir_base_loop:
-      IntCmp $R5 $R4 dsh_dir_base_done
+    dsh_norm_base_loop:
+      IntCmp $R5 $R4 dsh_norm_base_done
       StrCpy $R3 $R1 1 $R5
-      StrCmp $R3 "\" 0 dsh_dir_base_next
+      StrCmp $R3 "\" 0 dsh_norm_base_next
         IntOp $R6 $R5 + 1
-      dsh_dir_base_next:
+      dsh_norm_base_next:
       IntOp $R5 $R5 + 1
-      Goto dsh_dir_base_loop
-    dsh_dir_base_done:
+      Goto dsh_norm_base_loop
+    dsh_norm_base_done:
     IntOp $R7 $R4 - $R6
     StrCpy $R8 $R1 $R7 $R6
 
-    ; 4. 最后一级已是 PoliceAssistant（StrCmp 忽略大小写）则不重复追加。
-    StrCmp $R8 "PoliceAssistant" dsh_dir_keep
-      StrCpy $INSTDIR "$R1\PoliceAssistant"
-      Goto dsh_dir_done
-    dsh_dir_keep:
-      StrCpy $INSTDIR $R1
-    dsh_dir_done:
-    ; 内置 instFilesPre 已被本函数替代；保留一个不可达引用，
-    ; 避免 -WX 把“函数未被引用”的 6010 警告当成构建错误。
+    StrCmp $R8 "PoliceAssistant" dsh_norm_keep
+      StrCpy $R0 "$R1\PoliceAssistant"
+      Return
+    dsh_norm_keep:
+      StrCpy $R0 $R1
+      Return
+    dsh_norm_empty:
+      StrCpy $R0 ""
+      Return
+  FunctionEnd
+
+  ; 把 $R0 中的 KB 数值格式化为 "X.Y GB" / "X.Y MB" 文本，结果写回 $R0。
+  Function dshFormatKB
+    IntCmp $R0 1048576 dsh_fmt_gb dsh_fmt_mb dsh_fmt_gb
+    dsh_fmt_gb:
+      StrCpy $1 0
+      dsh_fmt_gb_div:
+        IntCmp $R0 1048576 dsh_fmt_gb_sub dsh_fmt_gb_done dsh_fmt_gb_sub
+      dsh_fmt_gb_sub:
+        IntOp $R0 $R0 - 1048576
+        IntOp $1 $1 + 1
+        Goto dsh_fmt_gb_div
+      dsh_fmt_gb_done:
+        IntOp $R2 $R0 * 10
+        IntOp $R2 $R2 + 524288
+        IntOp $R2 $R2 / 1048576
+        StrCmp $R2 10 0 dsh_fmt_gb_text
+          IntOp $1 $1 + 1
+          StrCpy $R2 0
+        dsh_fmt_gb_text:
+        StrCpy $R0 "$1.$R2 GB"
+        Return
+    dsh_fmt_mb:
+      StrCpy $1 0
+      dsh_fmt_mb_div:
+        IntCmp $R0 1024 dsh_fmt_mb_sub dsh_fmt_mb_done dsh_fmt_mb_sub
+      dsh_fmt_mb_sub:
+        IntOp $R0 $R0 - 1024
+        IntOp $1 $1 + 1
+        Goto dsh_fmt_mb_div
+      dsh_fmt_mb_done:
+        IntOp $R2 $R0 * 10
+        IntOp $R2 $R2 + 512
+        IntOp $R2 $R2 / 1024
+        StrCmp $R2 10 0 dsh_fmt_mb_text
+          IntOp $1 $1 + 1
+          StrCpy $R2 0
+        dsh_fmt_mb_text:
+        StrCpy $R0 "$1.$R2 MB"
+        Return
+  FunctionEnd
+
+  ; 根据当前 $INSTDIR 更新“所需空间 / 可用空间”显示。
+  Function dshUpdateSpace
+    ; installer.nsi 中只有一个 install Section（索引 0）；INSTALL_SECTION_ID 在 Section
+    ; 声明时才由 NSIS 生成，早于页面宏展开，因此这里直接使用索引 0。
+    SectionGetSize 0 $R0
+    Call dshFormatKB
+    StrCpy $dshSpaceText "$(^SpaceRequired)$R0"
+    ${NSD_SetText} $dshDirSpaceReq "$dshSpaceText"
+
+    StrCpy $R1 $INSTDIR
+    StrCpy $R2 $INSTDIR 3
+    StrCpy $R3 $R2 1 1
+    StrCmp $R3 ":" 0 dsh_space_have_path
+      StrCpy $R1 $R2
+    dsh_space_have_path:
+    ${DriveSpace} "$R1" "/D=F /S=K" $R0
+    StrCmp $R0 "" dsh_space_done
+      Call dshFormatKB
+      StrCpy $dshSpaceText "$(^SpaceAvailable)$R0"
+      ${NSD_SetText} $dshDirSpaceAvail "$dshSpaceText"
+    dsh_space_done:
+  FunctionEnd
+
+  ; 点击“浏览”按钮：弹出选文件夹对话框，仅在此路径上按需追加 PoliceAssistant。
+  Function dshDirBrowseClick
+    Pop $0
+    ${NSD_GetText} $dshDirEdit $R0
+    Call dshNormalizeSlashes
+    StrCpy $R1 $R0
+    ; 目标目录尚不存在时，以父目录作为起始位置。
+    IfFileExists "$R1\*.*" dsh_browse_pick
+      StrLen $R4 $R1
+      StrCpy $R3 0
+      StrCpy $R5 0
+      dsh_browse_parent_loop:
+        IntCmp $R5 $R4 dsh_browse_parent_done
+        StrCpy $R6 $R1 1 $R5
+        StrCmp $R6 "\" 0 dsh_browse_parent_next
+          StrCpy $R3 $R5
+        dsh_browse_parent_next:
+        IntOp $R5 $R5 + 1
+        Goto dsh_browse_parent_loop
+      dsh_browse_parent_done:
+      IntCmp $R3 0 dsh_browse_pick
+      IntCmp $R3 2 dsh_browse_parent_drive dsh_browse_parent_general dsh_browse_parent_general
+      dsh_browse_parent_drive:
+        StrCpy $R1 $R1 3
+        Goto dsh_browse_pick
+      dsh_browse_parent_general:
+        StrCpy $R1 $R1 $R3
+    dsh_browse_pick:
+    nsDialogs::SelectFolderDialog "$(^DirBrowseText)" "$R1"
+    Pop $R2
+    StrCmp $R2 "error" dsh_browse_done
+    StrCmp $R2 "" dsh_browse_done
+    StrCpy $R0 $R2
+    Call dshNormalizeDir
+    ${NSD_SetText} $dshDirEdit "$R0"
+    StrCpy $INSTDIR $R0
+    Call dshUpdateSpace
+    dsh_browse_done:
     Return
-    Call instFilesPre
+  FunctionEnd
+
+  Function dshDirPageCreate
+    ${If} ${isUpdated}
+      Abort
+    ${EndIf}
+
+    nsDialogs::Create 1018
+    Pop $dshDirPage
+    ${If} $dshDirPage == error
+      Abort
+    ${EndIf}
+
+    !insertmacro MUI_HEADER_TEXT "$(MUI_TEXT_DIRECTORY_TITLE)" "$(MUI_TEXT_DIRECTORY_SUBTITLE)"
+    ${NSD_CreateLabel} 0u 0u 100% 70u "$(^DirText)"
+    Pop $0
+    ${NSD_CreateGroupBox} 0u 74u 100% 30u "$(^DirSubText)"
+    Pop $0
+    ${NSD_CreateText} 8u 84u -70u 14u "$INSTDIR"
+    Pop $dshDirEdit
+    ${NSD_CreateButton} -58u 84u 50u 14u "$(^BrowseBtn)"
+    Pop $dshDirBrowse
+    ${NSD_OnClick} $dshDirBrowse dshDirBrowseClick
+    ${NSD_CreateLabel} 0u 114u 100% 10u ""
+    Pop $dshDirSpaceReq
+    ${NSD_CreateLabel} 0u 124u 100% 10u ""
+    Pop $dshDirSpaceAvail
+    Call dshUpdateSpace
+    nsDialogs::Show
+  FunctionEnd
+
+  Function dshDirPageLeave
+    ; 手工输入路径不做追加/规范化，只修正正斜杠避免 NSIS 给 $INSTDIR 赋值时吞掉斜杠。
+    ${NSD_GetText} $dshDirEdit $R0
+    Call dshNormalizeSlashes
+    StrCpy $INSTDIR $R0
   FunctionEnd
 !macroend
 

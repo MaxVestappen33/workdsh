@@ -27,7 +27,8 @@ export function apply(ctx: Context): void {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'workdsh:browser-in-sidebar',
     order: ctx.systemPrompt.getSectionOrder('TOOL_REPORT'),
-    text: 'For website browsing and page interaction in WorkDSH, use the available Playwright MCP browser tools. They keep the live Agent Session page visible and operable in the right sidebar. Use native computer control for other desktop apps, or when the user explicitly asks to operate an existing external browser. Do not launch a separate visible system browser for an ordinary website task.',
+    text: 'For website tasks that should run in WorkDSH\'s managed sidebar browser, use the available Playwright MCP browser tools. They keep the live Agent Session page visible and operable in the right sidebar. Do not launch a separate visible system browser for an ordinary website task. Playwright MCP controls only WorkDSH\'s own managed browser and starts from a blank page; it cannot inspect or attach to a browser or page the user already has open. '
+      + 'When the user refers to a page, tab, window, or application already open on their desktop (for example "当前浏览器中打开的页面", "我已打开的 Chrome/网页", or any existing external browser), use native computer control (cua_run_code) to inspect and operate that actual window. If Playwright reports only about:blank while the user refers to an already-open page, switch to CUA immediately instead of navigating or asking the user to reopen it.',
   }), 'workdsh.browser-view.prompt');
   ctx.effect(() => {
     process.stdout.write('[workdsh:probe] activated\n');

@@ -20,10 +20,16 @@ html.workdsh-mini .pI_x6G_frame {
 }
 html.workdsh-mini .pI_x6G_sidebarCol,
 html.workdsh-mini .pI_x6G_rightbarCol,
-html.workdsh-mini .pI_x6G_handle {
+html.workdsh-mini .pI_x6G_handle,
+/* DSH 0.4.0-rc.1 起侧栏隐藏时会在 shell.leading 挂出「打开侧边栏 / 新会话」控件，
+   悬浮面板不需要这两个入口，避免左上角出现侧边栏按钮。 */
+html.workdsh-mini .pI_x6G_leadingSeat,
+html.workdsh-mini [data-shell-leading] {
   display: none !important;
 }
 html.workdsh-mini .pI_x6G_centerCol {
+  grid-column: 1 !important;
+  grid-row: 1 !important;
   background: #f6f6f7 !important;
   border-radius: 18px !important;
 }
@@ -560,6 +566,12 @@ html.workdsh-mini[data-workdsh-task-drawer="open"] .pI_x6G_sidebarCol {
   top: 0 !important;
   bottom: 0 !important;
   left: 0 !important;
+  /* DSH 0.4.0-rc.1 的官方窄窗抽屉会按 data-sidebar-collapsed 给侧栏列加
+     translateX(-100%) + visibility:hidden（优先级高于本规则之外的隐藏样式），
+     面板里侧栏列常驻收起态，必须显式还原，否则点任务列表后抽屉不可见。 */
+  visibility: visible !important;
+  transform: none !important;
+  transition: none !important;
   /* 宽度跟随官方侧栏内容自身宽度（fit-content）：之前写死 320/420 都会比侧栏本体宽，
      多出来的部分只画了我们这层白底，就露出一条白色窄条。 */
   width: fit-content !important;
@@ -610,57 +622,5 @@ html.workdsh-mini[data-workdsh-task-drawer="open"] .hHd-Xa_regionArea {
   padding: 3px 10px;
   font-size: 12px;
   cursor: pointer;
-}
-.tongyun-mini-confirm-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(15, 18, 30, 0.35);
-}
-.tongyun-mini-confirm-card {
-  width: min(360px, 100%);
-  border-radius: 14px;
-  background: #ffffff;
-  box-shadow: 0 12px 32px rgba(15, 18, 30, 0.24);
-  padding: 16px;
-  color: #1f2433;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.tongyun-mini-confirm-title {
-  font-size: 15px;
-  font-weight: 600;
-  margin-bottom: 8px;
-}
-.tongyun-mini-confirm-row {
-  margin: 4px 0;
-  word-break: break-word;
-}
-.tongyun-mini-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 14px;
-}
-.tongyun-mini-confirm-deny,
-.tongyun-mini-confirm-allow {
-  border-radius: 8px;
-  padding: 6px 14px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.tongyun-mini-confirm-deny {
-  border: 1px solid #d5d9e2;
-  background: #ffffff;
-  color: #1f2433;
-}
-.tongyun-mini-confirm-allow {
-  border: 1px solid #2563eb;
-  background: #2563eb;
-  color: #ffffff;
 }
 `;

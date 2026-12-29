@@ -220,6 +220,15 @@ export const skillsMarketCss = `${dialogCss}
 .wd-skills .market-action.primary:hover:not(:disabled){border-color:var(--dsw-alias-border-l2);background:#43454a;color:var(--dsw-alias-label-primary-inverted)}
 /* 状态标签统一由 workdsh-ui 的 TongyunTagSingle 渲染（20px / 4px 圆角 / 12px 字号）。 */
 .wd-skills .auth-reason{display:block;margin-top:6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
+/* 标题行右侧的「查看客户端内置技能」开关：本地技能与技能市场共用同一位置。 */
+.wd-skills .section-head{align-items:center}
+.wd-skills .view-option{display:inline-flex;align-items:center;gap:8px;flex:none}
+.wd-skills .view-option-label{font-size:13px;font-weight:600;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.wd-skills .view-option .count{display:inline-grid;place-items:center;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:12px;font-style:normal;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+/* 悬浮时保持开关自身状态色，避免通用按钮 hover 背景把开启态覆盖成关闭态。 */
+.wd-skills .switch:hover:not(:disabled){background:var(--dsw-alias-state-success-primary)}
+.wd-skills .switch[aria-checked="false"]:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.wd-skills .empty .empty-action{margin-top:14px}
 .wd-skills .market-foot{display:flex;justify-content:center;padding:22px 0 6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
 /* 查询覆盖层样式由 workdsh-ui 共用；它相对面板定位，因此始终在可视区正中。 */
 /* 面板固定可视高度、自身不滚动：内容放进内层滚动容器，查询覆盖层才能稳定罩满可视区并居中。 */

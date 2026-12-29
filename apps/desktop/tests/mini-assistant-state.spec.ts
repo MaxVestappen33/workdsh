@@ -11,9 +11,11 @@ import {
   MINI_ASSISTANT_STATE_FILENAME,
   normalizeBallScale,
   normalizePanelMode,
+  placeTaskPill,
   readBallScale,
   readMiniAssistantState,
   readPanelMode,
+  readPanelPinned,
   updateMiniAssistantState,
   writeMiniAssistantState,
 } from '../src/mini-assistant-state.ts'
@@ -138,4 +140,27 @@ it('round-trips the ball scale through the state file', () => {
     writeMiniAssistantState(directory, { ballScale: 999 })
     expect(readMiniAssistantState(directory)).toEqual({ ballScale: 150 })
   })
+})
+
+it('pins the panel by default and honours an explicit opt-out', () => {
+  expect(readPanelPinned({})).toBe(true)
+  expect(readPanelPinned({ panelPinned: true })).toBe(true)
+  expect(readPanelPinned({ panelPinned: false })).toBe(false)
+})
+
+it('places the task pill below the ball and flips above at the bottom edge', () => {
+  const ball = { x: 1844, y: 494, width: 52, height: 52 }
+  const pill = { width: 136, height: 34 }
+  expect(placeTaskPill({ ball, pill, display: PRIMARY })).toEqual({ x: 1784, y: 552 })
+  expect(placeTaskPill({ ball: { x: 1800, y: 960, width: 52, height: 52 }, pill, display: PRIMARY }))
+    .toEqual({ x: 1758, y: 920 })
+})
+
+it('moves the task pill away from an overlapping panel', () => {
+  const ball = { x: 100, y: 100, width: 52, height: 52 }
+  const pill = { width: 136, height: 34 }
+  const panel = { x: 0, y: 150, width: 300, height: 300 }
+  expect(placeTaskPill({ ball, pill, display: PRIMARY, obstacle: panel })).toEqual({ x: 58, y: 60 })
+  expect(placeTaskPill({ ball, pill, display: PRIMARY, obstacle: { x: 0, y: 0, width: 1920, height: 1040 } }))
+    .toEqual({ x: 58, y: 158 })
 })

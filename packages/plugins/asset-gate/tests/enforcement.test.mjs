@@ -185,7 +185,13 @@ test('skill 工具按 arguments.name 定位清单；无 agent 与参数不合法
     local: manifest('local'),
   };
   const reads = [];
-  const { ctx } = harness({ gate, skills: { async installManifest(name) { reads.push(name); return manifests[name]; } } });
+  const { ctx } = harness({
+    gate,
+    skills: {
+      async installManifest(name) { reads.push(name); return manifests[name]; },
+      async verifyInstalledDigests() { return { ok: true }; },
+    },
+  });
 
   assert.equal((await preExecute(ctx, execution('skill', { arguments: { name: 'allowed' } }))).kind, 'allow');
   assert.equal((await preExecute(ctx, execution('skill', { arguments: { name: 'builtin' } }))).kind, 'allow');
@@ -206,6 +212,7 @@ test('调用期完整性：验签开启时市场技能比对摘要，篡改与�
     good: { ok: true },
     tampered: { ok: false, reason: 'digest-mismatch' },
     unsigned: { ok: false, reason: 'signature-missing' },
+    builtin: { ok: true },
   };
   const manifests = {
     good: manifest('market', 's1'),
@@ -244,10 +251,10 @@ test('调用期完整性：验签开启时市场技能比对摘要，篡改与�
   const unsigned = await preExecute(ctx, execution('skill', { arguments: { name: 'unsigned' } }));
   assert.equal(unsigned.info.code, 'gate/denied-signature-missing');
 
-  // 内置放行；自建仍按未登记拒绝。两者都不进入摘要校验。
+  // 内置技能同样按客户端基线校验；自建仍按未登记拒绝。
   assert.equal((await preExecute(ctx, execution('skill', { arguments: { name: 'builtin' } }))).kind, 'allow');
   assert.equal((await preExecute(ctx, execution('skill', { arguments: { name: 'local' } }))).info.code, 'gate/denied-not-listed');
-  assert.deepEqual(calls, ['good', 'tampered', 'unsigned'], '只有市场来源且授权通过才做摘要校验');
+  assert.deepEqual(calls, ['good', 'tampered', 'unsigned', 'builtin'], '市场来源授权通过、内置技能都要做摘要校验');
 });
 
 test('调用期完整性：子闸门关闭、未授权、宿主未提供校验时都不读盘', async () => {
@@ -418,7 +425,7 @@ test('pre-step 完整性：被篡改技能从斜杠注入与目录中剔除，�
   // 被拒技能改为在目录末尾说明原因：模型不会误以为技能不存在而去读文件。
   assert.match(filtered.content[0].text, /已禁用的技能/);
   assert.match(filtered.content[0].text, /- `bad`：/);
-  assert.deepEqual(calls, ['good', 'bad'], '内置技能不做摘要校验');
+  assert.deepEqual(calls, ['good', 'bad', 'builtin'], '内置技能同样做摘要校验');
   assert.deepEqual(audits, [{
     layer: 'call_skill_inject',
     reasonCode: 'gate/denied-integrity-broken',
@@ -428,7 +435,7 @@ test('pre-step 完整性：被篡改技能从斜杠注入与目录中剔除，�
   }], '注入阶段用独立 layer 与工具调用区分');
 });
 
-test('pre-step 完整性：验签关闭与内置技能都不算摘要、不写审计', async () => {
+test('pre-step 完整性：内置技能始终按客户端基线校验，市场技能仅在验签开启时校验', async () => {
   resetEnforcementState();
   const gate = fakeGate(['skill']);
   gate.entitled.add('skill:s1');
@@ -440,20 +447,24 @@ test('pre-step 完整性：验签关闭与内置技能都不算摘要、不写�
     gate,
     skills: {
       async installManifest(name) { return manifests[name]; },
-      async verifyInstalledDigests(name) { calls.push(name); return { ok: false, reason: 'digest-mismatch' }; },
+      async verifyInstalledDigests(name) {
+        calls.push(name);
+        return name === 'builtin' ? { ok: true } : { ok: false, reason: 'digest-mismatch' };
+      },
     },
   });
 
   const messages = [injection('market', 'body'), injection('builtin', 'body')];
   const decision = await preStep(ctx, { agent: {}, messages, signal }, messages);
-  assert.deepEqual(decision.messages.map(message => message.id), ['i-market', 'i-builtin'], '验签关闭时行为与加校验前一致');
-  assert.deepEqual(calls, [], '验签关闭时零校验');
+  assert.deepEqual(decision.messages.map(message => message.id), ['i-market', 'i-builtin'], '验签关闭时市场技能不校验，内置技能仍校验通过');
+  assert.deepEqual(calls, ['builtin'], '验签关闭时只有内置技能做摘要校验');
 
-  // 验签开启后内置技能仍放行，只有市场来源才校验。
+  // 验签开启后市场来源也校验；内置技能校验通过仍放行。
   gate.signature = true;
+  calls.length = 0;
   const enabled = await preStep(ctx, { agent: {}, messages, signal }, messages);
   assert.deepEqual(enabled.messages.map(message => message.id), ['i-builtin'], '市场技能被拒、内置保留');
-  assert.deepEqual(calls, ['market']);
+  assert.deepEqual(calls, ['market', 'builtin']);
   assert.equal(audits.length, 1);
   assert.equal(audits[0].layer, 'call_skill_inject');
   assert.equal(audits[0].toolName, 'market');
@@ -485,7 +496,13 @@ test('pre-step：技能目录按授权裁剪条目与正文行', async () => {
     bad: manifest('market', 's2'),
     standalone: manifest('builtin'),
   };
-  const { ctx } = harness({ gate, skills: { async installManifest(name) { return manifests[name]; } } });
+  const { ctx } = harness({
+    gate,
+    skills: {
+      async installManifest(name) { return manifests[name]; },
+      async verifyInstalledDigests() { return { ok: true }; },
+    },
+  });
 
   const entries = [
     { name: 'good', description: '可用技能' },

@@ -29,7 +29,6 @@ export function isOfficialReleaseCacheValid(destination, target) {
       join(runtime, 'dependencies/node/bin', platform === 'mac' ? 'node' : 'node.exe'),
       join(runtime, 'dependencies/pnpm/bin/pnpm.cjs'),
       join(destination, 'runtime/cli/command-manager.js'),
-      join(destination, 'runtime/office-skills'),
     ].every(existsSync)
   } catch { return false }
 }
@@ -84,9 +83,12 @@ export async function prepareOfficialRelease(desktopRoot, target) {
     if (!resources) throw new Error('Official release has no reusable runtime resources')
     const metadata = JSON.parse(readFileSync(join(resources, 'runtime/primary-runtime/runtime.json'), 'utf8'))
     assertOfficialPrimaryRuntime(metadata,target)
-    if (!existsSync(join(resources, 'runtime/cli/command-manager.js')) || !existsSync(join(resources, 'runtime/office-skills'))) throw new Error('Official release is missing command/Office resources')
+    if (!existsSync(join(resources, 'runtime/cli/command-manager.js'))) throw new Error('Official release is missing command resources')
     rmSync(destination, { recursive: true, force: true }); mkdirSync(destination)
-    for (const name of ['primary-runtime', 'office-skills', 'cli']) copyOfficialRuntime(join(resources, 'runtime', name), join(destination, 'runtime', name))
+    // DSH 0.3 moved the Office skill assets into @deepseek-ai/dsh-skill-office;
+    // older archives still ship runtime/office-skills, so copy it only when present.
+    const payloads = ['primary-runtime', 'cli', ...(existsSync(join(resources, 'runtime/office-skills')) ? ['office-skills'] : [])]
+    for (const name of payloads) copyOfficialRuntime(join(resources, 'runtime', name), join(destination, 'runtime', name))
     writeOfficialRuntimeProvenance(join(destination,'runtime/primary-runtime'),target)
     writeFileSync(receipt, identity)
     if (!isOfficialReleaseCacheValid(destination, target)) throw new Error('Copied official runtime is incomplete or has broken executable links')

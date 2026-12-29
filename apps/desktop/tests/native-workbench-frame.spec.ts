@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ensureNativeWorkbenchFrame, verifyNativeWorkbenchFrame } from '../../../scripts/native-workbench-frame-patch.mjs'
 
+const specVersion = JSON.parse(await readFile(new URL('../../../scripts/native-workbench-frame-patch.json', import.meta.url), 'utf8')).version as string
+
 describe('Desktop native Conversation frame guard', () => {
   it('fails closed for unsupported installed bytes and leaves the original file untouched', async () => {
     const profile = await mkdtemp(join(tmpdir(), 'workdsh-desktop-frame-'))
@@ -12,7 +14,7 @@ describe('Desktop native Conversation frame guard', () => {
     try {
       await mkdir(join(pkg, 'lib'), { recursive: true })
       await writeFile(join(profile, 'package.json'), '{}')
-      await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-conversation', version: '0.2.1-rc.5' }))
+      await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-conversation', version: specVersion }))
       await writeFile(target, 'unexpected-runtime-bytes')
       await expect(ensureNativeWorkbenchFrame(profile)).rejects.toThrow('unsupported runtime bytes')
       await expect(verifyNativeWorkbenchFrame(profile)).rejects.toThrow('unsupported packaged runtime bytes')

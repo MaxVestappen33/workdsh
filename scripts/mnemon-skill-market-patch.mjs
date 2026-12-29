@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const spec = JSON.parse(await readFile(new URL('./mnemon-skill-market-patch.json', import.meta.url), 'utf8'))
 const hash = value => createHash('sha256').update(value).digest('hex')
-const patchedTabs = 'let Et=[`skills`,`evolution`,`evals`,`trash`]'
+const patchedTabs = 'let At=[`skills`,`evolution`,`evals`,`trash`]'
 const marketEntry = 'navigate({tab:`market`})'
 
 export function patchMnemonSkillMarket(source) {

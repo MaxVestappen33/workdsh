@@ -9,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import Tools from '@deepseek-ai/dsh-tools';
 import { registerExpertManagementTools } from '../../../../packages/plugins/experts/dist/tools/management-tools.js';
-import { FileSystem, LocalFileSystem, WorkingDirectory, createMessage, Agents, AgentLoop, Sessions, Projections, SystemPrompt, Llm, skillTool, SkillRequestAdapter } from '../helpers/skill-runtime.mjs';
+import { FileSystem, LocalFileSystem, WorkingDirectory, createMessage, Agents, AgentLoop, SessionData, Sessions, NativeRegistry, Projections, SystemPrompt, Llm, skillTool, SkillRequestAdapter } from '../helpers/skill-runtime.mjs';
 import Storage from '@deepseek-ai/dsh-storage';
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json';
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain';
@@ -163,6 +163,7 @@ async function boot(existingRoot, { profileAgents = false, connectors, seedDefau
 
   const ctx = new Context();
   ctx.provide('agentTeams', { tryMembership: () => undefined });
+  ctx.provide('subagents', { rootOf: agent => agent, namesOf: agent => ({ self: String(agent?.id ?? '') }) });
   const createCalls = [];
   try {
     ctx.provide('workdshIdentity', createIdentity());
@@ -700,9 +701,13 @@ test('authoring tool content preserves full definitions, CAS tokens and draft li
     h.ctx.workdshIdentity.resolve = async () => actor('owner-a');
     h.ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
     await h.ctx.plugin(Tools);
+    await h.ctx.plugin(NativeRegistry);
     registerExpertManagementTools(h.ctx);
     let call = 0;
-    const run = (name, args) => h.ctx.tools.execute({ callId: `author-${++call}`, name, arguments: args, signal: new AbortController().signal });
+    const run = async (name, args) => {
+      const batch = await h.ctx.tools.execute({ calls: [{ type: 'tool-call', id: `author-${++call}`, name, arguments: JSON.stringify(args) }], signal: new AbortController().signal });
+      return batch.results[0].result;
+    };
     const definition = fullDefinition('Authoring fixture');
     const { skillRequirements, futureRequirements, ...prose } = definition;
     const drafted = await run('workdsh_expert_create_draft', { definition: { ...prose, skill_requirements: [], future_requirements: [] } });
@@ -758,7 +763,7 @@ test('published expert persona and frozen Skill reach the official Agent Loop wi
     const personaConfig = rows.find(row => row.name === '@deepseek-ai/dsh-persona').config;
     const skillConfig = rows.find(row => row.name === '@deepseek-ai/dsh-skill-filesystem').config;
     const persona = await import(pathToFileURL(packageRequire.resolve('@deepseek-ai/dsh-persona')).href);
-    for (const plugin of [LocalFileSystem, WorkingDirectory, Sessions, Projections, SystemPrompt, Tools, Llm, Agents, AgentLoop]) await h.ctx.plugin(plugin);
+    for (const plugin of [LocalFileSystem, WorkingDirectory, SessionData, Sessions, Projections, SystemPrompt, Tools, NativeRegistry, Llm, Agents, AgentLoop]) await h.ctx.plugin(plugin);
     // Alter the dynamic source after publication: the expert must consume its snapshot.
     await writeFile(join(h.agentsHome, 'skills/sample-skill/SKILL.md'), '---\nname: sample-skill\ndescription: Changed dynamic fixture\n---\nDYNAMIC_SOURCE_AFTER_PUBLISH\n');
     class PublishedSkillAdapter extends SkillRequestAdapter {
@@ -996,10 +1001,14 @@ test('expert tools use live fixed-member admission and deny expiry or foreign id
   try {
     h.ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
     await h.ctx.plugin(Tools);
+    await h.ctx.plugin(NativeRegistry);
     const member = fixedMemberAdmission(h.ctx);
     const agent = { id: 'member-session' };
     registerExpertManagementTools(h.ctx);
-    const run = () => h.ctx.tools.execute({ callId: 'member-list', name: 'workdsh_expert_list', arguments: {}, agent, signal: new AbortController().signal });
+    const run = async () => {
+      const batch = await h.ctx.tools.execute({ calls: [{ type: 'tool-call', id: 'member-list', name: 'workdsh_expert_list', arguments: '{}' }], agent, signal: new AbortController().signal });
+      return batch.results[0].result;
+    };
     assert.equal((await run()).isError, false);
     member.revoke(); const expired = await run(); assert.equal(expired.isError, true); assert.match(expired.error.message, /Expired/);
     member.restore(); member.foreign(); const foreign = await run(); assert.equal(foreign.isError, true); assert.match(foreign.error.message, /identity mismatch/);

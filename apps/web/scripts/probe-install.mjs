@@ -72,8 +72,6 @@ try {
   await command(dsh, ['plugin', '--profile', 'probe', 'add', skillsTarball, tarball]);
   const config = await command(dsh, ['--profile', 'probe', '--dump-config']);
   assert.ok(config.includes('workdsh-installation-probe'));
-  assert.ok(config.includes("name: '@deepseek-ai/dsh-computer-use'"));
-  assert.ok(config.includes("name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'"));
   assert.ok(config.includes("name: '@deepseek-ai/dsh-browser-use'"));
   assert.ok(config.includes("name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'"));
   assert.ok(config.includes("name: '@deepseek-ai/dsh-experimental-auto-review'"));
@@ -144,8 +142,6 @@ try {
   await command(dsh, ['plugin', '--profile', 'probe', 'remove', 'workdsh-bundle']);
   const removed = await command(dsh, ['--profile', 'probe', '--dump-config']);
   assert.ok(!removed.includes('workdsh-installation-probe'));
-  assert.ok(!removed.includes("name: '@deepseek-ai/dsh-computer-use'"));
-  assert.ok(!removed.includes("name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'"));
   assert.ok(!removed.includes("name: '@deepseek-ai/dsh-browser-use'"));
   assert.ok(!removed.includes("name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'"));
   assert.ok(!removed.includes("name: '@deepseek-ai/dsh-experimental-auto-review'"));
