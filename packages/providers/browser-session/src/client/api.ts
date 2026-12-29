@@ -5,14 +5,23 @@ import type { BrowserFrame } from '../index.js';
 const PATH = '/api/workdsh-browser-session';
 
 async function request<T>(sessionId: string, operation: string, payload: object = {}, signal?: AbortSignal): Promise<T> {
-  const timeout = AbortSignal.timeout(15_000);
-  const response = await fetch(PATH, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId, operation, ...payload }),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
+  const timeout = AbortSignal.timeout(20_000);
+  let response: Response;
+  try {
+    response = await fetch(PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, operation, ...payload }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  } catch (cause) {
+    // AbortSignal.timeout 触发时会抛出原生 "signal timed out"，不要把它直接显示给用户。
+    if (timeout.aborted || (cause instanceof Error && /timed out/i.test(cause.message))) {
+      throw new Error('浏览器操作超时，请重试。');
+    }
+    throw cause;
+  }
   if (response.status === 404 && operation === 'status') return null as T;
   if (!response.ok) throw new Error(response.status === 404 ? '浏览器会话已结束。' : '浏览器操作失败，请重试。');
   return response.json() as Promise<T>;

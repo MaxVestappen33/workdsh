@@ -71,6 +71,7 @@ export function registerBrowserSessionConnection(ctx: Context): void {
         return response(frame);
       } catch (error) {
         if (request.signal.aborted) return response({ error: 'browser request canceled' }, 499);
+        ctx.logger.warn(`${browserSessionPath}: ${operation} failed: ${String(error)}`);
         if (error instanceof Error && /invalid|unavailable|not a live browser owner/u.test(error.message)) {
           return response({ error: error.message }, 400);
         }

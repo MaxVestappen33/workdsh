@@ -8,6 +8,8 @@ export interface ManagedChromium {
   readonly endpoint: string;
   readonly profileDir: string;
   readonly context: BrowserContext;
+  /** Electron worker 的原生 capturePage() 回环绕图端点；CDP 截图不可靠时优先使用。 */
+  readonly captureEndpoint?: { readonly url: string; readonly token: string };
   close(): Promise<void>;
 }
 

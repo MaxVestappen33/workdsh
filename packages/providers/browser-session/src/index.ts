@@ -2,6 +2,7 @@
 
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -66,6 +67,69 @@ const MCP_NAME = 'workdsh-playwright';
 const TOOL_PREFIX = `mcp__${MCP_NAME}__`;
 const RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
 
+/**
+ * CDP 直接抓图。Playwright 的 page.screenshot 隐含 fromSurface=true，而在麒麟/统信等
+ * Linux 环境的 offscreen BrowserWindow 上合成表面可能为空，Page.captureScreenshot 会
+ * 失败或超时（右侧任务浏览器黑屏、地址栏留空、报「浏览器操作失败，请重试。」）；
+ * fromSurface=false 走渲染器视图软件抓图，是该场景下的稳定回退。
+ */
+async function captureByCdp(page: import('playwright-core').Page, fromSurface: boolean): Promise<Buffer | undefined> {
+  let cdp: import('playwright-core').CDPSession | undefined;
+  try {
+    cdp = await page.context().newCDPSession(page);
+    // 必须给 CDP 截图设硬超时：麒麟 arm64 上 Page.captureScreenshot 可能永久挂起，
+    // 没有超时会让整条 Session 操作队列（含 MCP 工具）一起卡死。
+    const result = await Promise.race([
+      cdp.send('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 65,
+        fromSurface,
+        captureBeyondViewport: false,
+      }),
+      delay(4_000).then(() => undefined),
+    ]);
+    return result?.data ? Buffer.from(result.data, 'base64') : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (cdp) await cdp.detach().catch(() => {});
+  }
+}
+
+async function capturePageJpeg(page: import('playwright-core').Page): Promise<Buffer> {
+  // Linux 缩短首选路径超时，确保在客户端 15s 请求超时前还能走到后续回退。
+  const timeout = process.platform === 'linux' ? 3_000 : 10_000;
+  try {
+    return await page.screenshot({ type: 'jpeg', quality: 65, animations: 'disabled', timeout });
+  } catch (primary) {
+    for (const fromSurface of [false, true]) {
+      const jpeg = await captureByCdp(page, fromSurface);
+      if (jpeg) return jpeg;
+    }
+    throw primary;
+  }
+}
+
+/** 通过 Electron worker 的原生 capturePage() 服务取图；失败返回 undefined 以便回退 CDP。 */
+async function captureNativeFrame(
+  endpoint: { readonly url: string; readonly token: string },
+  signal: AbortSignal,
+): Promise<BrowserFrame | undefined> {
+  try {
+    const response = await fetch(`${endpoint.url}/capture`, {
+      method: 'POST',
+      headers: { 'x-workdsh-token': endpoint.token },
+      // 小于客户端 15s 超时，避免 native 路径挂起时整个请求超时。
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    });
+    if (!response.ok) return undefined;
+    const frame = await response.json() as BrowserFrame;
+    return typeof frame.jpegBase64 === 'string' && frame.jpegBase64.length > 0 ? frame : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Register only for future Agent activations; existing sessions keep their original provider. */
 export function apply(ctx: Context, config: Config): void {
   if (!config.electronExecutable?.trim() && !config.executablePath?.trim()) {
@@ -102,8 +166,18 @@ export function apply(ctx: Context, config: Config): void {
       if (!page || page.isClosed()) throw new Error(`${MCP_NAME}: Session has no browser page`);
       await action?.(page);
       combined.throwIfAborted();
+      // 优先用 worker 原生 capturePage() 取图；麒麟 arm64 上 CDP 截图会挂起，而原生路径
+      // 走合成器离屏缓冲，与 MCP 的 DOM 导航同样可靠。失败再回退 Playwright/CDP 截图。
+      const native = browser.captureEndpoint
+        ? await captureNativeFrame(browser.captureEndpoint, combined)
+        : undefined;
+      if (native) {
+        combined.throwIfAborted();
+        if (action && (revisions.get(agent) ?? 0) === revision) activity(agent, 'page');
+        return native;
+      }
       const viewport = page.viewportSize();
-      const jpeg = await page.screenshot({ type: 'jpeg', quality: 65, animations: 'disabled', timeout: 10_000 });
+      const jpeg = await capturePageJpeg(page);
       combined.throwIfAborted();
       if (action && (revisions.get(agent) ?? 0) === revision) activity(agent, 'page');
       return {
@@ -150,7 +224,9 @@ export function apply(ctx: Context, config: Config): void {
       if (!['http:', 'https:'].includes(url.protocol) || value.length > 2_048) {
         throw new Error('browser URL is invalid');
       }
-      return view(agent, signal, async page => { await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20_000 }); });
+      return view(agent, signal, async page => {
+        await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: process.platform === 'linux' ? 10_000 : 20_000 });
+      });
     },
   } satisfies BrowserSessionView);
   ctx.inject(['connection', 'workdshIdentity'], remote => registerBrowserSessionConnection(remote));

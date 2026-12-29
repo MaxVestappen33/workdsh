@@ -1,7 +1,7 @@
 /** Browser worker backed by the Chromium already shipped inside Desktop's Electron. */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -72,6 +72,25 @@ async function readyEndpoint(port: number, child: ChildProcess, workerOutput: ()
   throw new Error(`Electron browser worker did not publish a page${workerDetail(workerOutput())}`);
 }
 
+/** 读取 worker 发布的原生 capturePage() 端点；旧版 worker 没有该文件时返回 undefined。 */
+async function readCaptureEndpoint(profileDir: string, signal?: AbortSignal): Promise<{ url: string; token: string } | undefined> {
+  const file = join(profileDir, 'workdsh-capture-endpoint');
+  // CDP 页面可能在原生端点文件写入前就已就绪，短暂轮询避免启动竞态。
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    try {
+      const raw = JSON.parse(await readFile(file, 'utf8')) as { port?: unknown; token?: unknown };
+      if (typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0
+        && typeof raw.token === 'string' && raw.token.length > 0) {
+        return { url: `http://127.0.0.1:${raw.port}`, token: raw.token };
+      }
+    } catch { /* 端点文件可能尚未写入。 */ }
+    await delay(50, undefined, { signal });
+  }
+  return undefined;
+}
+
 export function electronWorkerArguments(port: number, profileDir: string, applicationPath?: string): string[] {
   if (applicationPath !== undefined && !isAbsolute(applicationPath)) throw new Error('Electron application path must be absolute');
   return [
@@ -102,6 +121,7 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
     child.stdout?.on('data', captureWorkerOutput);
     child.stderr?.on('data', captureWorkerOutput);
     const endpoint = await readyEndpoint(port, child, () => workerOutput, signal);
+    const captureEndpoint = await readCaptureEndpoint(profileDir, signal);
     browser = await chromium.connectOverCDP(endpoint);
     const context: BrowserContext | undefined = browser.contexts()[0];
     if (!context || context.pages().length === 0) throw new Error('Electron browser worker has no page');
@@ -110,6 +130,7 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
     let closing: Promise<void> | undefined;
     return {
       endpoint, profileDir, context,
+      ...captureEndpoint === undefined ? {} : { captureEndpoint },
       close: () => closing ??= (async () => {
         try { await ownedBrowser.close(); }
         finally {
