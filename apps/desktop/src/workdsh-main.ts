@@ -3,6 +3,8 @@ import {composeInstalledEnterprisePlugins,installedEnterprisePlugins} from './en
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, screen, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { exec, spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { createServer } from 'node:http'
 import {
   existsSync,
   mkdirSync,
@@ -417,6 +419,15 @@ function startBrowserWorker(request: { port: number, profile: string }): void {
   app.setPath('userData', request.profile)
   app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1')
   app.commandLine.appendSwitch('remote-debugging-port', String(request.port))
+  if (process.platform === 'linux') {
+    // 浏览器 worker 由载体单独拉起、Playwright 通过 connectOverCDP 接入，拿不到 Playwright
+    // 自行启动 Chromium 时附带的默认开关。麒麟 arm64 等 Linux 环境下，旧版 CDP 截图路径会让
+    // Page.captureScreenshot 卡住/失败（MCP 的 DOM 导航仍成功，但右侧任务浏览器取图报
+    // 「浏览器操作失败，请重试。」、画面黑屏、地址栏留空）。对齐 Playwright 的新截图 surface 开关。
+    app.commandLine.appendSwitch('enable-features', 'CDPScreenshotNewSurface')
+    // 信创服务器 /dev/shm 通常较小，避免 Chromium 因共享内存不足导致渲染或截图失败。
+    app.commandLine.appendSwitch('disable-dev-shm-usage')
+  }
   void app.whenReady().then(async () => {
     const page = new BrowserWindow({
       show: false,
@@ -434,6 +445,44 @@ function startBrowserWorker(request: { port: number, profile: string }): void {
     disableSpellcheckDictionaryDownloads(page)
     page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     await page.loadURL('about:blank')
+    // Linux（银河麒麟 arm64 等）上 CDP 的 Page.captureScreenshot 会挂起或失败，导致右侧
+    // 任务浏览器取图超时（signal timed out / 黑屏 / 地址栏留空），而 MCP 的 DOM 导航与
+    // 快照仍正常。这里额外提供基于 Electron 原生 webContents.capturePage() 的回环绕图服务，
+    // 走合成器离屏缓冲而非 CDP 截图路径；端点与一次性令牌写入 profile 目录供宿主读取。
+    if (process.platform === 'linux') {
+      const token = randomBytes(24).toString('hex')
+      const capture = createServer(async (req, res) => {
+        const reply = (status: number, body: unknown): void => {
+          res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          res.end(JSON.stringify(body))
+        }
+        if (req.method !== 'POST' || req.headers['x-workdsh-token'] !== token) {
+          reply(403, { error: 'forbidden' })
+          return
+        }
+        try {
+          const image = await page.webContents.capturePage()
+          if (image.isEmpty()) {
+            reply(500, { error: 'empty capture' })
+            return
+          }
+          const { width, height } = image.getSize()
+          reply(200, {
+            url: page.webContents.getURL(),
+            title: page.webContents.getTitle(),
+            width,
+            height,
+            jpegBase64: image.toJPEG(65).toString('base64'),
+          })
+        } catch (error) {
+          reply(500, { error: String(error) })
+        }
+      })
+      await new Promise<void>(resolve => capture.listen(0, '127.0.0.1', resolve))
+      const address = capture.address()
+      const port = address !== null && typeof address !== 'string' ? address.port : 0
+      writeFileSync(join(request.profile, 'workdsh-capture-endpoint'), JSON.stringify({ port, token }))
+    }
     process.stdout.write('WORKDSH_BROWSER_WORKER_READY\n')
   }).catch(error => {
     process.stderr.write(`WorkDSH browser worker failed: ${String(error)}\n`)
@@ -1201,14 +1250,55 @@ async function startUpdateProgressWindow(request: UpdateProgressRequest): Promis
     // 等主程序完全退出，避免安装器认为应用仍在运行而先杀进程。
     await new Promise(resolve => setTimeout(resolve, 1500))
     await new Promise<void>(resolve => {
-      const child = spawn(request.installer, ['/S', '--updated'], { stdio: 'ignore', windowsHide: true })
+      // Linux 的 installer 是 install.sh 脚本：等它执行完（含提权 dpkg 与重新拉起应用）。
+      // Windows 仍是 NSIS 安装器，需要 /S --updated 静默参数。
+      const child = process.platform === 'linux'
+        ? spawn('/bin/sh', [request.installer], { stdio: 'ignore' })
+        : spawn(request.installer, ['/S', '--updated'], { stdio: 'ignore', windowsHide: true })
       child.once('error', () => resolve())
       child.once('exit', () => resolve())
     })
+    // Linux 的 install.sh 在末尾已 nohup 拉起新版本，这里给新进程一点时间接管界面再退出进度页。
+    if (process.platform === 'linux') await new Promise(resolve => setTimeout(resolve, 1500))
   } finally {
     if (!page.isDestroyed()) page.destroy()
     app.quit()
   }
+}
+
+/** Linux 升级重启后读取安装结果标记；失败时弹窗告知用户，避免静默停在旧版本。 */
+function reportLinuxInstallStatus(): void {
+  if (process.platform !== 'linux' || !app.isPackaged) return
+  const statusFile = join(app.getPath('userData'), 'logs', 'install-status.json')
+  if (!existsSync(statusFile)) return
+  let ok = false
+  let reason = 'unknown'
+  let version = ''
+  try {
+    const parsed = JSON.parse(readFileSync(statusFile, 'utf8')) as { ok?: unknown, reason?: unknown, version?: unknown }
+    ok = parsed.ok === true
+    if (typeof parsed.reason === 'string') reason = parsed.reason
+    if (typeof parsed.version === 'string') version = parsed.version
+  } catch { /* 标记损坏时按失败处理 */ }
+  try { rmSync(statusFile, { force: true }) } catch { /* 清理失败不影响提示 */ }
+  if (ok) {
+    const log = createDebugLog(join(app.getPath('userData'), 'logs'), 'update')
+    log.write(`[${new Date().toISOString()}] linux install confirmed version=${version}\n`)
+    return
+  }
+  const detail = reason === 'no-privilege'
+    ? '安装程序未能获得管理员权限（需要 root、PolicyKit 授权或免密 sudo）。'
+    : reason === 'dpkg-failed'
+      ? 'dpkg 安装失败，可能是包名冲突、依赖缺失或磁盘空间不足。'
+      : '安装过程异常中断。'
+  void dialog.showMessageBox({
+    type: 'error',
+    title: '更新未成功',
+    message: '新版本未能完成安装，当前仍为旧版本',
+    detail: `${detail}\n\n详细日志：${join(app.getPath('userData'), 'logs', 'update-install.log')}`,
+    buttons: ['知道了'],
+    noLink: true,
+  })
 }
 
 /** 安装阶段进度页的工作目录：必须是安装目录之外的副本，安装器才能覆盖 $INSTDIR。 */
@@ -1225,8 +1315,9 @@ function removeDirectory(target: string): Promise<void> {
   })
 }
 
-/** 清掉上一次升级留下的进度页副本与缓存；新版本启动时调用。 */
+/** 清掉上一次升级留下的进度页副本与缓存；新版本启动时调用（仅 Windows 使用 robocopy/rd 副本）。 */
 async function cleanProgressHelper(): Promise<void> {
+  if (process.platform !== 'win32') return
   const helperDirectory = progressHelperDirectory()
   const dataDirectory = join(app.getPath('temp'), 'workdsh-update-progress')
   if (existsSync(helperDirectory)) await removeDirectory(helperDirectory)
@@ -1289,13 +1380,43 @@ async function installUpdate(candidate: UpdateCandidate, installerPath: string):
     }
     if (process.platform === 'linux') {
       // Linux：等本进程退出后由独立助手脚本提权执行 dpkg -i 并重新拉起应用。
-      await launchLinuxInstaller({
+      // 同时启动独立进度进程持续显示“正在安装更新”窗口，与 Windows 体验一致：
+      // 主程序退出后进度页仍停留，直到 dpkg 安装完成、新版本拉起才自行退出。
+      const statusFile = join(app.getPath('userData'), 'logs', 'install-status.json')
+      const stagingDirectory = join(app.getPath('userData'), 'updates', 'staging', candidate.version)
+      const installScript = await launchLinuxInstaller({
         debPath: installerPath,
         executablePath: app.getPath('exe'),
         pid: process.pid,
-        stagingDirectory: join(app.getPath('userData'), 'updates', 'staging', candidate.version),
+        stagingDirectory,
         logFile: join(app.getPath('userData'), 'logs', 'update-install.log'),
+        statusFile,
+        // install.sh 由进度助手进程在进度页显示后执行，避免重复执行两次。
+        launch: false,
       })
+      const helperUserData = join(app.getPath('temp'), 'workdsh-update-progress')
+      const readyFlag = join(app.getPath('temp'), `workdsh-update-ready-${String(process.pid)}.flag`)
+      try { rmSync(readyFlag, { force: true }) } catch { /* 旧标记删不掉不影响本次交接 */ }
+      const bounds = updateWindow !== undefined && !updateWindow.isDestroyed() && !updateWindow.isMinimized()
+        ? updateWindow.getBounds()
+        : undefined
+      const args = [
+        `--user-data-dir=${helperUserData}`,
+        `--update-progress=${installScript}`,
+        `--update-target=${candidate.version}`,
+        `--update-ready=${readyFlag}`,
+        ...(bounds === undefined ? [] : [`--update-bounds=${bounds.x},${bounds.y},${bounds.width},${bounds.height}`]),
+      ]
+      const helper = spawn(process.execPath, args, { detached: true, stdio: 'ignore' })
+      helper.unref()
+      updateLog?.write(`[${new Date().toISOString()}] linux-helper-spawned ${String(helper.pid)}\n`)
+      if (!await waitForMarker(readyFlag, 20_000)) {
+        // 进度页未能启动：回退为独立执行安装脚本，仍保证升级能进行。
+        updateLog?.write(`[${new Date().toISOString()}] linux-progress-timeout, direct-install\n`)
+        const fallback = spawn('/bin/sh', [installScript], { detached: true, stdio: 'ignore' })
+        fallback.unref()
+      }
+      try { rmSync(readyFlag, { force: true }) } catch { /* 标记清理失败无影响 */ }
       quitForUpdate()
       return
     }
@@ -3152,6 +3273,8 @@ if (!app.requestSingleInstanceLock()) {
     installConnectionMenu()
     // 先创建更新服务，托盘菜单才能包含“检查更新/新版本”入口。
     startUpdater()
+    // Linux 升级重启后：若安装失败则弹窗告知，避免静默停留在旧版本。
+    reportLinuxInstallStatus()
     installTray()
     installLoginHandlers()
     installMiniAssistantHandlers()
