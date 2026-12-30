@@ -19,7 +19,7 @@ The Desktop Profile bundles three separate third-party plugins:
 - [`dshmarket`](https://www.npmjs.com/package/dshmarket) version 1.89.1 for
   DSH community plugin discovery. Source and MIT license:
   <https://github.com/dsh-market/dsh-market>.
-- [`dsh-mnemon`](https://www.npmjs.com/package/dsh-mnemon) version 1.0.8 as the
+- [`dsh-mnemon`](https://www.npmjs.com/package/dsh-mnemon) version 1.0.10 as the
   built-in memory and skill-evolution bundle. Source and MIT license:
   <https://github.com/omdsh-dev/dsh-mnemon>.
 

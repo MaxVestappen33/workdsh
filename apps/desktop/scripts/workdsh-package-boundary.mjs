@@ -36,7 +36,7 @@ export const CATALOG_PACKAGES = Object.freeze({
 // Their own `dsh.bundle.patch` supplies the Loader entries; never copy those rows
 // into the Profile patch, which would duplicate entry ids.
 export const BUILTIN_BUNDLES = Object.freeze({
-  'dsh-mnemon': '1.0.8',
+  'dsh-mnemon': '1.0.10',
 })
 
 // Loader ids each built-in bundle must contribute to the default composition.
