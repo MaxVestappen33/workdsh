@@ -39,7 +39,7 @@ function parseArgs(argv) {
 /** 执行一步命令；失败默认中止。 */
 function run(label, command, args, { cwd = root, tolerateFailure = false } = {}) {
   console.log(`\n==> ${label}`)
-  const result = spawnSync(command, args, { cwd, stdio: 'inherit' })
+  const result = spawnSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
   if (result.error) throw result.error
   if (result.status !== 0 && !tolerateFailure) throw new Error(`${label} 失败（退出码 ${result.status}）`)
 }
@@ -85,7 +85,7 @@ async function stopExistingDev() {
 
 async function launchDev() {
   console.log('\n==> 启动桌面开发进程')
-  const child = spawn('corepack', ['yarn', 'dev'], { cwd: root, stdio: 'inherit' })
+  const child = spawn('corepack', ['yarn', 'dev'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
   const code = await new Promise(resolve => child.on('exit', resolve))
   process.exitCode = typeof code === 'number' ? code : 1
 }
