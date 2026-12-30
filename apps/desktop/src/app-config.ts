@@ -141,6 +141,10 @@ export interface ServerConfig {
   resourceLibraryQuotaPath: string
   /** 桌面端工作区与会话登记：登录后上报、地址调整与新增会话同步。 */
   clientWorkspaceSyncPath: string
+  /** 账户管理：查询/保存个人信息（姓名、部门、身份证号、联系电话）。 */
+  accountProfilePath: string
+  /** 账户管理：修改登录密码。 */
+  accountChangePasswordPath: string
   /** 发布记录中的应用标识，与服务端表 app_id 对应。 */
   appId: string
   /** 自动检查更新的间隔（分钟），默认 360。 */
@@ -281,6 +285,10 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     resourceLibraryQuotaPath: '/resourceLibrary/aiClientResourceLibrary/client/quota',
     /** 工作区与会话同步：与桌面客户端接口同在 desktop-client 命名空间，走 X-Access-Token 鉴权。 */
     clientWorkspaceSyncPath: '/desktop-client/clientWorkspace/sync',
+    /** 账户管理：个人信息查询与保存；后台表就绪后按此路径对接。 */
+    accountProfilePath: '/desktop-client/account/profile',
+    /** 账户管理：修改密码；后台就绪后按此路径对接，桌面不再跳 Web SSO。 */
+    accountChangePasswordPath: '/desktop-client/account/changePassword',
   },
 }
 
@@ -318,6 +326,8 @@ export const SERVER_PATH_FIELDS = [
   'assetGatePolicyPath', 'assetGateSnapshotPath', 'assetGateReportPath', 'assetGateSignaturePath',
   'cloudLibraryUploadPath',
   'resourceLibraryListPath', 'resourceLibraryRenamePath', 'resourceLibraryDeletePath', 'resourceLibraryPresignedUrlPath', 'resourceLibraryQuotaPath',
+  'clientWorkspaceSyncPath',
+  'accountProfilePath', 'accountChangePasswordPath',
 ] as const
 
 /** server 段中非路径的标量字段，各自有独立校验。 */

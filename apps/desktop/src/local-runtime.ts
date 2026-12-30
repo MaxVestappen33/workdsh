@@ -330,9 +330,8 @@ export function desktopSkillMarketPatch(home: string, server: ServerConfig): str
 }
 
 /**
- * 账号菜单「密码修改」的后台单点配置注入层。account-settings 与其它功能插件一样是
- * Desktop/Web 共用的 Profile 包，不能自己读载体配置，因此由这里把入口地址与参数接口路径
- * 作为插件选项交给它；缺失时插件回退到内置默认值。
+ * 账号设置插件的配置注入层。account-settings 是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置；由这里注入积分、账户资料/改密路径，以及历史 SSO 相关字段。
  */
 export function desktopAccountSsoPatch(home: string, server: ServerConfig): string | undefined {
   const ssoUrl = typeof server.adminSsoUrl === 'string' && /^https?:\/\//u.test(server.adminSsoUrl) ? server.adminSsoUrl : undefined
@@ -340,6 +339,8 @@ export function desktopAccountSsoPatch(home: string, server: ServerConfig): stri
   if (typeof server.adminSsoParamsPath === 'string' && /^\/(?!\/)/u.test(server.adminSsoParamsPath)) rows.push(['ssoParams', server.adminSsoParamsPath])
   // 积分接口由 Higress 提供，路径本身以 // 开头，这里保留原样交给插件。
   if (typeof server.pointsUsagePath === 'string' && /^\/{1,2}(?!\/)/u.test(server.pointsUsagePath)) rows.push(['pointsUsage', server.pointsUsagePath])
+  if (typeof server.accountProfilePath === 'string' && /^\/(?!\/)/u.test(server.accountProfilePath)) rows.push(['accountProfile', server.accountProfilePath])
+  if (typeof server.accountChangePasswordPath === 'string' && /^\/(?!\/)/u.test(server.accountChangePasswordPath)) rows.push(['accountChangePassword', server.accountChangePasswordPath])
   if (ssoUrl === undefined && rows.length === 0) return undefined
   const patch = join(home, '.account-sso.patch.yml')
   const sso = ssoUrl === undefined ? '' : `    ssoUrl: ${JSON.stringify(ssoUrl)}\n`
