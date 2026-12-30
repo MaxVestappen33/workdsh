@@ -1,5 +1,5 @@
 /**
- * 预置工作区保护：确保「悬浮球工作区」「技能工作区」「MCP工作区」存在，并禁止删除
+ * 预置工作区保护：确保「悬浮球工作区」「技能工作区」「连接器工作区」存在，并禁止删除
  * 这些预置工作区与默认工作区。
  *
  * 目录固定为应用数据目录下的英文目录（路径由载体 IPC 提供，默认地址与悬浮球同源），
@@ -11,6 +11,8 @@
 interface PresetWorkspaceSpec {
   readonly dir: string
   readonly title: string
+  /** 旧版本预置的显示名：若仍在用则迁移为当前 title，已被用户手动改名的不动。 */
+  readonly legacyTitles?: readonly string[]
   readonly idKey: string
   readonly titleAppliedKey: string
 }
@@ -30,7 +32,8 @@ const PRESET_WORKSPACES: readonly PresetWorkspaceSpec[] = [
   },
   {
     dir: 'mcp-workspace',
-    title: 'MCP工作区',
+    title: '连接器工作区',
+    legacyTitles: ['MCP工作区'],
     idKey: 'workdsh.mcp.workspaceId',
     titleAppliedKey: 'workdsh.mcp.titleApplied',
   },
@@ -42,6 +45,7 @@ const DELETE_MENU_TEXT = '删除工作区'
 interface WorkspaceRow {
   readonly workspaceId: string
   readonly path?: string
+  readonly title?: string
   readonly label?: string
 }
 
@@ -101,6 +105,7 @@ async function ensurePreset(workspaces: WorkspacesPort, spec: PresetWorkspaceSpe
   const existing = items().find(item => item.path === directory);
   if (existing !== undefined) {
     window.localStorage.setItem(spec.idKey, existing.workspaceId);
+    await migratePresetTitle(workspaces, spec, existing);
     return;
   }
   // 列表尚未刷新（刚创建过、快照里还没出现）时不重复创建；但记录已失效（被删除）要继续重建。
@@ -118,6 +123,28 @@ async function ensurePreset(workspaces: WorkspacesPort, spec: PresetWorkspaceSpe
     await appendToEnd(workspaces, workspace.workspaceId);
   } catch (error) {
     console.warn('[tongyun-mini-assistant] ensure preset workspace failed', spec.dir, error);
+  }
+}
+
+/** 旧版预置显示名迁移：仅当当前标题仍是旧预置名时改为新名，不覆盖用户手动重命名。 */
+async function migratePresetTitle(
+  workspaces: WorkspacesPort,
+  spec: PresetWorkspaceSpec,
+  existing: WorkspaceRow,
+): Promise<void> {
+  const legacy = spec.legacyTitles;
+  if (legacy === undefined || legacy.length === 0) return;
+  const current = (existing.title ?? existing.label ?? '').trim();
+  if (!legacy.includes(current) || current === spec.title) return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 400));
+    try {
+      await workspaces.rename(existing.workspaceId, spec.title);
+      window.localStorage.setItem(spec.titleAppliedKey, '1');
+      return;
+    } catch (error) {
+      console.warn('[tongyun-mini-assistant] migrate preset workspace title failed', spec.dir, error);
+    }
   }
 }
 
