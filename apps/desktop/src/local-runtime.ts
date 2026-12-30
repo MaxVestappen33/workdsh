@@ -328,11 +328,12 @@ export function desktopAccountSsoPatch(home: string, server: ServerConfig): stri
 }
 
 /**
- * 云端资料库接口路径的注入层。library 是 Desktop/Web 共用的 Profile 包，
- * 不能自己读载体配置；由这里把 server 段的上传与列表管理路径作为插件选项注入。
- * 缺配置时不写这一层，插件回退内置默认值（后台尚未实现时仍然调用同一批约定路径）。
+ * 云端资料库接口路径与特性开关的注入层。library 是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置；由这里把 server 段的上传与列表管理路径、以及登录时后台返回的
+ * showUploadButton（对应后台 ytsj.resource-library.show-upload-button）作为插件选项注入。
+ * 始终写这一层，以便开关为 false 时 Host 侧 fail closed 关闭入口。
  */
-export function desktopCloudLibraryPatch(home: string, server: ServerConfig): string | undefined {
+export function desktopCloudLibraryPatch(home: string, server: ServerConfig, enabled: boolean): string {
   const rowsOf = (value: unknown): value is string => typeof value === 'string' && /^\/(?!\/)/u.test(value)
   const uploadRows = ([
     ['upload', server.cloudLibraryUploadPath],
@@ -344,11 +345,11 @@ export function desktopCloudLibraryPatch(home: string, server: ServerConfig): st
     ['presignedUrl', server.resourceLibraryPresignedUrlPath],
     ['quota', server.resourceLibraryQuotaPath],
   ] as const).flatMap(([name, value]) => (rowsOf(value) ? [[name, value] as [string, string]] : []))
-  if (uploadRows.length === 0 && resourceRows.length === 0) return undefined
   const paths = uploadRows.length === 0 ? '' : `      paths:\n${uploadRows.map(([name, value]) => `        ${name}: ${JSON.stringify(value)}\n`).join('')}`
   const resourcePaths = resourceRows.length === 0 ? '' : `      resourcePaths:\n${resourceRows.map(([name, value]) => `        ${name}: ${JSON.stringify(value)}\n`).join('')}`
   const patch = join(home, '.cloud-library.patch.yml')
-  writeFileSync(patch, `- id: workdsh-library\n  config:\n    cloudLibrary:\n${paths}${resourcePaths}`, { mode: 0o600 })
+  // 始终显式注入 enabled，Host 侧据此 fail closed 关闭对话页两个上传入口与云端资料库页。
+  writeFileSync(patch, `- id: workdsh-library\n  config:\n    cloudLibrary:\n      enabled: ${enabled ? 'true' : 'false'}\n${paths}${resourcePaths}`, { mode: 0o600 })
   return patch
 }
 

@@ -54,6 +54,22 @@ function nestedArchive(directory, depth = 0) {
     if (entry.isDirectory()) { const found = nestedArchive(path, depth + 1); if (found) return found }
   }
 }
+/** Prefer an explicit override or a system 7-Zip; fall back to electron-builder's cached 7za. */
+function resolve7zExecutable() {
+  if (process.env.WORKDSH_7ZIP) return process.env.WORKDSH_7ZIP
+  const installed = join(process.env.ProgramFiles ?? 'C:\\Program Files', '7-Zip/7z.exe')
+  if (existsSync(installed)) return installed
+  const builderCache = join(process.env.LOCALAPPDATA ?? '', 'electron-builder', 'Cache', '7zip@1.0.0')
+  if (existsSync(builderCache)) {
+    const cached = readdirSync(builderCache, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .map(entry => join(builderCache, entry.name, 'bin', '7za.exe'))
+      .filter(existsSync)
+      .sort()
+    if (cached.length > 0) return cached.at(-1)
+  }
+  return installed
+}
 export async function prepareOfficialRelease(desktopRoot, target) {
   const artifact = officialDesktopArtifact(target)
   const cache = join(desktopRoot, 'build/official-release-cache'); mkdirSync(cache, { recursive: true })
@@ -74,7 +90,7 @@ export async function prepareOfficialRelease(desktopRoot, target) {
   try {
     if (target.startsWith('mac-')) execFileSync('/usr/bin/ditto', ['-x', '-k', archive, temporary], { stdio: 'inherit' })
     else {
-      const sevenZip = process.env.WORKDSH_7ZIP ?? join(process.env.ProgramFiles ?? 'C:\\Program Files', '7-Zip/7z.exe')
+      const sevenZip = resolve7zExecutable()
       execFileSync(sevenZip, ['x', '-y', archive, '-o' + temporary], { stdio: 'inherit' })
       const inner = nestedArchive(temporary)
       if (inner) execFileSync(sevenZip, ['x', '-y', inner, '-o' + join(temporary, 'application')], { stdio: 'inherit' })

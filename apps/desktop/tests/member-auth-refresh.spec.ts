@@ -31,7 +31,7 @@ function backend(realname: string, status = 200): typeof fetch {
 
 it('refreshes the Main snapshot from the backend before /auth/me serves the new name', async () => {
   const { AccountLogin, startAccountAuthority } = await import('../src/member-auth.ts')
-  const login = AccountLogin.restore(config, user, 'token', { id: 'u-1' }, backend('系统管理员'))
+  const login = AccountLogin.restore(config, user, 'token', { id: 'u-1' }, false, backend('系统管理员'))
   const authority = await startAccountAuthority(login, () => {})
   const headers = { authorization: `Bearer ${authority.key}` }
   try {
@@ -45,7 +45,7 @@ it('refreshes the Main snapshot from the backend before /auth/me serves the new 
 
 it('reports a definitive backend rejection instead of leaving the snapshot stale silently', async () => {
   const { AccountLogin, startAccountAuthority } = await import('../src/member-auth.ts')
-  const login = AccountLogin.restore(config, user, 'token', { id: 'u-1' }, backend('管理员', 401))
+  const login = AccountLogin.restore(config, user, 'token', { id: 'u-1' }, false, backend('管理员', 401))
   const unauthorized = vi.fn()
   const authority = await startAccountAuthority(login, () => {}, unauthorized)
   try {

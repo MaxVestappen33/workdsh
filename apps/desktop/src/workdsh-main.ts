@@ -49,6 +49,7 @@ import { normalizePanelMode } from './mini-assistant-state.ts'
 import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelForeground, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 import { captureLikelyTarget } from './page-capture-service.ts'
+import { ClientWorkspaceSync } from './client-workspace-sync.ts'
 
 /** 页面分析会话登记文件：Host 侧据此只向页面分析面板自动注入页面分析技能。 */
 function pageAnalysisSessionsFile(): string {
@@ -109,6 +110,8 @@ let verifyTimer: ReturnType<typeof setInterval> | undefined
 let verifying = false
 /** 运行日志导出在途：保存对话框是模态的，但仍挡住重复触发。 */
 let exportingRuntimeLogs = false
+/** 登录后工作区与会话的后台同步器（含地址设置弹窗），退出登录时停止。 */
+let clientWorkspaceSync: ClientWorkspaceSync | undefined
 
 /** 退出清理的总预算：本机进程已立即结束，剩下的收尾（后台登出、存储清理）不应再拖住退出。 */
 const QUIT_CLEANUP_DEADLINE_MS = 3_000
@@ -374,6 +377,9 @@ function startBrowserWorker(request: { port: number, profile: string }): void {
   // registers every task's browser worker as another foreground application.
   // Accessory permits the hidden browser window without a Dock icon or menu bar.
   if (process.platform === 'darwin') app.setActivationPolicy('accessory')
+  // 浏览器 worker 只承载这一个隐藏窗口；窗口关闭 / 渲染器崩溃时主动退出，让宿主侧
+  // 通过 worker 进程 exit（lost 信号）重建会话浏览器，而不是留下无页面的僵尸 CDP 端点。
+  app.on('window-all-closed', () => { app.exit(0) })
   app.setPath('userData', request.profile)
   app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1')
   app.commandLine.appendSwitch('remote-debugging-port', String(request.port))
@@ -1926,16 +1932,17 @@ function rememberCommandSpace(home?: string): void {
  */
 function marketPatchLayers(home: string, modelStateDir?: string, assetGateStateDir?: string, assetGatePolicyDir?: string): string[] {
   try {
-    const server = loadConfig().server
+    const config = loadConfig()
+    const server = config.server
     const connector = desktopConnectorMarketPatch(home, server, { node: bundledNodeExecutable(), pnpm: join(bundledPrimaryRuntime(), 'dependencies', 'pnpm', 'bin', 'pnpm.cjs') })
     const skill = desktopSkillMarketPatch(home, server)
-    const account = desktopAccountSsoPatch(home, server)
+    const accountSso = desktopAccountSsoPatch(home, server)
     const prompt = desktopPromptPatch(home, server)
     const model = desktopModelMarketPatch(home, server, modelStateDir)
     const expert = desktopExpertMarketPatch(home, server)
     const assetGate = desktopAssetGatePatch(home, server, assetGateStateDir, assetGatePolicyDir)
-    const cloudLibrary = desktopCloudLibraryPatch(home, server)
-    return [connector, skill, account, prompt, model, expert, assetGate, cloudLibrary].filter((patch): patch is string => patch !== undefined)
+    const cloudLibrary = desktopCloudLibraryPatch(home, server, account?.login.showUploadButton === true)
+    return [connector, skill, accountSso, prompt, model, expert, assetGate, cloudLibrary].filter((patch): patch is string => patch !== undefined)
   } catch (error) {
     process.stderr.write(`[startup] 市场接口路径与本机包安装配置未注入，插件将使用内置默认值：${error instanceof Error ? error.message : String(error)}\n`)
     return []
@@ -2265,6 +2272,7 @@ async function leaveWorkspace(options: { quitting?: boolean } = {}): Promise<voi
     if (runtime === child) { runtime = undefined; runtimeStarting = false }
   }
   enterprise = undefined
+  stopClientWorkspaceSync()
   rememberCommandSpace()
   if (session) {
     if (session.authFile) rmSync(session.authFile, { force: true })
@@ -2307,6 +2315,7 @@ async function leaveAccountWorkspace(options: { keepSession?: boolean } = {}): P
   stepAt = exitTimingStep('派发本机进程树终止', stepAt, exitOrigin)
   account = undefined
   closeMiniAssistant('leave-account-workspace')
+  stopClientWorkspaceSync()
   rememberCommandSpace()
   if (session) {
     if (options.keepSession !== true) {
@@ -2648,6 +2657,31 @@ function startAccountProbe(page: BrowserWindow): () => void {
   return () => { stopped = true; if (timer) { clearTimeout(timer); timer = undefined } }
 }
 
+/** 登录成功后启动工作区/会话后台同步与地址设置弹窗。 */
+function startClientWorkspaceSync(login: AccountLogin, home: string): void {
+  stopClientWorkspaceSync()
+  try {
+    const config = loadConfig()
+    const sync = new ClientWorkspaceSync({
+      home,
+      origin: login.origin,
+      token: login.token,
+      syncPath: config.server.clientWorkspaceSyncPath,
+      parentWindow: () => (entrySurface ? undefined : window),
+      log: message => recordCarrier('client-workspace', message),
+    })
+    clientWorkspaceSync = sync
+    sync.start()
+  } catch (error) {
+    recordCarrier('client-workspace', `start failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function stopClientWorkspaceSync(): void {
+  clientWorkspaceSync?.stop()
+  clientWorkspaceSync = undefined
+}
+
 /** Start the DSH runtime bound to the logged-in account identity. */
 async function startAccountRuntime(home: string): Promise<void> {
   const session = account
@@ -2669,7 +2703,10 @@ async function startAccountRuntime(home: string): Promise<void> {
   entrySurface = false
   // “环境已就绪”标记只在 DSH 真正起来后才落盘：避免“标记已写、依赖却没装成”导致后续启动跳过准备。
   // 模型市场的安装记录与默认模型标记跟随登录账号，避免不同账号互相影响补齐结果。
-  await startRuntime(home, { mode: 'personal' }, [patch.patch], false, () => markEnvironmentReady(), accountModelStateDirectory(home, actor.principalId), accountAssetGateStateDirectory(home, actor.principalId), assetGatePolicyDirectory(home))
+  await startRuntime(home, { mode: 'personal' }, [patch.patch], false, () => {
+    markEnvironmentReady()
+    startClientWorkspaceSync(session.login, home)
+  }, accountModelStateDirectory(home, actor.principalId), accountAssetGateStateDirectory(home, actor.principalId), assetGatePolicyDirectory(home))
   // 会话校验 + 用户信息同步：随运行时启动，随登出/切换停止（重复启动先停旧的）。
   session.stopSync?.()
   session.stopSync = startAccountSync(session)
@@ -2757,7 +2794,7 @@ async function autoStartAccountWorkspace(): Promise<void> {
     if (restored) {
       // 会话有效性交给后台判定（后台以 Redis 白名单为准）：本地不再按 JWT exp 丢弃登录态，
       // 否则活跃用户的会话会在 token 的 exp 到期时被误清，而后台其实仍然认这个 token。
-      const login = restoreAccountLogin(config.server, restored.user, restored.token, restored.session.rawUserInfo)
+      const login = restoreAccountLogin(config.server, restored.user, restored.token, restored.session.rawUserInfo, restored.session.showUploadButton === true)
       account = { login, store, deviceId: '' }
     }
 
@@ -2958,12 +2995,18 @@ function installMiniAssistantHandlers(): void {
     registerPageAnalysisSession(sessionId.trim())
     return true
   })
-  // 悬浮面板会话统一放在这个目录：渲染进程拿不到 userData，只能由载体提供路径并保证目录存在。
-  ipcMain.handle('workdsh:floating-workspace-dir', () => {
-    const directory = join(app.getPath('userData'), 'floating-ball')
+  // 预置工作区统一放在 userData 下的英文目录：渲染进程拿不到 userData，
+  // 只能由载体提供路径并保证目录存在。目录名做白名单校验，避免任意路径创建。
+  const presetWorkspaceDirectories = ['floating-ball', 'skills-workspace', 'mcp-workspace']
+  const presetWorkspaceDir = (name: string): string | undefined => {
+    if (!presetWorkspaceDirectories.includes(name)) return undefined
+    const directory = join(app.getPath('userData'), name)
     mkdirSync(directory, { recursive: true })
     return directory
-  })
+  }
+  ipcMain.handle('workdsh:floating-workspace-dir', () => presetWorkspaceDir('floating-ball'))
+  ipcMain.handle('workdsh:preset-workspace-dir', (_event, name: unknown) =>
+    typeof name === 'string' ? presetWorkspaceDir(name) : undefined)
 }
 
 function installLoginHandlers(): void {

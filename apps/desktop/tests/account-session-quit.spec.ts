@@ -99,6 +99,7 @@ it('keeps the encrypted login session across a normal quit so the next launch sk
     token: TOKEN,
     user: { userId: 'u-1', username: 'zhangsan', displayName: '张三', organizationId: 'org-1', organizationName: '某单位', role: 'member' },
     rawUserInfo: { id: 'u-1', username: 'zhangsan', realname: '张三' },
+    showUploadButton: false,
   })
   const sessionFile = join(state.userData, 'account-session.bin')
   expect(existsSync(sessionFile)).toBe(true)

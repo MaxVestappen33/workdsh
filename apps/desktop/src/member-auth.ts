@@ -24,6 +24,8 @@ export interface AccountSession {
   user: AccountUser
   /** The raw userInfo delivered by the login response (kept whole for later permission use). */
   rawUserInfo: Record<string, unknown>
+  /** 登录时后台返回：是否展示云端资料库上传按钮（false 隐藏，true 展示）。 */
+  showUploadButton: boolean
 }
 
 const SESSION_FILENAME = 'account-session.bin'
@@ -80,20 +82,24 @@ export class AccountLogin {
   /** 可刷新快照：登录后由 syncProfile() 更新，凭证（token/config）保持不可变。 */
   #user: AccountUser
   #rawUserInfo: Record<string, unknown>
+  #showUploadButton: boolean
   #fetch: typeof fetch
   #lifetime = new AbortController()
 
-  private constructor(config: ServerConfig, token: string, user: AccountUser, rawUserInfo: Record<string, unknown>, request: typeof fetch) {
+  private constructor(config: ServerConfig, token: string, user: AccountUser, rawUserInfo: Record<string, unknown>, showUploadButton: boolean, request: typeof fetch) {
     this.config = Object.freeze({ ...config })
     this.origin = accountOrigin(config.baseUrl)
     this.token = token
     this.#user = Object.freeze({ ...user })
     this.#rawUserInfo = Object.freeze({ ...rawUserInfo })
+    this.#showUploadButton = showUploadButton
     this.#fetch = request
   }
 
   get user(): AccountUser { return this.#user }
   get rawUserInfo(): Record<string, unknown> { return this.#rawUserInfo }
+  /** 登录时后台返回的云端资料库上传按钮展示开关。 */
+  get showUploadButton(): boolean { return this.#showUploadButton }
 
   /** 原子替换可刷新的账号信息快照（token 凭证保持不变）。 */
   private replaceSnapshot(user: AccountUser, rawUserInfo: Record<string, unknown>): void {
@@ -110,7 +116,7 @@ export class AccountLogin {
     }).catch(() => { throw new Error('无法连接账号服务，请检查地址和网络') })
     if (!response.ok) throw new Error(response.status === 401 ? '账号或密码不正确' : `账号服务响应异常 (${response.status})`)
     const data: unknown = await response.json()
-    const body = data as { code?: unknown, message?: unknown, result?: { token?: unknown, userInfo?: unknown }, ok?: boolean }
+    const body = data as { code?: unknown, message?: unknown, result?: { token?: unknown, userInfo?: unknown, showUploadButton?: unknown }, ok?: boolean }
     const ok = body?.code === 200 || body?.ok === true
     if (!ok) {
       const message = typeof body?.message === 'string' && body.message ? body.message : '登录被拒绝'
@@ -121,7 +127,9 @@ export class AccountLogin {
       throw new Error('账号服务登录响应无效')
     }
     const user = accountUser(origin, result.userInfo as Record<string, unknown>)
-    return new AccountLogin(config, result.token, user, result.userInfo as Record<string, unknown>, request)
+    // 后台配置 ytsj.resource-library.show-upload-button；缺失或非 true 时按关闭处理（fail closed）。
+    const showUploadButton = result.showUploadButton === true
+    return new AccountLogin(config, result.token, user, result.userInfo as Record<string, unknown>, showUploadButton, request)
   }
 
   /**
@@ -193,12 +201,12 @@ export class AccountLogin {
   }
 
   seal(): AccountSession {
-    return { token: this.token, user: { ...this.user }, rawUserInfo: { ...this.rawUserInfo } }
+    return { token: this.token, user: { ...this.user }, rawUserInfo: { ...this.rawUserInfo }, showUploadButton: this.#showUploadButton }
   }
 
   /** Restore a prior login from its decrypted store. */
-  static restore(config: ServerConfig, user: AccountUser, token: string, rawUserInfo: Record<string, unknown>, request: typeof fetch = fetch): AccountLogin {
-    return new AccountLogin(config, token, user, rawUserInfo, request)
+  static restore(config: ServerConfig, user: AccountUser, token: string, rawUserInfo: Record<string, unknown>, showUploadButton = false, request: typeof fetch = fetch): AccountLogin {
+    return new AccountLogin(config, token, user, rawUserInfo, showUploadButton, request)
   }
 
   cancelRequests(): void { this.#lifetime.abort() }
@@ -302,7 +310,8 @@ export class AccountStore {
       if (typeof user.userId !== 'string' || typeof user.username !== 'string' || typeof user.displayName !== 'string') throw new Error('bad-user')
       const token = parsed.token
       const rawUserInfo = (parsed.rawUserInfo && typeof parsed.rawUserInfo === 'object') ? parsed.rawUserInfo as Record<string, unknown> : {}
-      return { session: { token, user, rawUserInfo }, user, token }
+      const showUploadButton = parsed.showUploadButton === true
+      return { session: { token, user, rawUserInfo, showUploadButton }, user, token }
     } catch {
       // 解不开就丢弃旧会话，让用户重新登录；不把加密失败升级成启动失败。
       this.clear()
@@ -314,8 +323,8 @@ export class AccountStore {
 }
 
 /** Restore a previous login purely from its store (already decrypted). */
-export function restoreAccountLogin(config: ServerConfig, user: AccountUser, token: string, rawUserInfo: Record<string, unknown>): AccountLogin {
-  return AccountLogin.restore(config, user, token, rawUserInfo, fetch)
+export function restoreAccountLogin(config: ServerConfig, user: AccountUser, token: string, rawUserInfo: Record<string, unknown>, showUploadButton = false): AccountLogin {
+  return AccountLogin.restore(config, user, token, rawUserInfo, showUploadButton, fetch)
 }
 
 /**

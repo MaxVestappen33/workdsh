@@ -20,4 +20,5 @@ contextBridge.exposeInMainWorld('workdshMiniAssistant', Object.freeze({
   registerPageAnalysisSession: (sessionId: string) =>
     ipcRenderer.invoke('workdsh:mini-assistant-register-page-analysis-session', sessionId),
   getFloatingWorkspaceDir: () => ipcRenderer.invoke('workdsh:floating-workspace-dir'),
+  getPresetWorkspaceDir: (name: string) => ipcRenderer.invoke('workdsh:preset-workspace-dir', name),
 }))

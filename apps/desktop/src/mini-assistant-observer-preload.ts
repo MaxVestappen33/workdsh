@@ -8,6 +8,25 @@ contextBridge.exposeInMainWorld('workdshShell', Object.freeze({
   getFloatingBallScale: (): Promise<number> => ipcRenderer.invoke('workdsh:mini-assistant-ball-scale'),
   setFloatingBallScale: (scale: number): Promise<number> => ipcRenderer.invoke('workdsh:mini-assistant-ball-set-scale', scale),
   getFloatingWorkspaceDir: (): Promise<string> => ipcRenderer.invoke('workdsh:floating-workspace-dir'),
+  getPresetWorkspaceDir: (name: string): Promise<string | undefined> =>
+    ipcRenderer.invoke('workdsh:preset-workspace-dir', name),
+  pickWorkspaceDirectory: (current: string): Promise<string | undefined> =>
+    ipcRenderer.invoke('workdsh:workspace-directory-pick', current),
+  loadWorkspaceSettings: (): Promise<Array<{ workspaceId: string, workspacePath: string, name: string }>> =>
+    ipcRenderer.invoke('workdsh:workspace-settings-load'),
+  saveWorkspaceSettings: (
+    rows: Array<{ workspaceId: string, workspacePath: string, name: string }>,
+  ): Promise<{ ok: boolean, error?: string }> =>
+    ipcRenderer.invoke('workdsh:workspace-settings-save', rows),
+  onWorkspaceAddressApply: (callback: (rows: Array<{ workspaceId: string, workspacePath: string }>) => void) => {
+    const listener = (_event: unknown, rows: unknown): void => {
+      if (Array.isArray(rows)) callback(rows as Array<{ workspaceId: string, workspacePath: string }>)
+    }
+    ipcRenderer.on('workdsh:workspace-address-apply', listener)
+    return () => ipcRenderer.off('workdsh:workspace-address-apply', listener)
+  },
+  reportWorkspaceAddressApply: (result: { ok: boolean, error?: string }): Promise<void> =>
+    ipcRenderer.invoke('workdsh:workspace-address-applied', result),
   onOpenSession: (callback: (sessionId: string) => void) => {
     const listener = (_event: unknown, sessionId: unknown): void => {
       if (typeof sessionId === 'string' && sessionId.length > 0) callback(sessionId)

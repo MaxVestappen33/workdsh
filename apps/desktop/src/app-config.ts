@@ -103,6 +103,8 @@ export interface ServerConfig {
   resourceLibraryPresignedUrlPath: string
   /** 云端资料库：查询配额与已用空间。 */
   resourceLibraryQuotaPath: string
+  /** 桌面端工作区与会话登记：登录后上报、地址调整与新增会话同步。 */
+  clientWorkspaceSyncPath: string
   /** 发布记录中的应用标识，与服务端表 app_id 对应。 */
   appId: string
   /** 自动检查更新的间隔（分钟），默认 360。 */
@@ -113,6 +115,11 @@ export interface ServerConfig {
   mcpPackageRegistry?: string
 }
 
+export interface FeatureFlags {
+  /** 云端资料库入口（结果物卡片上传与「本次产物」上传工具条）；仅莱阳交付包开启，默认关闭。 */
+  cloudLibrary: boolean
+}
+
 export interface AppConfig {
   /** Path of the general PNG logo. Absolute, or relative to the config file that declared it. */
   logo: string
@@ -120,6 +127,7 @@ export interface AppConfig {
   environment: AppEnvironment
   splash: SplashCopy
   server: ServerConfig
+  features: FeatureFlags
 }
 
 /** Per-page logo fields. Each page-specific logo falls back to the general `logo`. */
@@ -143,6 +151,8 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     title: '环境准备中',
     subtitle: '正在准备好您的工作区，请稍候...',
   },
+  // 云端资料库仅对莱阳交付包开放；默认关闭，确保其它环境不显示上传入口。
+  features: { cloudLibrary: false },
   server: {
     /** 版本发布记录中的应用标识（后台表 app_id）：决定向后台查询哪一条客户端发布记录。 */
     appId: 'police-assistant',
@@ -211,6 +221,8 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     resourceLibraryDeletePath: '/resourceLibrary/aiClientResourceLibrary/client/delete',
     resourceLibraryPresignedUrlPath: '/resourceLibrary/aiClientResourceLibrary/client/presignedUrl',
     resourceLibraryQuotaPath: '/resourceLibrary/aiClientResourceLibrary/client/quota',
+    /** 工作区与会话同步：与桌面客户端接口同在 desktop-client 命名空间，走 X-Access-Token 鉴权。 */
+    clientWorkspaceSyncPath: '/desktop-client/clientWorkspace/sync',
   },
 }
 
@@ -222,6 +234,7 @@ type PartialAppConfig = {
   environment?: AppEnvironment
   splash?: Partial<SplashCopy>
   server?: Partial<ServerConfig>
+  features?: Partial<FeatureFlags>
 }
 
 /** 所有相对接口路径字段：统一要求以单个 `/` 开头，避免协议相对地址或外站路径。 */
@@ -266,7 +279,16 @@ export function parseAppConfig(value: unknown): PartialAppConfig {
   const result: PartialAppConfig = {}
   const logoFields: LogoField[] = ['logo', 'loginLogo', 'splashLogo']
   for (const key of Object.keys(root)) {
-    if (key !== 'logo' && key !== 'loginLogo' && key !== 'splashLogo' && key !== 'environment' && key !== 'splash' && key !== 'server') throw new Error(`应用外观配置不接受字段 ${key}`)
+    if (key !== 'logo' && key !== 'loginLogo' && key !== 'splashLogo' && key !== 'environment' && key !== 'splash' && key !== 'server' && key !== 'features') throw new Error(`应用外观配置不接受字段 ${key}`)
+  }
+  if (root.features !== undefined) {
+    if (!root.features || typeof root.features !== 'object' || Array.isArray(root.features)) throw new Error('features 配置无效')
+    const f = root.features as Record<string, unknown>
+    for (const k of Object.keys(f)) if (k !== 'cloudLibrary') throw new Error(`features 配置不接受字段 ${k}`)
+    if (f.cloudLibrary !== undefined) {
+      if (typeof f.cloudLibrary !== 'boolean') throw new Error('features.cloudLibrary 必须是布尔值')
+      result.features = { ...(result.features ?? {}), cloudLibrary: f.cloudLibrary }
+    }
   }
   if (root.environment !== undefined) {
     if (root.environment !== 'dev' && root.environment !== 'prod') throw new Error('environment 只能是 dev 或 prod')
@@ -335,6 +357,7 @@ export interface ResolvedAppConfig {
   environment: AppEnvironment
   splash: SplashCopy
   server: ServerConfig
+  features: FeatureFlags
 }
 
 function readConfigFile(file: string): ConfigSource {
@@ -369,6 +392,14 @@ export function readAppConfig(resources: string, userData: string): ResolvedAppC
     if (!hit) return resolve(resources, APP_CONFIG_DEFAULTS.logo)
     return isAbsolute(hit.value) ? hit.value : resolve(hit.dir || resources, hit.value)
   }
+  // 打包期可用 WORKDSH_CLOUD_LIBRARY_ENABLED=1 直接开启，避免手工改 workdsh-app.json 漏配；
+  // 否则按用户覆盖 → 随包配置 → 内置默认（关闭）的顺序解析，fail closed。
+  const envCloudLibrary = process.env.WORKDSH_CLOUD_LIBRARY_ENABLED
+  const envFeature = envCloudLibrary === '1' || envCloudLibrary === 'true' ? true
+    : envCloudLibrary === '0' || envCloudLibrary === 'false' ? false : undefined
+  const features: FeatureFlags = {
+    cloudLibrary: envFeature ?? override?.parsed.features?.cloudLibrary ?? packaged?.parsed.features?.cloudLibrary ?? APP_CONFIG_DEFAULTS.features.cloudLibrary,
+  }
   return {
     logoPath: resolveLogo(['logo']),
     loginLogoPath: resolveLogo(['loginLogo', 'logo']),
@@ -376,6 +407,7 @@ export function readAppConfig(resources: string, userData: string): ResolvedAppC
     environment: override?.parsed.environment ?? packaged?.parsed.environment ?? APP_CONFIG_DEFAULTS.environment,
     splash,
     server,
+    features,
   }
 }
 
