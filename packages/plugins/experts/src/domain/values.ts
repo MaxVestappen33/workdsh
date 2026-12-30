@@ -63,6 +63,9 @@ export function actionAccess(action: ExpertAction): AccessAction {
     case 'experts.commit-import':
     case 'experts.submit-listing':
     case 'experts.withdraw-listing':
+    case 'experts.relist-listing':
+    case 'experts.delete-listing':
+    case 'experts.offline-listing':
       return 'edit';
     case 'experts.prepare-execution':
     case 'experts.create-execution':

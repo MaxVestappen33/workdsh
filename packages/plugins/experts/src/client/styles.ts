@@ -46,15 +46,20 @@ export const expertsCss = `${dialogCss}
 .wd-experts .scene-bar button{padding:6px 12px;border:0;border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .wd-experts .scene-bar button:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .wd-experts .scene-bar button.active{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-weight:600}
-/* 我的申请：与「我的专家」同版式卡片，审批状态作为筛选项。 */
-.wd-experts .application-toolbar{display:flex;align-items:center;gap:12px;margin:0 0 18px;min-height:36px}
-.wd-experts .application-status-filter{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
-.wd-experts .application-status-filter select{height:32px;min-height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);box-shadow:none}
-.wd-experts .application-status-filter select:focus-visible{outline:none}
-.wd-experts .application-status-filter select:focus{border-color:var(--dsw-alias-state-business-primary)}
-.wd-experts .application-note{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.7}
-.wd-experts .application-note.error-text{color:var(--dsw-alias-state-error-primary)}
-.wd-experts .application-withdraw{margin-left:auto;min-height:32px;padding:0 12px;font-size:12px}
+/* 我的申请：审批状态筛选与技能 listing-toolbar 同口径。 */
+.wd-experts .listing-toolbar{display:flex;align-items:center;gap:12px;margin:0 0 18px;min-height:36px}
+.wd-experts .listing-status-filter{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.wd-experts .listing-status-filter .scene-select{position:relative;z-index:1;min-width:160px}
+.wd-experts .listing-status-filter .scene-select:has(.scene-panel){z-index:40}
+.wd-experts .listing-status-filter .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}
+.wd-experts .listing-status-filter .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wd-experts .listing-status-filter .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.wd-experts .listing-status-filter .scene-trigger.open svg{transform:rotate(180deg)}
+.wd-experts .listing-status-filter .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
+.wd-experts .listing-status-filter .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.wd-experts .listing-status-filter .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.wd-experts .listing-status-filter .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
+.wd-experts .local-card .auth-reason{display:block;overflow:hidden;margin:4px 0 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
 .wd-experts .counts{margin:0 0 16px}
 .wd-experts .counts{font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .wd-experts .counts.error{color:var(--dsw-alias-state-error-primary)}
@@ -390,20 +395,43 @@ export const expertsCss = `${dialogCss}
 .expert-listing-dialog .listing-header h2{margin:0 0 6px;font-size:20px}
 .expert-listing-dialog .listing-header p{margin:0;color:var(--dsw-alias-label-tertiary);font-size:13px}
 .expert-listing-dialog .listing-content{overflow:auto;padding:20px 28px 8px}
-.expert-listing-dialog .listing-section{margin-bottom:22px}
-.expert-listing-dialog .listing-section h3{display:flex;align-items:center;gap:8px;margin:0 0 14px;font-size:15px}
-.expert-listing-dialog .listing-section h3 i{width:3px;height:14px;border-radius:2px;background:var(--dsw-alias-state-error-primary)}
-.expert-listing-dialog .listing-icon-field{display:flex;gap:16px;align-items:flex-start;margin-bottom:16px}
-.expert-listing-dialog .listing-icon{width:72px;height:72px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);display:grid;place-items:center;font-size:24px;overflow:hidden;background:var(--dsw-alias-bg-layer-1)}
+.expert-listing-dialog .listing-section{padding:16px;margin-bottom:16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
+.expert-listing-dialog .listing-section h3{display:flex;align-items:center;gap:8px;margin:0 0 16px;font-size:14px;font-weight:600}
+.expert-listing-dialog .listing-section h3 i{width:3px;height:14px;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.expert-listing-dialog .listing-icon-field{display:flex;gap:14px;align-items:flex-start;margin-bottom:16px}
+.expert-listing-dialog .listing-icon{display:grid;place-items:center;width:64px;height:64px;flex:none;overflow:hidden;border:1px dashed var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-brand-text);font-size:22px;font-weight:700}
 .expert-listing-dialog .listing-icon img{width:100%;height:100%;object-fit:cover}
-.expert-listing-dialog .listing-icon-buttons{display:flex;gap:8px;margin-bottom:6px}
-.expert-listing-dialog .listing-icon-field small{color:var(--dsw-alias-label-tertiary);font-size:12px}
+.expert-listing-dialog .listing-icon-actions{display:flex;flex-direction:column;gap:6px;min-width:0}
+.expert-listing-dialog .listing-icon-buttons{display:flex;gap:8px}
+.expert-listing-dialog .listing-icon-actions small,.expert-listing-dialog .listing-icon-field small{color:var(--dsw-alias-label-tertiary);font-size:12px}
 .expert-listing-dialog .listing-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
 .expert-listing-dialog .listing-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .expert-listing-dialog .listing-field>span{font-size:13px;color:var(--dsw-alias-label-secondary)}
 .expert-listing-dialog .listing-field>span em{font-style:normal;color:var(--dsw-alias-state-error-primary);margin-right:2px}
 .expert-listing-dialog .listing-field small{color:var(--dsw-alias-label-tertiary);font-size:12px}
 .expert-listing-dialog .listing-field-wide{grid-column:1 / -1}
+/* 业务场景 / 来源节点 / 关联项：与技能上架同口径的绝对定位浮层，不顶开下方字段。 */
+.expert-listing-dialog .scene-select{position:relative;z-index:1}
+.expert-listing-dialog .scene-select:has(.scene-panel){z-index:40}
+.expert-listing-dialog .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}
+.expert-listing-dialog .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.expert-listing-dialog .scene-trigger .placeholder{color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.expert-listing-dialog .scene-trigger.open svg{transform:rotate(180deg)}
+.expert-listing-dialog .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
+.expert-listing-dialog .scene-row{display:flex;align-items:center;gap:6px;min-height:32px}
+.expert-listing-dialog .scene-expand{display:grid;place-items:center;width:20px;height:20px;min-height:0;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .scene-expand.placeholder{visibility:hidden}
+.expert-listing-dialog .scene-expand svg{transition:transform .12s ease}
+.expert-listing-dialog .scene-expand.open svg{transform:rotate(90deg)}
+.expert-listing-dialog .scene-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px}
+.expert-listing-dialog .scene-label input{width:15px;height:15px;min-height:0;padding:0;margin:0}
+.expert-listing-dialog .scene-label.mcp-option{min-height:32px;padding:0 4px}
+.expert-listing-dialog .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.expert-listing-dialog .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.expert-listing-dialog .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
+.expert-listing-dialog .scene-group{margin:6px 0 2px;padding:0 8px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .scene-group:first-child{margin-top:0}
 .expert-listing-dialog .listing-textarea{min-height:88px;resize:vertical}
 .expert-listing-dialog .listing-counter{align-self:flex-end}
 .expert-listing-dialog .listing-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px}
@@ -412,12 +440,25 @@ export const expertsCss = `${dialogCss}
 .expert-listing-dialog .listing-radio-group{display:flex;gap:18px}
 .expert-listing-dialog .listing-radio{display:flex;align-items:center;gap:6px;font-size:13px}
 .expert-listing-dialog .listing-switch{display:flex;align-items:center;gap:8px;font-size:13px}
-.expert-listing-dialog .listing-file-note{margin:0 0 10px;color:var(--dsw-alias-label-tertiary);font-size:12px}
-.expert-listing-dialog .listing-file{display:flex;justify-content:space-between;align-items:center;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
-.expert-listing-dialog .listing-file-main{display:flex;flex-direction:column;gap:4px}
-.expert-listing-dialog .listing-file-main small{color:var(--dsw-alias-label-tertiary)}
-.expert-listing-dialog .error{color:var(--dsw-alias-state-error-primary);font-size:13px}
+.expert-listing-dialog .listing-dropzone{display:grid;place-content:center;justify-items:center;gap:6px;width:100%;min-height:132px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);cursor:pointer}
+.expert-listing-dialog .listing-dropzone.dragging{border-color:var(--dsw-alias-brand-primary)}
+.expert-listing-dialog .listing-dropzone .upload-glyph{font-size:24px;color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .listing-dropzone strong{font-size:15px;font-weight:500}
+.expert-listing-dialog .listing-dropzone small{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .listing-file{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.expert-listing-dialog .listing-file-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.expert-listing-dialog .listing-file-main strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.expert-listing-dialog .listing-file-main small{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.expert-listing-dialog .listing-file-main .slug{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.expert-listing-dialog .visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.expert-listing-dialog .error{margin:0;color:var(--dsw-alias-state-error-primary);font-size:13px}
+.expert-listing-dialog .muted{color:var(--dsw-alias-label-tertiary);font-size:13px}
+/* 提交错误固定在内容区与按钮之间，不随表单滚动消失。 */
+.expert-listing-dialog .listing-error-banner{flex:none;display:flex;align-items:flex-start;gap:10px;margin:0 24px 12px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;font-weight:500}
+.expert-listing-dialog .listing-error-banner::before{content:"!";flex:none;display:grid;place-items:center;width:18px;height:18px;margin-top:1px;border-radius:50%;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
 .expert-listing-dialog .listing-footer{display:flex;justify-content:flex-end;gap:10px;padding:14px 28px;border-top:1px solid var(--dsw-alias-border-l2)}
+.expert-listing-dialog .listing-submit{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2);font-weight:600}
+.expert-listing-dialog button:disabled{opacity:.5;cursor:default}
 .wd-dialog.expert-listing-dialog{width:min(880px,calc(100vw - 56px));max-height:min(88vh,900px)}
 @media(max-width:640px){.wd-dialog.expert-listing-dialog{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}.expert-listing-dialog .listing-grid{grid-template-columns:1fr}}
 .wd-dialog.sso-dialog{width:min(460px,calc(100vw - 32px));padding:24px}
@@ -437,6 +478,8 @@ export const expertsMarketCss = `
 /* 二级页签：我的 / 市场，样式参照技能管理的 source-tabs + 标题行。 */
 .wd-experts .section-head.has-tabs{border-bottom:0;padding-bottom:8px;margin-bottom:0}
 .wd-experts .source-tabs{display:flex;gap:26px;margin:0 0 18px;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.wd-experts .source-tabs.mine-subtabs{gap:20px;margin-top:-6px;margin-bottom:14px}
+.wd-experts .source-tabs.mine-subtabs button{padding:8px 2px;font-size:13px}
 .wd-experts .source-tabs button{display:inline-flex;align-items:center;gap:6px;padding:11px 2px;margin-bottom:-1px}
 .wd-experts .source-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;min-height:0;color:var(--dsw-alias-label-secondary)}
 .wd-experts .source-tabs button:hover:not(:disabled){background:transparent;color:var(--dsw-alias-label-primary)}
@@ -494,6 +537,14 @@ export const expertsMarketCss = `
 
 /* 滚动加载的底部提示与哨兵：与技能市场同位置。 */
 .wd-experts .market-foot{display:flex;justify-content:center;padding:22px 0 6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
+/* 我的申请安装中：与技能页同款 spinner / 进度条。 */
+.wd-experts .plus{display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:28px;height:28px;padding:0 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.wd-experts .plus.installing{cursor:default}
+.wd-experts .spinner{width:15px;height:15px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);animation:wd-expert-spin .7s linear infinite}
+.wd-experts .install-bar{position:relative;overflow:hidden;height:3px;margin-top:10px;border-radius:999px;background:var(--dsw-alias-bg-layer-3)}
+.wd-experts .install-bar-fill{position:absolute;top:0;bottom:0;left:0;width:40%;border-radius:999px;background:var(--dsw-alias-brand-primary);animation:wd-expert-install 1.2s ease-in-out infinite}
+@keyframes wd-expert-spin{to{transform:rotate(360deg)}}
+@keyframes wd-expert-install{0%{left:-40%}100%{left:100%}}
 }
 `;
 

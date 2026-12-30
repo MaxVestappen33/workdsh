@@ -36,6 +36,9 @@ function parseArgs(argv) {
   return { start, filters }
 }
 
+/** Windows 下 `corepack` 无扩展名会 ENOENT，统一走 corepack.cmd。 */
+const corepackBin = process.platform === 'win32' ? 'corepack.cmd' : 'corepack'
+
 /** 执行一步命令；失败默认中止。 */
 function run(label, command, args, { cwd = root, tolerateFailure = false } = {}) {
   console.log(`\n==> ${label}`)
@@ -85,7 +88,7 @@ async function stopExistingDev() {
 
 async function launchDev() {
   console.log('\n==> 启动桌面开发进程')
-  const child = spawn('corepack', ['yarn', 'dev'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
+  const child = spawn(corepackBin, ['yarn', 'dev'], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
   const code = await new Promise(resolve => child.on('exit', resolve))
   process.exitCode = typeof code === 'number' ? code : 1
 }
@@ -94,11 +97,11 @@ const { start, filters } = parseArgs(process.argv.slice(2))
 
 // 1. 构建插件包：默认全部，也可只构建指定包（按依赖顺序执行各自的 build）。
 if (filters.length) {
-  run(`构建插件（${filters.join('、')}）`, 'corepack', [
+  run(`构建插件（${filters.join('、')}）`, corepackBin, [
     'pnpm', ...filters.flatMap(name => ['--filter', name]), 'build',
   ], { cwd: webRoot })
 } else {
-  run('构建全部 WorkDSH Web 插件', 'corepack', ['pnpm', 'build'], { cwd: webRoot })
+  run('构建全部 WorkDSH Web 插件', corepackBin, ['pnpm', 'build'], { cwd: webRoot })
 }
 
 // 2. 重新打包 Profile；release 目录不可复用，先删除。
@@ -111,7 +114,7 @@ run('打包 WorkDSH Profile', process.execPath, [
 
 // 3. 重装运行时：这一步才会把新插件安装进桌面运行时。
 //    该命令可能在收尾清理时返回非零退出码，因此以安装结果校验为准。
-run('重装 WorkDSH 运行时', 'corepack', ['yarn', 'workspace', 'dsh-plugin-desktop', 'prepare:workdsh-runtime'], {
+run('重装 WorkDSH 运行时', corepackBin, ['yarn', 'workspace', 'dsh-plugin-desktop', 'prepare:workdsh-runtime'], {
   tolerateFailure: true,
 })
 

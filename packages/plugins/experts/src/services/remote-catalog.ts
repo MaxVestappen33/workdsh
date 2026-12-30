@@ -70,6 +70,32 @@ const count = (value: unknown): number | undefined => {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
   return Number.isFinite(parsed) ? parsed : undefined;
 };
+/** 审批状态：后台多为字符串字典值，偶发数字时也归一成字符串便于前端按 status===3 判定。 */
+const statusCode = (value: unknown): string => {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(Math.trunc(value));
+  return '';
+};
+/**
+ * 审批意见文案：技能用 listingComment/comments；专家/MCP 后台偶发 rejectReason 等别名，
+ * 或把意见放在 `{message}` 对象里；雪花 id / UUID 不当作可读驳回原因。
+ */
+function listingCommentOf(row: Record<string, unknown>): string | undefined {
+  const candidates: unknown[] = [
+    row.listingComment, row.listing_comment, row.comments, row.rejectReason, row.reject_reason,
+    row.rejectMsg, row.auditComment, row.bpmComment, row.statusRemark, row.opinion, row.checkComment,
+  ];
+  if (statusCode(row.status) === '4') candidates.push(row.remark, row.remarks);
+  for (const candidate of candidates) {
+    const box = record(candidate);
+    const text = str(candidate) ?? str(box?.message) ?? str(box?.text) ?? str(box?.comment) ?? str(box?.opinion);
+    if (!text) continue;
+    if (/^\d{10,}$/u.test(text)) continue;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(text)) continue;
+    return text;
+  }
+  return undefined;
+}
 
 /** Split the backend's comma-separated `tags` / `memberIds` without inventing entries. */
 function splitList(value: unknown): string[] {
@@ -245,8 +271,11 @@ function toMyListing(row: Record<string, unknown>, expertType: RemoteExpertType)
   const remoteId = str(row.id);
   const name = str(row.name);
   if (!remoteId || !name) return undefined;
-  const status = str(row.status) ?? '';
+  const status = statusCode(row.status);
   const pkg = packageOf(row);
+  const builtin = flagOf(row.builtin) ?? flagOf(row.isNzzc);
+  const comments = listingCommentOf(row);
+  const createBy = str(row.createBy) ?? str(row.create_by);
   return {
     remoteId,
     expertType,
@@ -261,7 +290,11 @@ function toMyListing(row: Record<string, unknown>, expertType: RemoteExpertType)
     ...(str(row.owner) ? { owner: str(row.owner) } : {}),
     ...(str(row.department) ? { department: str(row.department) } : {}),
     ...(str(row.listingReason) ? { listingReason: str(row.listingReason) } : {}),
+    ...(comments ? { comments } : {}),
     ...(str(row.offlineReason) ? { offlineReason: str(row.offlineReason) } : {}),
+    ...(createBy ? { createBy } : {}),
+    ...(builtin === undefined ? {} : { builtin }),
+    scenes: scenesOf(row),
     memberIds: splitList(row.memberIds),
     ...(str(row.updateTime) ? { updatedAt: str(row.updateTime) } : {}),
     ...(pkg === undefined ? {} : { package: pkg }),
@@ -362,6 +395,9 @@ export class RemoteExpertCatalog {
       result = await channel.get(listingPath(this.paths, expertType), {
         pageNo, pageSize,
         ...(query.keyword ? { keyword: query.keyword } : {}),
+        ...(query.bizScene ? { bizScene: query.bizScene } : {}),
+        ...(query.builtin === undefined ? {} : { builtin: query.builtin ? '1' : '0' }),
+        // createBy 不透传：后台已按 token 登录人 create_by 收窄（与技能同口径）。
       }, signal);
     } catch (error) {
       throw remoteFailure(error);

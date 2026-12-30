@@ -15,7 +15,7 @@ export * from './manager.js';
 export * from './market.js';
 export * from './market-entry.js';
 export const name = 'workdsh-plugin-connectors';
-export const inject = ['connection', 'tools', 'mcpResources', 'storageDomain', 'agents', 'credentials', 'workdshSessionAccess'];
+export const inject = ['connection', 'tools', 'mcpResources', 'storageDomain', 'agents', 'credentials', 'workdshSessionAccess', 'workdshIdentity'];
 
 export interface ConnectorPluginOptions extends ConnectorManagerOptions, ConnectorMarketOptions {}
 

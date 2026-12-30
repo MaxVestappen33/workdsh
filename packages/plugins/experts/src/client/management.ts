@@ -33,6 +33,9 @@ import type {
   RemoteExpertListQuery,
   RemoteExpertListResult,
   RemoteInstallRequest,
+  RelistListingRequest,
+  DeleteListingRequest,
+  OfflineListingRequest,
   UninstallReceipt,
   WithdrawListingRequest,
 } from '../shared.js';
@@ -47,10 +50,7 @@ export const EXPERT_ADMIN_SSO = {
   team: { menuId: '1990210000000000002', bizParams: { postLoginAction: 'addExpertGroup' } },
 } as const;
 
-/**
- * 专家/专家团授权「申请 / 取消申请」的后台菜单与业务参数：沿用技能市场的单点登录通道。
- * assetType 按专家类型在调用时注入（agent → expert、team → expert_group），assetId 取后台主键。
- */
+/** @deprecated 授权申请已改为桌面弹窗直提，不再跳转后台 SSO。 */
 export const EXPERT_AUTH_SSO = {
   menuId: '1990042000000000020',
   apply: { postLoginAction: 'assetApply' },
@@ -217,10 +217,25 @@ export function createExpertManagementClient(ctx: Context, lifetime?: AbortSigna
     /** Withdraw a pending listing application; resolves the backend message. */
     withdrawListing: (request: WithdrawListingRequest, signal?: AbortSignal) =>
       invoke<string>('withdraw-listing', request, signal, 60_000),
+    /** 再次申请上架：草稿 / 已驳回 / 已下架。 */
+    relistListing: (request: RelistListingRequest, signal?: AbortSignal) =>
+      invoke<string>('relist-listing', request, signal, 60_000),
+    /** 删除上架档案：仅草稿 / 已驳回 / 已下架。 */
+    deleteListing: (request: DeleteListingRequest, signal?: AbortSignal) =>
+      invoke<string>('delete-listing', request, signal, 60_000),
+    /** 下架已上架专家/专家团。 */
+    offlineListing: (request: OfflineListingRequest, signal?: AbortSignal) =>
+      invoke<string>('offline-listing', request, signal, 60_000),
+    /** 资产授权申请：桌面弹窗直提。assetType 按专家/专家团区分。 */
+    applyAsset: (input: { readonly assetType: 'expert' | 'expert_group'; readonly assetId: string; readonly reason: string }, signal?: AbortSignal) =>
+      invoke<string>('asset-apply', input, signal, 60_000),
+    /** 撤回资产授权申请。 */
+    withdrawAsset: (input: { readonly assetType: 'expert' | 'expert_group'; readonly assetId: string }, signal?: AbortSignal) =>
+      invoke<string>('asset-withdraw', input, signal, 60_000),
     /** Backend admin console SSO URL for the current expert kind. */
     adminSso: (expertType: 'agent' | 'team', signal?: AbortSignal) =>
       invoke<AdminSsoTarget>('admin-sso', EXPERT_ADMIN_SSO[expertType], signal, 60_000),
-    /** 按指定菜单生成单点地址：授权申请/取消申请复用同一通道，业务参数由调用方给出。 */
+    /** 按指定菜单生成单点地址：旧 SSO 通道保留，弹窗直提优先。 */
     adminSsoFor: (menuId: string, bizParams: Record<string, string>, signal?: AbortSignal) =>
       invoke<AdminSsoTarget>('admin-sso', { menuId, bizParams }, signal, 60_000),
     /** Streaming upload of an export package; returns the staged artifact reference for preview/commit. */

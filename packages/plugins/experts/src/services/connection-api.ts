@@ -44,7 +44,9 @@ type Endpoint =
   | 'consume-handoff' | 'prepare-handoff' | 'create-handoff' | 'preview-import'
   | 'commit-import' | 'export' | 'operation' | 'verify-binding' | 'switch-expert' | 'clear-expert'
   | 'remote-list' | 'install' | 'dependency-plan' | 'uninstall' | 'installations'
-  | 'listing-options' | 'submit-listing' | 'delete-expert' | 'my-listings' | 'withdraw-listing' | 'admin-sso';
+  | 'listing-options' | 'submit-listing' | 'delete-expert' | 'my-listings' | 'withdraw-listing'
+  | 'relist-listing' | 'delete-listing' | 'offline-listing' | 'admin-sso'
+  | 'asset-apply' | 'asset-withdraw';
 
 const ok = <T>(value: T): ConnectionRpcResult<T> => ({ ok: true, value });
 const fail = (code: string, message: string, details: object = {}): ConnectionRpcResult<never> => ({ ok: false, error: { code, message, details } });
@@ -794,21 +796,39 @@ async function dispatch(ctx: Context, manager: ExpertsManager, actor: ActorConte
         return ok(await manager.listingOptions(actor, signal));
       case 'submit-listing': {
         const expertId = str(input?.expertId);
+        const stagedId = str(input?.stagedId);
+        const expertType = oneOf(input?.expertType, ['agent', 'team'] as const);
         const name = str(input?.name);
         const sourceNode = str(input?.sourceNode);
         const capability = str(input?.capability);
         const owner = str(input?.owner);
         const department = str(input?.department);
-        const domain = str(input?.domain);
         const isPublic = str(input?.isPublic);
         const listed = bool(input?.listed);
-        if (!expertId || !name || !sourceNode || !capability || !owner || !department || !domain || !isPublic || listed === undefined) {
+        if ((!expertId && !stagedId) || !name || !sourceNode || !capability || !owner || !department || !isPublic || listed === undefined) {
           return fail('experts/invalid-request', '上架申请缺少必要字段。');
         }
+        if (listed && !str(input?.reason)) {
+          return fail('experts/invalid-request', '请填写上架原因。');
+        }
+        if (stagedId && !expertType) {
+          return fail('experts/invalid-request', '直接上传专家包时需标明专家或专家团。');
+        }
         return ok(await manager.submitListing(actor, {
-          expertId, name, sourceNode, capability, owner, department, domain, isPublic, listed,
+          name, sourceNode, capability, owner, department, isPublic, listed,
           tags: strArray(input?.tags) ?? [],
+          ...(expertId === undefined ? {} : { expertId }),
+          ...(stagedId === undefined ? {} : { stagedId }),
+          ...(expertType === undefined ? {} : { expertType }),
+          ...(str(input?.remoteId) === undefined ? {} : { remoteId: str(input?.remoteId) }),
           ...(str(input?.version) === undefined ? {} : { version: str(input?.version) }),
+          ...(str(input?.description) === undefined ? {} : { description: str(input?.description) }),
+          ...(str(input?.domain) === undefined ? {} : { domain: str(input?.domain) }),
+          ...(str(input?.bizScene) === undefined ? {} : { bizScene: str(input?.bizScene) }),
+          ...(str(input?.skillIds) === undefined ? {} : { skillIds: str(input?.skillIds) }),
+          ...(str(input?.mcpIds) === undefined ? {} : { mcpIds: str(input?.mcpIds) }),
+          ...(str(input?.memberIds) === undefined ? {} : { memberIds: str(input?.memberIds) }),
+          ...(str(input?.reason) === undefined ? {} : { reason: str(input?.reason) }),
           ...(str(input?.iconDataUrl) === undefined ? {} : { iconDataUrl: str(input?.iconDataUrl) }),
         }, signal));
       }
@@ -821,11 +841,17 @@ async function dispatch(ctx: Context, manager: ExpertsManager, actor: ActorConte
       case 'my-listings': {
         const expertType = oneOf(input?.expertType, ['agent', 'team'] as const);
         const keyword = str(input?.keyword);
+        const bizScene = str(input?.bizScene);
+        const createBy = str(input?.createBy);
+        const builtin = typeof input?.builtin === 'boolean' ? input.builtin : undefined;
         const pageNo = typeof input?.pageNo === 'number' && Number.isFinite(input.pageNo) ? input.pageNo : undefined;
         const pageSize = typeof input?.pageSize === 'number' && Number.isFinite(input.pageSize) ? input.pageSize : undefined;
         return ok(await manager.myListings(actor, {
           ...(expertType === undefined ? {} : { expertType }),
           ...(keyword === undefined ? {} : { keyword }),
+          ...(bizScene === undefined ? {} : { bizScene }),
+          ...(createBy === undefined ? {} : { createBy }),
+          ...(builtin === undefined ? {} : { builtin }),
           ...(pageNo === undefined ? {} : { pageNo }),
           ...(pageSize === undefined ? {} : { pageSize }),
         }, signal));
@@ -835,6 +861,29 @@ async function dispatch(ctx: Context, manager: ExpertsManager, actor: ActorConte
         const remoteId = str(input?.remoteId);
         if (!expertType || !remoteId) return fail('experts/invalid-request', '撤回申请缺少专家类型或后台标识。');
         return ok(await manager.withdrawListing(actor, {
+          expertType, remoteId,
+          ...(str(input?.reason) === undefined ? {} : { reason: str(input?.reason) }),
+        }, signal));
+      }
+      case 'relist-listing': {
+        const expertType = oneOf(input?.expertType, ['agent', 'team'] as const);
+        const remoteId = str(input?.remoteId);
+        const reason = str(input?.reason);
+        if (!expertType || !remoteId || !reason) return fail('experts/invalid-request', '再次申请缺少必填项。');
+        if (reason.length > 200) return fail('experts/invalid-request', '上架说明不得超过 200 字。');
+        return ok(await manager.relistListing(actor, { expertType, remoteId, reason }, signal));
+      }
+      case 'delete-listing': {
+        const expertType = oneOf(input?.expertType, ['agent', 'team'] as const);
+        const remoteId = str(input?.remoteId);
+        if (!expertType || !remoteId) return fail('experts/invalid-request', '删除缺少专家类型或后台标识。');
+        return ok(await manager.deleteListing(actor, { expertType, remoteId }, signal));
+      }
+      case 'offline-listing': {
+        const expertType = oneOf(input?.expertType, ['agent', 'team'] as const);
+        const remoteId = str(input?.remoteId);
+        if (!expertType || !remoteId) return fail('experts/invalid-request', '下架缺少专家类型或后台标识。');
+        return ok(await manager.offlineListing(actor, {
           expertType, remoteId,
           ...(str(input?.reason) === undefined ? {} : { reason: str(input?.reason) }),
         }, signal));
@@ -852,6 +901,20 @@ async function dispatch(ctx: Context, manager: ExpertsManager, actor: ActorConte
           bizParams[key] = value;
         }
         return ok(await manager.adminSsoTarget(menuId, bizParams, signal));
+      }
+      case 'asset-apply': {
+        const assetType = oneOf(input?.assetType, ['expert', 'expert_group'] as const);
+        const assetId = str(input?.assetId);
+        const reason = str(input?.reason);
+        if (!assetType || !assetId || !reason) return fail('experts/invalid-request', '授权申请缺少必填项。');
+        if (reason.length > 200) return fail('experts/invalid-request', '申请说明不得超过 200 字。');
+        return ok(await manager.applyAsset(actor, { assetType, assetId, reason }, signal));
+      }
+      case 'asset-withdraw': {
+        const assetType = oneOf(input?.assetType, ['expert', 'expert_group'] as const);
+        const assetId = str(input?.assetId);
+        if (!assetType || !assetId) return fail('experts/invalid-request', '撤回申请缺少资产信息。');
+        return ok(await manager.withdrawAsset(actor, { assetType, assetId }, signal));
       }
       default:
         return fail('experts/unknown-endpoint', '未知的专家管理操作。');

@@ -324,7 +324,11 @@ async function visitRoot(root, options) {
 }
 
 function resolveMode(value) {
-  const mode = value ?? process.env.WORKDSH_BUILTIN_SIGNATURE_MODE ?? 'strict';
+  // Windows / cmd / PowerShell 不会展开 package.json 里的 ${VAR:-warn}，会原样传入。
+  const raw = value && !String(value).includes('${')
+    ? value
+    : (process.env.WORKDSH_BUILTIN_SIGNATURE_MODE ?? (value?.includes?.('${') ? 'warn' : undefined));
+  const mode = raw ?? 'strict';
   if (!SIGNATURE_MODES.has(mode)) throw new Error(`WORKDSH_BUILTIN_SIGNATURE_MODE 只支持 strict / warn：${mode}`);
   return mode;
 }

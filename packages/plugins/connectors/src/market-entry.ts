@@ -10,6 +10,10 @@ import { ConnectorMarketClient, MarketRequestError, type MarketCategory, type Ma
 import { installNodePackage, removeNodePackage, type ConnectorInstallOptions } from './install-package.js';
 import type { ConnectorInstallState, ConnectorInstallTask, ConnectorSummary, MarketInstallResult } from './shared.js';
 import { requireAsset } from './asset-access.js';
+import {
+  ConnectorListingClient, resolveConnectorListingPaths,
+  type ConnectorListingOptions, type ConnectorListingPage, type ConnectorListingQuery, type ConnectorListingRequest,
+} from './listing.js';
 
 
 /**
@@ -110,6 +114,19 @@ export interface ConnectorMarket {
   index(signal?: AbortSignal, refresh?: boolean): Promise<readonly MarketIndexItem[]>;
   /** 后台管理系统单点地址：绑定不可用或参数生成失败时返回 degraded 纯登录地址。 */
   adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<ConnectorAdminSsoTarget>;
+  listingOptions(signal?: AbortSignal): Promise<ConnectorListingOptions>;
+  listingList(input?: { page?: number; pageSize?: number; keyword?: string; status?: string }, signal?: AbortSignal): Promise<ConnectorListingPage>;
+  submitListing(input: ConnectorListingRequest, signal?: AbortSignal): Promise<string>;
+  uploadListingIcon(fileName: string, bytes: Uint8Array, signal?: AbortSignal): Promise<{ readonly url: string; readonly fileName: string; readonly size: number }>;
+  applyAsset(input: { readonly assetId: string; readonly reason: string }, signal?: AbortSignal): Promise<string>;
+  withdrawAsset(input: { readonly assetId: string }, signal?: AbortSignal): Promise<string>;
+  withdrawListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string>;
+  /** 再次申请上架：草稿 / 已驳回 / 已下架可重新提交。 */
+  relistListing(input: { readonly id: string; readonly reason: string }, signal?: AbortSignal): Promise<string>;
+  /** 删除草稿 / 已驳回 / 已下架 MCP 档案。 */
+  deleteListing(input: { readonly id: string }, signal?: AbortSignal): Promise<string>;
+  /** 下架已上架 MCP：下架后可删除 / 编辑 / 再次上传。 */
+  offlineListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string>;
   /** 安装市场条目：直接执行的条目同步建连；需要下载依赖的条目返回 installing 并转入后台任务。 */
   install(originId: string, signal?: AbortSignal): Promise<MarketInstallResult>;
   /** 解析技能 mcp_ids 对应的条目、本机安装状态与安装任务；单个 ID 无法解析不影响其他项。 */
@@ -186,10 +203,56 @@ export class ConnectorMarketService extends Service implements ConnectorMarket {
     return channel.adminSsoTarget(menuId, bizParams, { ssoUrl, paramsPath: this.options.paths?.ssoParams, signal });
   }
 
+  async listingOptions(signal?: AbortSignal): Promise<ConnectorListingOptions> {
+    return (await this.listing_()).options(signal);
+  }
+
+  async listingList(input?: ConnectorListingQuery, signal?: AbortSignal): Promise<ConnectorListingPage> {
+    return (await this.listing_()).list(input, signal);
+  }
+
+  async submitListing(input: ConnectorListingRequest, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).submit(input, signal);
+  }
+
+  async uploadListingIcon(fileName: string, bytes: Uint8Array, signal?: AbortSignal): Promise<{ readonly url: string; readonly fileName: string; readonly size: number }> {
+    return (await this.listing_()).uploadIcon(fileName, bytes, signal);
+  }
+
+  async applyAsset(input: { readonly assetId: string; readonly reason: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).applyAsset(input, signal);
+  }
+
+  async withdrawAsset(input: { readonly assetId: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).withdrawAsset(input, signal);
+  }
+
+  async withdrawListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).withdrawListing(input, signal);
+  }
+
+  async relistListing(input: { readonly id: string; readonly reason: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).relist(input, signal);
+  }
+
+  async deleteListing(input: { readonly id: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).deleteListing(input, signal);
+  }
+
+  async offlineListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string> {
+    return (await this.listing_()).offlineListing(input, signal);
+  }
+
   /** 后台管理系统入口地址：只接受 http(s)，去掉末尾斜杠；非法取值回退默认地址。 */
   private ssoUrl(): string {
     const url = typeof this.options.ssoUrl === 'string' ? this.options.ssoUrl.trim() : '';
     return /^https?:\/\//u.test(url) ? url.replace(/\/+$/u, '') : DEFAULT_ADMIN_SSO_URL;
+  }
+
+  private async listing_(): Promise<ConnectorListingClient> {
+    const channel = this.channel();
+    if (!channel) throw new MarketRequestError('connector/listing-unavailable', '当前环境未接入 MCP 上架申请服务。');
+    return new ConnectorListingClient(resolveConnectorListingPaths(this.options.paths), channel);
   }
 
   /**

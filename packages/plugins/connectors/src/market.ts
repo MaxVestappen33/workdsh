@@ -131,8 +131,26 @@ export interface MarketPaths {
    * 未配置时用内置默认路径（见 market-entry 的 DEFAULT_MARKET_PATHS）。
    */
   readonly report?: string;
-  /** 单点登录参数接口：申请/取消申请时由宿主生成后台登录参数。 */
+  /** 单点登录参数接口：旧 SSO 通道保留。 */
   readonly ssoParams?: string;
+  /** MCP 上架申请台账。 */
+  readonly listingList?: string;
+  /** MCP 上架申请提交。 */
+  readonly listingSubmit?: string;
+  /** MCP 上架申请撤回。 */
+  readonly listingWithdraw?: string;
+  /** MCP 上架申请：再次提交。 */
+  readonly listingRelist?: string;
+  /** MCP 上架申请：删除草稿 / 已驳回 / 已下架。 */
+  readonly listingDelete?: string;
+  /** MCP 上架申请：下架已上架。 */
+  readonly listingOffline?: string;
+  readonly listingNodes?: string;
+  readonly listingScenes?: string;
+  readonly listingDict?: string;
+  readonly listingUpload?: string;
+  readonly assetApply?: string;
+  readonly assetWithdraw?: string;
 }
 
 export interface Config {

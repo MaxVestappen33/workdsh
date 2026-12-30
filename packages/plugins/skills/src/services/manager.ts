@@ -5,28 +5,40 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Context, Service } from '@deepseek-ai/cordis';
 import { isSkillName, type SkillDefinition, type SkillSummary } from '@deepseek-ai/dsh-skill';
+import { zipSync } from 'fflate';
 import {
   ASSET_MANIFEST_FILE, ASSET_SIGNATURE_CACHE_FILE, assetFileManifestPath, assetFileSignatureCachePath, assetManifestDigest,
   assetSignatureCachePath, compareAssetPaths, readAssetFileManifest, readAssetManifest, snapshotAssetFiles, verifyAssetFileManifest,
   verifyAssetManifest,
-  writeAssetFileManifest, writeAssetManifest, type AssetManifest, type AssetManifestSource,
+  writeAssetFileManifest, writeAssetManifest, type AssetManifest, type AssetManifestOwner, type AssetManifestSource,
 } from 'workdsh-asset-manifest';
 import { ASSET_SIGNATURE_FRESHNESS_MS, verifyAssetSignature, type AssetSignatureEnvelope } from 'workdsh-asset-signature';
 import { parse } from 'yaml';
-import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillBatchRequest, SkillBatchResult, SkillCatalogIcon, SkillCatalogSummary, SkillDependency, SkillDependencyImpact, SkillDiagnostic, SkillDraft, SkillDraftWriteRequest, SkillDigestVerdict, SkillImportInspection, SkillImportRequest, SkillInstallScope, SkillMutationReceipt, SkillResourceWriteRequest, SkillValidationResult, SkillWriteRequest, TrashedSkillSummary } from '../shared.js';
+import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillBatchRequest, SkillBatchResult, SkillCatalogIcon, SkillCatalogSummary, SkillDependency, SkillDependencyImpact, SkillDiagnostic, SkillDraft, SkillDraftWriteRequest, SkillDigestVerdict, SkillImportInspection, SkillImportRequest, SkillInstallScope, SkillMutationReceipt, SkillResourceWriteRequest, SkillValidationResult, SkillWriteRequest, StagedSkillImport, TrashedSkillSummary } from '../shared.js';
 import { SkillImportStaging } from './import-staging.js';
 import { SkillCatalogStore } from './catalog.js';
 import { readSignatureCache, SIGNATURE_REINSTALL_MESSAGE, snapshotAssetFile } from './asset-signatures.js';
 import { marketInstallFile, readMarketInstalls } from './market-installs.js';
 import type { SkillManagementService, SkillDependencyInspector, SkillDisplayMetadata } from '../shared.js';
-import type { RetainedSkillRevision, SkillConsumerRef, SkillRevisionCheck, SkillRevisionRef, SkillRevisionStatus } from 'workdsh-contracts';
+import type { ActorContext, IdentityService, RetainedSkillRevision, SkillConsumerRef, SkillRevisionCheck, SkillRevisionRef, SkillRevisionStatus } from 'workdsh-contracts';
 
 declare module '@deepseek-ai/cordis' {
-  interface Context { workdshSkills: SkillManagementService; }
+  interface Context { workdshSkills: SkillManagementService; workdshIdentity?: IdentityService; }
 }
 
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
+/**
+ * 「我的创建」归属：本人创建与智能体代建都落当前登录人 owner。
+ * 已落盘 owner 的严格按身份匹配；历史无归属的自建仍可见，避免升级后列表被清空。
+ */
+const ownedByActor = (manifest: AssetManifest | undefined, actor: ActorContext | undefined): boolean => {
+  if (manifest?.source === 'market' || manifest?.source === 'builtin') return false;
+  if (!manifest?.owner) return true;
+  if (!actor) return false;
+  return manifest.owner.ownerPrincipalId === actor.principalId
+    && manifest.owner.organizationId === actor.organizationId;
+};
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const trashIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*-\d{4}-\d{2}-\d{2}T[0-9-]+Z$/;
 const maximumDocumentBytes = 1024 * 1024;
@@ -260,6 +272,32 @@ async function resourceFiles(directory: string, root = directory, depth = 0): Pr
   }
   return files.slice(0, 200).sort();
 }
+
+/** 上架预检：把本机技能目录打成 zip（排除安装清单与签名缓存）。 */
+async function zipSkillTree(root: string): Promise<Uint8Array> {
+  const entries: Record<string, Uint8Array> = {};
+  const visit = async (directory: string, prefix: string, depth: number): Promise<void> => {
+    if (depth > 6) throw new Error('skill/import-too-deep');
+    for (const row of await readdir(directory, { withFileTypes: true })) {
+      if (row.name === ASSET_MANIFEST_FILE || row.name === ASSET_SIGNATURE_CACHE_FILE) continue;
+      if (row.name.startsWith('.workdsh')) continue;
+      if (row.isSymbolicLink()) continue;
+      const path = join(directory, row.name);
+      const rel = prefix ? `${prefix}/${row.name}` : row.name;
+      if (row.isDirectory()) { await visit(path, rel, depth + 1); continue; }
+      if (!row.isFile()) continue;
+      entries[rel.replaceAll('\\', '/')] = new Uint8Array(await readFile(path));
+      if (Object.keys(entries).length > 400) throw new Error('skill/import-too-large');
+    }
+  };
+  await visit(root, '', 0);
+  if (!Object.keys(entries).length) throw new Error('skill/import-empty');
+  return zipSync(entries, { level: 6 });
+}
+
+const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> => new ReadableStream({
+  start(controller) { controller.enqueue(bytes); controller.close(); },
+});
 
 async function inspectImportTree(source: string, signal?: AbortSignal): Promise<{ document: string; root: string; files: string[]; totalBytes: number; fingerprint: string }> {
   signal?.throwIfAborted();
@@ -569,6 +607,8 @@ export class SkillManager extends Service implements SkillManagementService {
     const builtinInstalled = new Set<string>();
     /** 闸门开启时不可显示的技能：磁盘上的市场外技能（用户手放/自建）一律不展示。 */
     const externalLocal = new Set<string>();
+    /** 当前登录人：用于「我的创建」归属判定；解析失败时按未认领处理。 */
+    const actor = await this.currentActor(signal);
     const merged = await Promise.all(rows.map(async row => {
       const entry = metadata.get(row.name); const contribution = this.contributedDisplay(row.name);
       const marketTitle = installedTitles.get(row.name.trim().toLowerCase());
@@ -590,11 +630,14 @@ export class SkillManager extends Service implements SkillManagementService {
       if (manifest?.source !== 'market' && manifest?.source !== 'builtin' && fileBacked.has(row.name)
         && !clientBaselineNames.has(row.name.trim().toLowerCase())) externalLocal.add(row.name);
       const clientBuiltin = bundledNames.has(row.name.trim().toLowerCase()) || manifest?.source === 'builtin';
+      // 始终下发布尔值：界面用 !== false 兼容旧宿主；有 owner 时按登录人严格过滤。
+      const ownedByMe = ownedByActor(manifest, actor);
       return {
         ...row, ...contribution, ...entry,
         ...(builtinNames.has(row.name.trim().toLowerCase()) ? { builtin: true } : {}),
         ...(assetId ? { assetId } : {}),
         ...(clientBuiltin ? { clientBuiltin: true } : {}),
+        ownedByMe,
         ...(title ? { title } : {}),
       };
     }));
@@ -721,6 +764,27 @@ export class SkillManager extends Service implements SkillManagementService {
     return { ...detail, ...contribution, ...entry, ...(title ? { title } : {}), ...(clientBuiltin ? { clientBuiltin: true } : {}), ...integrity, ...auth };
   }
 
+  /**
+   * 本机技能上架预检：把已安装技能打成 .md / .zip 并写入导入暂存区，
+   * 供「申请上架」弹窗自动回显英文名与技能包，无需用户再选手动上传。
+   */
+  async stageListingPackage(name: string, signal?: AbortSignal): Promise<StagedSkillImport> {
+    this.assertName(name);
+    signal?.throwIfAborted();
+    const active = await this.activeEntry(name);
+    if (!active) throw new Error('skill/not-found');
+    const abort = signal ?? AbortSignal.timeout(120_000);
+    if (!active.directoryBundle) {
+      const bytes = new Uint8Array(await readFile(active.file));
+      if (!bytes.byteLength) throw new Error('skill/import-empty');
+      if (bytes.byteLength > 50 * 1024 * 1024) throw new Error('skill/import-too-large');
+      return this.imports.stage(`${name}.md`, bytesStream(bytes), abort);
+    }
+    const bytes = await zipSkillTree(active.entry);
+    if (bytes.byteLength > 50 * 1024 * 1024) throw new Error('skill/import-too-large');
+    return this.imports.stage(`${name}.zip`, bytesStream(bytes), abort);
+  }
+
   private async readDetail(name: string, signal?: AbortSignal): Promise<ManagedSkillDetail | undefined> {
     this.assertName(name); signal?.throwIfAborted();
     const definition = await this.ctx.skills.get(name, { signal });
@@ -844,6 +908,12 @@ export class SkillManager extends Service implements SkillManagementService {
         await this.atomicWrite(join(target, 'SKILL.md'), draft.document);
         const installed = await readFile(join(target, 'SKILL.md'), 'utf8');
         if (digest(installed) !== digest(draft.document) || !this.validateDocument(installed, draft.name).valid) throw new Error('skill/publish-verification-failed');
+        // 智能体代建与本人发布共用：归属记到当前登录人，进入「我的创建」。
+        const owner = await this.localOwner();
+        await this.recordManifest(target, {
+          assetType: 'skill', name: draft.name, source: 'local',
+          ...(owner ? { owner } : {}),
+        });
         await unlink(this.draftPath(id));
         return { name: draft.name, state: 'enabled', path: target };
       } catch (error) {
@@ -927,7 +997,11 @@ export class SkillManager extends Service implements SkillManagementService {
         signal?.throwIfAborted();
         await rename(temporary, target);
         // 导入落盘即写「自建」来源清单；市场与内置目录安装会在之后覆盖成各自来源。
-        await this.recordManifest(target, { assetType: 'skill', name, source: 'local' });
+        const owner = await this.localOwner(signal);
+        await this.recordManifest(target, {
+          assetType: 'skill', name, source: 'local',
+          ...(owner ? { owner } : {}),
+        });
         return { name, state: 'enabled', path: target };
       } catch (error) {
         await rm(temporary, { recursive: true, force: true });
@@ -1464,8 +1538,35 @@ export class SkillManager extends Service implements SkillManagementService {
     } catch { return undefined; }
   }
 
+  /** 当前登录人：解析失败时「我的创建」只保留无归属历史自建，不误认他人资产。 */
+  private async currentActor(signal?: AbortSignal): Promise<ActorContext | undefined> {
+    try {
+      const identity = this.ctx.workdshIdentity ?? this.ctx.reflect.get('workdshIdentity') as IdentityService | undefined;
+      return identity ? await identity.resolve(undefined, signal) : undefined;
+    } catch { return undefined; }
+  }
+
+  /** 自建落盘归属：本人创建与智能体代建都记当前登录人。 */
+  private async localOwner(signal?: AbortSignal): Promise<AssetManifestOwner | undefined> {
+    const actor = await this.currentActor(signal);
+    if (!actor?.principalId?.trim() || !actor.organizationId?.trim()) return undefined;
+    return {
+      organizationId: actor.organizationId,
+      ownerPrincipalId: actor.principalId,
+      scope: 'personal',
+    };
+  }
+
   /** 写清单失败只记日志：安装本身已成功，清单缺失会让该技能按「用户自建」处理（失败即拒绝）。 */
-  private async recordManifest(target: string, input: { assetType: 'skill'; name: string; source: AssetManifestSource; assetId?: string; version?: string; installedAt?: string }): Promise<void> {
+  private async recordManifest(target: string, input: {
+    assetType: 'skill';
+    name: string;
+    source: AssetManifestSource;
+    assetId?: string;
+    version?: string;
+    installedAt?: string;
+    owner?: AssetManifestOwner;
+  }): Promise<void> {
     try {
       const info = await lstat(target);
       if (info.isDirectory()) await writeAssetManifest(target, input);

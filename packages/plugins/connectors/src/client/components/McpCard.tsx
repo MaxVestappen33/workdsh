@@ -24,7 +24,7 @@ export type ConnectorMark = { readonly label: string; readonly icon?: string; re
 /** 统计值展示：万级以上按「x.xxw」压缩，与市场列表口径一致。 */
 export function formatMarketCount(value: number): string {
   if (value < 10_000) return String(value);
-  return `${(value / 10_000).toFixed(2).replace(/\.?0+$/, '')}w`;
+  return `${(value / 10_000).toFixed(2).replace(/\.?0+$/, '')}万`;
 }
 
 /** 市场条目图标：后台的 icon 是 http URL，加载失败或为空时退回名称首字符 + color 底色。 */
@@ -104,6 +104,9 @@ type LocalCardProps = {
   readonly onCancelApply: (row: ConnectorSummary) => void;
   /** 「去试试」：新建会话、预选该 MCP 并预填一句提示词（与技能试用的交互一致）。 */
   readonly onTrial: (row: ConnectorSummary) => void;
+  /** 自建条目可申请上架时展示；未传则不显示该按钮。 */
+  readonly onListingApply?: (row: ConnectorSummary) => void;
+  readonly listingApplicable?: boolean;
 };
 
 /**
@@ -131,7 +134,7 @@ function isCardAction(target: EventTarget | null): boolean {
  * 本地卡片：与市场卡片同一套版式。
  * 图标跨两行 · 名称 / service_id · 业务场景 · 描述（两行）· 标签 · 连接状态与工具数 · 操作按钮。
  */
-export function LocalMcpCard({ row, category, market, marketRef, builtin, busy, toggling, ssoBusy, batchMode, selected, onOpen, onToggle, onUninstall, onSelect, onApply, onCancelApply, onTrial }: LocalCardProps) {
+export function LocalMcpCard({ row, category, market, marketRef, builtin, busy, toggling, ssoBusy, batchMode, selected, onOpen, onToggle, onUninstall, onSelect, onApply, onCancelApply, onTrial, onListingApply, listingApplicable }: LocalCardProps) {
   // 授权异常时优先显示原因，开关一并置灰；记录里的用户启用位不变，恢复授权后可自动还原。
   const blocked = row.authState !== undefined;
   const state = blocked
@@ -203,6 +206,7 @@ export function LocalMcpCard({ row, category, market, marketRef, builtin, busy, 
           {trialable ? <button type="button" className="market-action primary" aria-label={`试用 ${row.title}`} onClick={() => onTrial(row)}>去试试</button> : null}
           {cancelable ? <button type="button" className="market-action primary" aria-label={`取消申请 ${row.title}`} disabled={ssoBusy} onClick={() => onCancelApply(row)}>取消申请</button> : null}
           {applicable ? <button type="button" className="market-action primary" aria-label={`申请 ${row.title}`} disabled={ssoBusy} onClick={() => onApply(row)}>申请</button> : null}
+          {listingApplicable && onListingApply ? <button type="button" className="market-action primary" aria-label={`申请上架 ${row.title}`} disabled={busy} onClick={() => onListingApply(row)}>申请上架</button> : null}
           <button type="button" className="market-action danger" aria-label={`卸载 ${row.title}`} disabled={busy || toggling} onClick={() => onUninstall(row)}>卸载</button>
         </div>
       )}

@@ -105,6 +105,8 @@ export const skillsMarketCss = `${dialogCss}
 
 /* 二级页签（本地技能 / 技能市场）：与连接器页面同款，标题行下方紧跟一行带数量的页签。 */
 .wd-skills .source-tabs{display:flex;gap:26px;margin:0 0 18px;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.wd-skills .source-tabs.mine-subtabs{gap:20px;margin-top:-6px;margin-bottom:14px}
+.wd-skills .source-tabs.mine-subtabs button{padding:8px 2px;font-size:13px}
 .wd-skills .source-tabs button{display:inline-flex;align-items:center;gap:6px;padding:11px 2px;margin-bottom:-1px}
 .wd-skills .source-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dsw-alias-label-secondary)}
 .wd-skills .source-tabs button:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
@@ -297,12 +299,15 @@ export const skillsListingCss = `${dialogCss}
 /* 自定义标签：整块是一行输入框，标签在行内换行排列。 */
 .skill-listing-dialog .listing-icon-actions{display:flex;flex-direction:column;gap:6px;min-width:0}
 .skill-listing-dialog .listing-icon-buttons{display:flex;gap:8px}
-/* 业务场景多选树：触发器 + 内联展开的树（内联而非浮层，避免被弹窗滚动区裁切）。 */
-.skill-listing-dialog .scene-select{position:relative}
+/* 业务场景 / 关联 MCP 多选：绝对定位浮层，打开时不顶开下方字段。 */
+.skill-listing-dialog .scene-select{position:relative;z-index:1}
+.skill-listing-dialog .scene-select:has(.scene-panel){z-index:40}
 .skill-listing-dialog .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left}
 .skill-listing-dialog .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .skill-listing-dialog .scene-trigger .placeholder{color:var(--dsw-alias-label-tertiary)}
-.skill-listing-dialog .scene-panel{margin-top:6px;max-height:280px;overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
+.skill-listing-dialog .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.skill-listing-dialog .scene-trigger.open svg{transform:rotate(180deg)}
+.skill-listing-dialog .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
 .skill-listing-dialog .scene-row{display:flex;align-items:center;gap:6px;min-height:32px}
 .skill-listing-dialog .scene-expand{display:grid;place-items:center;width:20px;height:20px;min-height:0;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary)}
 .skill-listing-dialog .scene-expand.placeholder{visibility:hidden}
@@ -310,6 +315,13 @@ export const skillsListingCss = `${dialogCss}
 .skill-listing-dialog .scene-expand.open svg{transform:rotate(90deg)}
 .skill-listing-dialog .scene-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px}
 .skill-listing-dialog .scene-label input{width:15px;height:15px;min-height:0;padding:0;margin:0}
+.skill-listing-dialog .scene-label.mcp-option{min-height:32px;padding:0 4px}
+/* 单选下拉项（技能类型 / 来源节点）：与业务场景同一浮层样式。 */
+.skill-listing-dialog .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.skill-listing-dialog .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.skill-listing-dialog .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
+.skill-listing-dialog .scene-group{margin:6px 0 2px;padding:0 8px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.skill-listing-dialog .scene-group:first-child{margin-top:0}
 /* 技能文件：拖拽区与预检结果二选一。 */
 .skill-listing-dialog .listing-dropzone{display:grid;place-content:center;justify-items:center;gap:6px;width:100%;min-height:132px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);cursor:pointer}
 .skill-listing-dialog .listing-dropzone.dragging{border-color:var(--dsw-alias-brand-primary)}
@@ -322,6 +334,10 @@ export const skillsListingCss = `${dialogCss}
 .skill-listing-dialog .listing-file-main .slug{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .skill-listing-dialog .listing-file-actions{margin-top:10px}
 .skill-listing-dialog .visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+/* 提交错误固定在内容区与按钮之间，不随表单滚动消失。 */
+.skill-listing-dialog .listing-error-banner{flex:none;display:flex;align-items:flex-start;gap:10px;margin:0 24px 12px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;font-weight:500}
+.skill-listing-dialog .listing-error-banner::before{content:"!";flex:none;display:grid;place-items:center;width:18px;height:18px;margin-top:1px;border-radius:50%;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
+.skill-listing-dialog .listing-error-banner button{margin-left:auto}
 .skill-listing-dialog .listing-footer{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:16px 24px;border-top:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 .skill-listing-dialog .listing-submit{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2);font-weight:600}
 .skill-listing-dialog button:disabled{opacity:.5;cursor:default}
@@ -330,16 +346,36 @@ export const skillsListingCss = `${dialogCss}
 /* 我的申请：状态筛选、审批状态徽标与卡片底部信息。 */
 .wd-skills .listing-toolbar{display:flex;align-items:center;gap:12px;margin:0 0 18px;min-height:36px}
 .wd-skills .listing-status-filter{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+/* 审批状态筛选：与上架表单 scene-select 同口径的浮层下拉。 */
+.wd-skills .listing-status-filter .scene-select{position:relative;z-index:1;min-width:160px}
+.wd-skills .listing-status-filter .scene-select:has(.scene-panel){z-index:40}
+.wd-skills .listing-status-filter .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}
+.wd-skills .listing-status-filter .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wd-skills .listing-status-filter .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.wd-skills .listing-status-filter .scene-trigger.open svg{transform:rotate(180deg)}
+.wd-skills .listing-status-filter .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
+.wd-skills .listing-status-filter .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.wd-skills .listing-status-filter .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.wd-skills .listing-status-filter .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
 .wd-skills .status-badge,.skill-detail-dialog .status-badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
 .wd-skills .status-badge.pending,.skill-detail-dialog .status-badge.pending{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent);color:var(--dsw-alias-state-warn-primary)}
 .wd-skills .status-badge.success,.skill-detail-dialog .status-badge.success{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent);color:var(--dsw-alias-state-success-primary)}
 .wd-skills .status-badge.error,.skill-detail-dialog .status-badge.error{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary)}
 .wd-skills .status-badge.neutral,.skill-detail-dialog .status-badge.neutral{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.wd-skills .application-card .application-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:10px}
-.wd-skills .application-card .application-meta small{color:var(--dsw-alias-label-tertiary);font-size:11px}
-.wd-skills .application-card .application-actions{display:flex;justify-content:flex-end;margin-top:10px}
-.wd-skills .application-card .withdraw{flex:none;min-height:32px;height:32px;padding:0 12px;font-size:12px}
-.skill-detail-dialog .withdraw{min-height:32px;height:32px;padding:0 12px;font-size:12px}
+/* 申请卡：纵向铺满，底部状态栏与操作区左右固定对齐，避免各卡高低错位。 */
+.wd-skills .application-card{display:flex;flex-direction:column;min-height:168px}
+.wd-skills .application-card .application-desc{flex:1;margin:8px 0 0;min-height:44px;max-height:44px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:22px}
+.wd-skills .application-card .application-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:12px;min-height:40px}
+.wd-skills .application-card .application-meta{display:flex;align-items:center;gap:10px;min-width:0;flex:1;margin:0;flex-wrap:nowrap}
+.wd-skills .application-card .application-meta .status-badge{flex:none;min-width:3.5em;justify-content:center}
+.wd-skills .application-card .application-version{flex:none;min-width:5.5em;color:var(--dsw-alias-label-tertiary);font-size:11px;white-space:nowrap}
+.wd-skills .application-card .application-time{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-size:11px}
+.wd-skills .application-card .application-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;margin:0;min-height:32px;min-width:72px}
+.wd-skills .application-card .application-actions-spacer{display:inline-block;width:72px;height:32px}
+.wd-skills .application-card .withdraw,.wd-skills .application-card .relist,.wd-skills .application-card .install{flex:none;min-height:32px;height:32px;padding:0 12px;font-size:12px;white-space:nowrap}
+.wd-skills .application-card .install.installed{opacity:.72}
+.skill-detail-dialog .withdraw,.skill-detail-dialog .relist{min-height:32px;height:32px;padding:0 12px;font-size:12px}
+.skill-detail-dialog .detail-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 @media(max-width:640px){.wd-dialog.skill-listing-dialog{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}.skill-listing-dialog .listing-header{padding:20px 60px 14px 20px}.skill-listing-dialog .listing-content{padding:0 20px 20px}.skill-listing-dialog .listing-footer{padding:14px 20px}.skill-listing-dialog .listing-grid{grid-template-columns:1fr}}
 
 }
@@ -364,8 +400,8 @@ ${controlsCss}
 .skill-listing-dialog .listing-radio-group{display:flex;align-items:center;gap:20px;min-height:36px}
 .skill-listing-dialog .listing-radio{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
 .skill-listing-dialog .listing-radio input{width:15px;height:15px;min-width:0;min-height:0;margin:0;padding:0;border:0;background:transparent}
+.skill-listing-dialog .mcp-option{display:flex;align-items:center;gap:8px;padding:6px 4px;cursor:pointer}
+.skill-listing-dialog .mcp-option input{width:15px;height:15px;min-width:0;min-height:0;margin:0}
+.skill-listing-dialog .wd-form-input:has(input:disabled),.skill-listing-dialog .wd-form-input:has(input:read-only){opacity:.72;cursor:not-allowed;background:var(--dsw-alias-bg-layer-2)}
 /* 审批状态下拉与模型市场筛选框同款：32 高、0.5px 边框、主题圆角，聚焦只换描边颜色。 */
-.wd-skills .listing-status-filter select{height:32px;min-height:32px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;box-shadow:none}
-.wd-skills .listing-status-filter select:focus-visible{outline:none}
-.wd-skills .listing-status-filter select:focus{border-color:var(--dsw-alias-state-business-primary)}
 `;

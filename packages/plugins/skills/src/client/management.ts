@@ -11,10 +11,7 @@ const path = '/api/workdsh-skills';
 /** 后台管理系统的技能上架菜单与登录后动作；按业务固定，保存在客户端。 */
 export const SKILL_ADMIN_SSO = { menuId: '1990270000000000002', bizParams: { postLoginAction: 'addSkill' } } as const;
 
-/**
- * 技能授权「申请 / 取消申请」的后台菜单与业务参数：与上架申请共用单点登录通道。
- * menuId 为后台固定菜单 id，bizParams 里的 assetId 由调用方从当前技能条目注入。
- */
+/** @deprecated 授权申请已改为桌面弹窗直提，不再跳转后台 SSO。 */
 export const SKILL_AUTH_SSO: Record<'apply' | 'cancel', { menuId?: string; bizParams: Record<string, string> }> = {
   apply: { menuId: '1990042000000000020', bizParams: { postLoginAction: 'assetApply', assetType: 'skill' } },
   cancel: { menuId: '1990042000000000020', bizParams: { postLoginAction: 'assetApplyCancel', assetType: 'skill' } },
@@ -28,7 +25,13 @@ export interface AdminSsoTarget {
 
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function failure(value: unknown): Error {
-  if (isRecord(value) && typeof value.message === 'string') return Object.assign(new Error(value.message), { code: typeof value.code === 'string' ? value.code : 'skill/request-failed' });
+  if (isRecord(value)) {
+    const message = typeof value.message === 'string' ? value.message.trim() : '';
+    const code = typeof value.code === 'string' && value.code.trim() ? value.code.trim() : 'skill/request-failed';
+    // 与 Web 端一致：优先展示后台/宿主返回的具体文案；没有文案时至少带上错误码。
+    if (message) return Object.assign(new Error(message), { code });
+    return Object.assign(new Error(`技能操作失败（${code}）。`), { code });
+  }
   return new Error('技能操作失败，请重试。');
 }
 
@@ -67,7 +70,7 @@ async function call<T>(ctx: Context, endpoint: string, payload: unknown, signal?
  */
 function timeoutOf(endpoint: string): number {
   if (endpoint === 'listing-submit') return 180_000;
-  if (endpoint === 'market-install' || endpoint === 'market-document' || endpoint === 'commit-import') return 120_000;
+  if (endpoint === 'listing-stage-local' || endpoint === 'market-install' || endpoint === 'market-document' || endpoint === 'commit-import') return 120_000;
   if (endpoint === 'market-list' || endpoint === 'install-catalog' || endpoint === 'market-dependency-plan') return 60_000;
   return 30_000;
 }
@@ -121,11 +124,31 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     /** 上架申请表单字典：技能类型、审批状态、来源节点、业务场景树一次取回。 */
     listingOptions: () => invoke<SkillListingOptions>('listing-options', {}),
     listingList: (input: SkillListingQuery) => invoke<SkillListingPage>('listing-list', input),
+    /** 本机技能上架预检：宿主打包已安装技能并写入暂存区，弹窗自动回显英文名与技能包。 */
+    stageListingPackage: (name: string, signal?: AbortSignal) => invoke<StagedSkillImport>('listing-stage-local', { name }, signal),
     /** 提交上架申请：宿主读取本地预检暂存文件上传后台后再调申请接口。 */
     submitListing: (input: SkillListingRequest, signal?: AbortSignal) => invoke<string>('listing-submit', input, signal),
+    /** 资产授权申请：桌面弹窗直提。 */
+    applyAsset: (input: { readonly assetId: string; readonly reason: string }, signal?: AbortSignal) =>
+      invoke<string>('asset-apply', { assetType: 'skill', ...input }, signal),
+    /** 撤回资产授权申请。 */
+    withdrawAsset: (input: { readonly assetId: string }, signal?: AbortSignal) =>
+      invoke<string>('asset-withdraw', { assetType: 'skill', ...input }, signal),
+    /** 撤回待审批上架申请：确认后资产退回草稿，可再次申请。 */
+    withdrawListing: (input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal) =>
+      invoke<string>('listing-withdraw', input, signal),
+    /** 对草稿 / 已驳回 / 已下架技能再次提交上架申请。 */
+    relistListing: (input: { readonly id: string; readonly reason: string }, signal?: AbortSignal) =>
+      invoke<string>('listing-relist', input, signal),
+    /** 删除草稿 / 已驳回 / 已下架技能档案。 */
+    deleteListing: (input: { readonly id: string }, signal?: AbortSignal) =>
+      invoke<string>('listing-delete', input, signal),
+    /** 下架已上架技能：下架后可删除 / 编辑 / 再次上传。 */
+    offlineListing: (input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal) =>
+      invoke<string>('listing-offline', input, signal),
     /** 后台管理系统单点地址：按技能上架业务固定参数生成。 */
     adminSso: (signal?: AbortSignal) => invoke<AdminSsoTarget>('listing-sso', SKILL_ADMIN_SSO, signal),
-    /** 按指定菜单生成单点地址：授权申请/取消申请复用同一通道，菜单与参数由调用方给出。 */
+    /** 按指定菜单生成单点地址：旧 SSO 通道保留，弹窗直提优先。 */
     adminSsoFor: (menuId: string, bizParams: Record<string, string>, signal?: AbortSignal) => invoke<AdminSsoTarget>('listing-sso', { menuId, bizParams }, signal),
     /** 图标上传：图片原始字节交给宿主转发后台，返回可回填到表单的文件地址。 */
     uploadListingIcon: async (file: File, signal?: AbortSignal) => {

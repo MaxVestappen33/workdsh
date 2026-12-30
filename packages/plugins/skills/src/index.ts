@@ -19,7 +19,7 @@ export { registerSkillManagementConnection } from './services/connection-api.js'
 export { registerSkillLifecycleTools } from './services/lifecycle-tools.js';
 
 export const name = 'workdsh-plugin-skills';
-export const inject = ['skills', 'connection', 'tools'];
+export const inject = ['skills', 'connection', 'tools', 'workdshIdentity'];
 
 export { skillCreatorContent } from './authoring/professional.js';
 

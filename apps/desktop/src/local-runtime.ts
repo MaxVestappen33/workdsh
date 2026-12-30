@@ -249,7 +249,20 @@ export function desktopConnectorMarketPatch(home: string, server: ServerConfig, 
     ['categories', server.bizSceneListPath],
     // 安装/卸载完成后统一实时上报到资产操作记录接口（旧安装上报接口已下线）。
     ['report', server.assetOperationReportPath],
-    // 授权申请/取消申请的单点登录参数接口：与技能授权申请共用同一通道。
+    // MCP 上架申请台账与提交、资产授权申请/撤回（桌面弹窗直提）。
+    ['listingList', server.mcpListingListPath],
+    ['listingSubmit', server.mcpListingSubmitPath],
+    ['listingWithdraw', server.mcpListingWithdrawPath],
+    ['listingRelist', server.mcpListingRelistPath],
+    ['listingDelete', server.mcpListingDeletePath],
+    ['listingOffline', server.mcpListingOfflinePath],
+    ['listingNodes', server.skillListingNodePath],
+    ['listingScenes', server.skillListingScenePath],
+    ['listingDict', server.skillDictPath],
+    ['listingUpload', server.skillUploadPath],
+    ['assetApply', server.assetApplyPath],
+    ['assetWithdraw', server.assetWithdrawApplyPath],
+    // 授权申请/取消申请的单点登录参数接口：旧通道保留，弹窗直提优先。
     ['ssoParams', server.adminSsoParamsPath],
   ] as const).flatMap(([name, value]) => (typeof value === 'string' && /^\//u.test(value) ? [[name, value] as const] : []))
   // 资产操作记录的 clientId 取载体配置的 appId（与版本检查同源），不再使用设备 UUID。
@@ -286,10 +299,18 @@ export function desktopSkillMarketPatch(home: string, server: ServerConfig): str
   const listingRows = ([
     ['submit', server.skillListingSubmitPath],
     ['list', server.skillListingListPath],
+    ['withdraw', server.skillListingWithdrawPath],
+    ['relist', server.skillListingRelistPath],
+    ['delete', server.skillListingDeletePath],
+    ['offline', server.skillListingOfflinePath],
     ['nodes', server.skillListingNodePath],
     ['scenes', server.skillListingScenePath],
+    // 关联 MCP 选项与 MCP 市场列表同源（已上架）。
+    ['mcps', server.mcpMarketListPath],
     ['dict', server.skillDictPath],
     ['upload', server.skillUploadPath],
+    ['assetApply', server.assetApplyPath],
+    ['assetWithdraw', server.assetWithdrawApplyPath],
     ['ssoParams', server.adminSsoParamsPath],
   ] as const).flatMap(([name, value]) => (typeof value === 'string' && /^\//u.test(value) ? [[name, value] as const] : []))
   const ssoUrl = typeof server.adminSsoUrl === 'string' && /^https?:\/\//u.test(server.adminSsoUrl) ? server.adminSsoUrl : undefined
@@ -452,9 +473,20 @@ export function desktopExpertMarketPatch(home: string, server: ServerConfig): st
     ['submitTeam', server.expertListingSubmitTeamPath],
     ['withdrawAgent', server.expertListingWithdrawAgentPath],
     ['withdrawTeam', server.expertListingWithdrawTeamPath],
+    ['relistAgent', server.expertListingRelistAgentPath],
+    ['relistTeam', server.expertListingRelistTeamPath],
+    ['deleteAgent', server.expertListingDeleteAgentPath],
+    ['deleteTeam', server.expertListingDeleteTeamPath],
+    ['offlineAgent', server.expertListingOfflineAgentPath],
+    ['offlineTeam', server.expertListingOfflineTeamPath],
     ['upload', server.skillUploadPath],
     ['nodes', server.skillListingNodePath],
+    ['scenes', server.skillListingScenePath],
+    ['skills', server.skillMarketListPath],
+    ['mcps', server.mcpMarketListPath],
     ['dict', server.skillDictPath],
+    ['assetApply', server.assetApplyPath],
+    ['assetWithdraw', server.assetWithdrawApplyPath],
     ['adminSsoParams', server.adminSsoParamsPath],
     ['signature', server.assetGateSignaturePath],
   ] as const).flatMap(([name, value]) => (typeof value === 'string' && /^\//u.test(value) ? [[name, value] as const] : []))

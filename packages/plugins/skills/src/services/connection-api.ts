@@ -241,13 +241,26 @@ async function reportUninstall(ctx: Context, name: string, failure?: unknown): P
   }
 }
 
+/** 从 Error 上取业务码：优先 code 字段，其次 message 本身就是 skill/… 码。跨模块 instanceof 不可靠，故用 name + code。 */
+function skillErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const box = error as { code?: unknown; message?: unknown; name?: unknown };
+  if (typeof box.code === 'string' && box.code.startsWith('skill/')) return box.code;
+  if (typeof box.message === 'string' && box.message.startsWith('skill/')) return box.message;
+  return undefined;
+}
+
 function publicFailure(error: unknown): ConnectionRpcResult<never> {
   if (error instanceof DOMException && error.name === 'AbortError') return fail('skill/request-cancelled', '操作已取消。');
-  if (error instanceof AssetGateDenied) return fail(error.code, error.message);
-  if (error instanceof SkillMarketRequestError) return fail(error.code, error.message);
-  // 上架申请服务的错误码与文案在服务内已经归一，直接透传，避免再维护一份映射表。
-  if (error instanceof SkillListingRequestError) return fail(error.code, error.message);
-  const code = error instanceof Error && error.message.startsWith('skill/') ? error.message : 'skill/internal';
+  // 命名错误类按 name/code 识别，避免 Host 内多份模块实例导致 instanceof 失效、文案被吞成「请重试」。
+  const named = error instanceof Error ? error.name : undefined;
+  const typedCode = skillErrorCode(error);
+  if (named === 'AssetGateDenied' || named === 'SkillMarketRequestError' || named === 'SkillListingRequestError'
+    || error instanceof AssetGateDenied || error instanceof SkillMarketRequestError || error instanceof SkillListingRequestError) {
+    const message = error instanceof Error && error.message.trim() ? error.message.trim() : '技能操作失败，请重试。';
+    return fail(typedCode ?? 'skill/internal', message);
+  }
+  const code = typedCode ?? 'skill/internal';
   const messages: Record<string, string> = {
     'skill/invalid-name': '技能名称无效。',
     'skill/not-manageable': '该技能由只读来源提供，不能修改。',
@@ -296,8 +309,22 @@ function publicFailure(error: unknown): ConnectionRpcResult<never> {
     'skill/not-client-builtin': '该技能不是客户端内置技能，无法恢复原状。',
     'skill/client-baseline-missing': '客户端内置技能基线缺失，请重新安装客户端。',
     'skill/client-restore-permission-denied': '没有写入权限，无法恢复原状；请以管理员权限运行或重新安装客户端。',
+    'skill/listing-rejected': '上架申请被后台拒绝。',
+    'skill/listing-invalid-request': '上架申请参数无效。',
+    'skill/invalid-request': '技能请求无效。',
   };
-  return fail(code, messages[code] ?? '技能操作失败，请重试。');
+  const mapped = messages[code];
+  const raw = error instanceof Error ? error.message.trim() : '';
+  // 与 Web 端一致：有映射用映射；否则透传真实原因，避免只剩「请重试」。
+  const detail = mapped
+    ?? (raw && !raw.startsWith('skill/') ? raw : undefined)
+    ?? (code !== 'skill/internal' ? `技能操作失败（${code}）。` : undefined)
+    ?? '技能操作失败，请重试。';
+  try {
+    const logger = (globalThis as { console?: { warn?(...args: unknown[]): void } }).console;
+    logger?.warn?.(`[workdsh-skills] ${code}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+  } catch { /* 日志失败不掩盖原始错误 */ }
+  return fail(code, detail);
 }
 
 /** 市场分页参数：缺省表示交给后台取默认值，出现非法值则拒绝请求。 */
@@ -482,19 +509,43 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
     if (endpoint === 'listing-list') {
       const page = optionalCount(record(payload)?.page); const pageSize = optionalCount(record(payload)?.pageSize);
       const status = optionalText(record(payload)?.status); const keyword = optionalText(record(payload)?.keyword);
-      if (page === null || pageSize === null || status === null || keyword === null) return fail('skill/invalid-request', '我的申请查询参数无效。');
-      return ok(await listing().list({ page, pageSize, status, keyword }, signal));
+      const scene = optionalText(record(payload)?.scene);
+      const builtinRaw = record(payload)?.builtin;
+      const builtin = builtinRaw === undefined ? undefined : builtinRaw === true ? true : builtinRaw === false ? false : null;
+      if (page === null || pageSize === null || status === null || keyword === null || scene === null || builtin === null) {
+        return fail('skill/invalid-request', '我的申请查询参数无效。');
+      }
+      return ok(await listing().list({
+        page, pageSize, status, keyword,
+        ...(scene ? { scene } : {}),
+        ...(builtin === undefined ? {} : { builtin }),
+      }, signal));
+    }
+    if (endpoint === 'listing-stage-local') {
+      const name = nameFrom(payload);
+      if (!name) return fail('skill/invalid-request', '请求缺少有效的技能名称。');
+      return ok(await manager.stageListingPackage(name, signal));
     }
     if (endpoint === 'listing-submit') {
       const input = record(payload);
       const required = ['skillName', 'skillNameEn', 'skillVersion', 'skillType', 'bizScene', 'sourceNode', 'skillDescr', 'reason', 'isPublic', 'stagedId'] as const;
       if (!input || required.some(key => typeof input[key] !== 'string' || !(input[key] as string).trim())) return fail('skill/invalid-request', '上架申请缺少必填项。');
-      if (typeof input.customTag !== 'string' || (input.icon !== undefined && typeof input.icon !== 'string')) return fail('skill/invalid-request', '上架申请的标签或图标无效。');
+      if (typeof input.customTag !== 'string' || typeof input.mcpIds !== 'string'
+        || (input.icon !== undefined && typeof input.icon !== 'string')) return fail('skill/invalid-request', '上架申请的标签、关联 MCP 或图标无效。');
+      // 英文名与后台 / Web skillPackageMeta 一致：kebab-case，最长 64。
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test((input.skillNameEn as string).trim()) || (input.skillNameEn as string).trim().length > 64) {
+        return fail('skill/invalid-request', '英文名称须为 kebab-case（小写字母、数字与中划线），最长 64 个字符。');
+      }
       const bounded = (key: string, limit: number): boolean => typeof input[key] !== 'string' || (input[key] as string).length <= limit;
-      if (!bounded('skillName', 200) || !bounded('skillNameEn', 200) || !bounded('skillVersion', 64) || !bounded('skillDescr', 4000)
-        || !bounded('reason', 4000) || !bounded('bizScene', 8192) || !bounded('sourceNode', 8192) || !bounded('customTag', 8192) || !bounded('icon', 8192))
+      if (!bounded('skillName', 200) || !bounded('skillNameEn', 64) || !bounded('skillVersion', 64) || !bounded('skillDescr', 4000)
+        || !bounded('reason', 200) || !bounded('bizScene', 8192) || !bounded('sourceNode', 8192) || !bounded('customTag', 8192)
+        || !bounded('mcpIds', 8192) || !bounded('icon', 8192))
         return fail('skill/invalid-request', '上架申请字段超出长度限制。');
+      const listingId = typeof input.id === 'string' ? input.id.trim() : '';
+      if (input.id !== undefined && !listingId) return fail('skill/invalid-request', '编辑上架申请缺少技能编号。');
+      if (listingId && listingId.length > 64) return fail('skill/invalid-request', '技能编号无效。');
       return ok(await listing().submit({
+        ...(listingId ? { id: listingId } : {}),
         skillName: input.skillName as string,
         skillNameEn: input.skillNameEn as string,
         skillVersion: input.skillVersion as string,
@@ -503,6 +554,7 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
         sourceNode: input.sourceNode as string,
         skillDescr: input.skillDescr as string,
         customTag: input.customTag as string,
+        mcpIds: input.mcpIds as string,
         reason: input.reason as string,
         isPublic: input.isPublic as string,
         ...(typeof input.icon === 'string' && input.icon.trim() ? { icon: input.icon.trim() } : {}),
@@ -522,6 +574,51 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
         bizParams[key] = value;
       }
       return ok(await listing().adminSsoTarget(menuId, bizParams, signal));
+    }
+    if (endpoint === 'asset-apply') {
+      const input = record(payload);
+      const assetType = typeof input?.assetType === 'string' ? input.assetType.trim() : '';
+      const assetId = typeof input?.assetId === 'string' ? input.assetId.trim() : '';
+      const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+      if (!assetType || !assetId || !reason) return fail('skill/invalid-request', '授权申请缺少必填项。');
+      if (reason.length > 200) return fail('skill/invalid-request', '申请说明不得超过 200 字。');
+      return ok(await listing().applyAsset({ assetType, assetId, reason }, signal));
+    }
+    if (endpoint === 'asset-withdraw') {
+      const input = record(payload);
+      const assetType = typeof input?.assetType === 'string' ? input.assetType.trim() : '';
+      const assetId = typeof input?.assetId === 'string' ? input.assetId.trim() : '';
+      if (!assetType || !assetId) return fail('skill/invalid-request', '撤回申请缺少资产信息。');
+      return ok(await listing().withdrawAsset({ assetType, assetId }, signal));
+    }
+    if (endpoint === 'listing-withdraw') {
+      const input = record(payload);
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      const reason = typeof input?.reason === 'string' ? input.reason.trim() : undefined;
+      if (!id) return fail('skill/invalid-request', '撤回申请缺少技能编号。');
+      return ok(await listing().withdrawListing({ id, ...(reason ? { reason } : {}) }, signal));
+    }
+    if (endpoint === 'listing-relist') {
+      const input = record(payload);
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+      if (!id) return fail('skill/invalid-request', '再次申请缺少技能编号。');
+      if (!reason) return fail('skill/invalid-request', '请填写上架说明。');
+      if (reason.length > 200) return fail('skill/invalid-request', '上架说明不得超过 200 字。');
+      return ok(await listing().relist({ id, reason }, signal));
+    }
+    if (endpoint === 'listing-delete') {
+      const input = record(payload);
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      if (!id) return fail('skill/invalid-request', '删除缺少技能编号。');
+      return ok(await listing().deleteListing({ id }, signal));
+    }
+    if (endpoint === 'listing-offline') {
+      const input = record(payload);
+      const id = typeof input?.id === 'string' ? input.id.trim() : '';
+      const reason = typeof input?.reason === 'string' ? input.reason.trim() : undefined;
+      if (!id) return fail('skill/invalid-request', '下架缺少技能编号。');
+      return ok(await listing().offlineListing({ id, ...(reason ? { reason } : {}) }, signal));
     }
     // 技能市场：业务场景与关键词都由服务端筛选，参数非法直接拒绝，不把错误取值带给后台。
     if (endpoint === 'asset-gate-state') {

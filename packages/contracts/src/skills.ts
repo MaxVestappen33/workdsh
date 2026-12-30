@@ -49,6 +49,11 @@ export interface ManagedSkillSummary {
    */
   readonly assetId?: string;
   /**
+   * 是否属于当前登录人创建的自建技能（安装清单 owner 与当前身份一致）。
+   * 「我的创建」只展示该字段为真的条目；缺省/假表示未认领或非本人。
+   */
+  readonly ownedByMe?: boolean;
+  /**
    * 随客户端内置（provider `source` 为 `bundled`，或安装清单来源为 `builtin`）。
    * 技能市场可用且索引包含该技能时以索引的 `isClientBuiltin` 为准，该字段用于本地兜底。
    */
@@ -240,6 +245,8 @@ export interface SkillListingOptions {
   readonly scenes: readonly SkillSceneNode[];
   /** 是否公开：字典 yn 的选项，value 原样作为 isPublic 提交。 */
   readonly publicOptions: readonly SkillOption[];
+  /** 已上架 MCP：仅可选市场已上架条目，value 为后台 mcp id。 */
+  readonly mcps: readonly SkillOption[];
 }
 
 /** 技能附件信息：与后台 skillFileInfo / fjxxList 的字段同名。 */
@@ -251,6 +258,11 @@ export interface SkillListingFile {
 
 /** 上架申请提交：字段与后台 listingRequest 请求体一一对应。 */
 export interface SkillListingRequest {
+  /**
+   * 已有技能档案 id：草稿 / 已驳回 / 已下架编辑时传入，后台按 id 更新并替换附件后再提交审批。
+   * 新建申请不传。
+   */
+  readonly id?: string;
   readonly skillName: string;
   readonly skillNameEn: string;
   readonly skillVersion: string;
@@ -261,6 +273,8 @@ export interface SkillListingRequest {
   readonly skillDescr: string;
   /** 自定义标签，多选用英文逗号连接；没有标签时为空串。 */
   readonly customTag: string;
+  /** 关联已上架 MCP id，多选用英文逗号连接；没有关联时为空串。 */
+  readonly mcpIds: string;
   readonly reason: string;
   /** 是否公开：字典 yn 的 value（如 1/0），原样提交。 */
   readonly isPublic: string;
@@ -275,11 +289,21 @@ export interface SkillListingQuery {
   readonly pageSize?: number;
   readonly keyword?: string;
   readonly status?: string;
+  /** 业务场景字典 value，多选逗号连接；与技能市场 `bizScene` 同口径。 */
+  readonly scene?: string;
+  /** 是否内置：下发为 `isNzzc`（1/0）。 */
+  readonly builtin?: boolean;
+}
+
+/** 对已有技能档案再次提交上架申请（草稿 / 已驳回 / 已下架）。 */
+export interface SkillRelistRequest {
+  readonly id: string;
+  readonly reason: string;
 }
 
 /** 我的一条上架申请。 */
 export interface SkillListingItem {
-  /** 申请单 id：撤销与详情定位都用它。 */
+  /** 技能资产 id：撤回、再申请、删除与详情定位都用它。 */
   readonly id: string;
   readonly title: string;
   readonly slug: string;
@@ -289,6 +313,8 @@ export interface SkillListingItem {
   readonly color?: string;
   readonly scenes: readonly string[];
   readonly sceneLabels: readonly string[];
+  /** 是否内置：后台 isNzzc；缺省表示后台未给出。 */
+  readonly builtin?: boolean;
   readonly skillType?: string;
   readonly skillTypeText?: string;
   readonly tags: readonly string[];
@@ -315,7 +341,7 @@ export interface SkillListingUpload {
   readonly size: number;
 }
 
-export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'restore-client-builtin' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-sso';
+export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'restore-client-builtin' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-stage-local' | 'listing-withdraw' | 'listing-relist' | 'listing-delete' | 'listing-offline' | 'listing-sso' | 'asset-apply' | 'asset-withdraw';
 export interface SkillManagementFailure { readonly code: string; readonly message: string; }
 export type SkillManagementResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: SkillManagementFailure };
 
@@ -355,6 +381,10 @@ export interface SkillManagementService extends SkillRevisionProvider {
   /** 技能根目录（共享技能安装位置）：界面「打开文件夹」直接定位到这里。 */
   rootPath(): string;
   detail(name: string, signal?: AbortSignal): Promise<ManagedSkillDetail | undefined>;
+  /**
+   * 本机技能上架预检：打包已安装技能并写入导入暂存区，供申请上架弹窗自动回显。
+   */
+  stageListingPackage(name: string, signal?: AbortSignal): Promise<StagedSkillImport>;
   readResource(name: string, path: string): Promise<ManagedSkillResource>;
   update(request: SkillWriteRequest): Promise<ManagedSkillDetail>;
   writeResource(request: SkillResourceWriteRequest): Promise<ManagedSkillResource>;

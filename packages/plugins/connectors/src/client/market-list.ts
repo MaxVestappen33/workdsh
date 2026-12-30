@@ -34,11 +34,16 @@ export interface MarketListFilter {
   readonly apply?: ConnectorApplyStatus;
 }
 
-function marketSceneOf(categories: readonly string[], dictionary: readonly MarketCategory[]): readonly string[] {
+/** 业务场景文案 → 字典 value；未命中字典的值直接跳过。 */
+export function marketCategoryCodes(categories: readonly string[], dictionary: readonly MarketCategory[]): readonly string[] {
   return categories.flatMap(category => {
     const value = dictionary.find(item => item.text === category)?.value;
     return value ? [value] : [];
   });
+}
+
+function marketSceneOf(categories: readonly string[], dictionary: readonly MarketCategory[]): readonly string[] {
+  return marketCategoryCodes(categories, dictionary);
 }
 
 /**

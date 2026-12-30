@@ -1,4 +1,4 @@
-import { applyStatusTone, Button, CardSkeleton, cardSkeletonCss, Input, QueryOverlay, queryOverlayCss, TongyunTagScrollRow, TongyunTagSingle, tongyunTagScrollCss, tongyunTagSingleCss } from 'workdsh-ui';
+import { applyStatusTone, Button, CardSkeleton, cardSkeletonCss, formatTagVersion, Input, QueryOverlay, queryOverlayCss, TongyunTagScrollRow, TongyunTagSingle, tongyunTagScrollCss, tongyunTagSingleCss } from 'workdsh-ui';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 // The `main` slot PropsRuntime is augmented by the official layout client module;
@@ -6,10 +6,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { Icon, Modal, TongyunConfirmModal, type IconName } from 'workdsh-ui';
-import type { ExpertAvailability, ExpertSummary } from '../shared.js';
+import type { ExpertAvailability, ExpertSummary, ListingSceneNode, MyListingSummary, RemoteExpertScene, RemoteExpertSummary } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
-import { EXPERT_AUTH_SSO } from './management.js';
+import { AssetApplyModal, type AssetApplyMode } from './AssetApplyModal.js';
 import { ExpertDetailModal } from './ExpertDetailModal.js';
+import { ExpertListingModal } from './ExpertListingModal.js';
 import { expertDraftId } from '../domain/navigation.js';
 import { ExpertDraftEditor } from './ExpertDraftEditor.js';
 import { ImportExpertModal } from './ImportExportModals.js';
@@ -19,6 +20,23 @@ import { CategoryBar } from './components/CategoryBar.js';
 import { EXPERT_APPLY_LABEL, EXPERT_APPLY_VALUE, EXPERT_BUILTIN_OPTIONS } from './market-list.js';
 import { expertsCss, expertsMarketCss } from './styles.js';
 import { expertDependencyDialogCss } from './ExpertDependencyDialog.js';
+
+/** 资产申请审批状态筛选：与技能「资产申请」同口径。 */
+const ASSET_APPLY_STATUS_OPTIONS = [
+  { value: '', label: '全部' },
+  { value: 'pending', label: '待审批' },
+  { value: 'approved', label: '已通过' },
+  { value: 'rejected', label: '已驳回' },
+] as const;
+
+/** 上架表单业务场景树展平为筛选栏选项（只增不减由 merge 负责）。 */
+function flattenListingScenes(nodes: readonly ListingSceneNode[], into: RemoteExpertScene[] = []): RemoteExpertScene[] {
+  for (const node of nodes) {
+    into.push({ value: node.value, label: node.label });
+    flattenListingScenes(node.children, into);
+  }
+  return into;
+}
 
 type ExpertsPanelInjected = {
   toggleNavigation: () => void;
@@ -35,23 +53,14 @@ type ExpertsPanelInjected = {
 export type ExpertsPanelProps = PropsRuntime<'main'> & InjectFace<ExpertsPanelInjected>;
 
 type View = 'center' | 'mine' | 'applications';
-/** 「专家 / 专家团」标题下的二级页签：我的（本地）与市场（后台目录）。 */
-type LibraryTab = 'mine' | 'market';
+/** 与技能页同构：我的（本机）/ 我的创建 / 我的申请 / 市场。 */
+type LibraryTab = 'mine' | 'created' | 'applications' | 'market';
 type StateFilter = 'all' | 'draft' | 'published' | 'disabled' | 'archived';
 type Notice = { kind: 'info' | 'warn' | 'error'; text: string };
 
 function messageOf(cause: unknown): string { return cause instanceof Error ? cause.message : '专家操作失败，请重试。'; }
 function codeOf(cause: unknown): string { const code = (cause as unknown as { code?: unknown })?.code; return typeof code === 'string' ? code : ''; }
 function icon(name: string) { return <Icon name={name as IconName} />; }
-
-/**
- * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
- * Web 预览被拦截时退回当前页跳转。
- */
-function openAdminSso(url: string): void {
-  const popup = window.open(url, '_blank', 'noopener');
-  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
-}
 
 const ORIGIN_LABEL: Record<string, string> = { default: '默认模板', personal: '我的专家', organization: '组织' };
 const AVAILABILITY_LABEL: Record<ExpertAvailability, string> = { enabled: '已启用', disabled: '已停用', archived: '已归档' };
@@ -117,13 +126,32 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
   const [view, setView] = useState<View>(() => expertDraftId(window.location.search) || new URLSearchParams(window.location.search).get('expert-library') === 'mine' ? 'mine' : 'center');
   /** 二级页签：默认「我的」；顶部「我的专家」按钮仍走原来的独立视图，用于对比验收。 */
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('mine');
+  /** 「我的申请」内二级：上架申请 / 资产申请（与技能同构）。 */
+  const [applyKind, setApplyKind] = useState<'listing' | 'asset'>('listing');
+  /** 资产申请审批状态筛选：空串＝全部。 */
+  const [assetApplyStatus, setAssetApplyStatus] = useState('');
+  const [assetStatusFilterOpen, setAssetStatusFilterOpen] = useState(false);
+  /** 市场授权索引：用于「资产申请」页签（applyStatus ≠ none）。 */
+  const [assetIndex, setAssetIndex] = useState<readonly RemoteExpertSummary[]>([]);
+  const [assetIndexBusy, setAssetIndexBusy] = useState(false);
   /** 市场页签的数量：按类型分别保存，进入面板即取；市场页加载/筛选后由 onTotal 回填当前类型。 */
   const [marketTotals, setMarketTotals] = useState<Partial<Record<'agent' | 'team', number>>>({});
-  /** 我的专家筛选：是否内置（单选）与业务场景（多选），都在本地按安装清单快照过滤。 */
+  /** 我的创建 / 上架申请数量：myListings total，按专家类型分别缓存。 */
+  const [listingTotals, setListingTotals] = useState<Partial<Record<'agent' | 'team', number>>>({});
+  /** 资产申请数量：按专家类型分别缓存。 */
+  const [assetApplyTotals, setAssetApplyTotals] = useState<Partial<Record<'agent' | 'team', number>>>({});
+  /** 我的 / 我的创建筛选：是否内置（单选）与业务场景（多选）。 */
   const [builtinFilter, setBuiltinFilter] = useState<boolean>();
   const [sceneFilter, setSceneFilter] = useState<readonly string[]>([]);
-  /** 申请/取消申请跳转占用：与上架申请分开，避免互相禁用。 */
-  const [ssoBusy, setSsoBusy] = useState(false);
+  /** 「我的创建」业务场景字典：来自上架表单字典 + 台账行累积。 */
+  const [createdSceneOptions, setCreatedSceneOptions] = useState<readonly RemoteExpertScene[]>([]);
+  /** 授权申请弹窗占用。 */
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authTarget, setAuthTarget] = useState<{ readonly assetId: string; readonly assetType: 'expert' | 'expert_group'; readonly title: string; readonly mode: AssetApplyMode }>();
+  const [listingTarget, setListingTarget] = useState<{ readonly expertType: 'agent' | 'team'; readonly expertId?: string; readonly listingSeed?: MyListingSummary }>();
+  /** 我的申请「安装」进行中的 remoteId。 */
+  const [listingInstallingId, setListingInstallingId] = useState<string>();
   const [kind, setKind] = useState<'agent' | 'team'>(() => new URLSearchParams(window.location.search).get('expert-kind') === 'team' ? 'team' : 'agent');
   const [typeCounts, setTypeCounts] = useState({ agent: 0, team: 0 });
   const [query, setQuery] = useState('');
@@ -137,13 +165,17 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
   const [notice, setNotice] = useState<Notice | undefined>();
   /** 验收对比用总数：仅服务顶栏「我的专家」按钮，按钮下线后一并注释；恢复按钮时取消本行注释。 */
   // const [mineCount, setMineCount] = useState(0);
-  /** 绑定不可用时待确认打开的单点地址，非空即弹出提醒。 */
-  const [ssoPromptUrl, setSsoPromptUrl] = useState<string>();
   const [detailId, setDetailId] = useState<string>();
   /** Set when the detail was opened from the backend catalog: only 召唤 and 卸载 apply. */
   const [detailRemote, setDetailRemote] = useState<{ remoteKey: string; boundSessions: number }>();
   /** `expertId → 安装记录`：remoteKey 用于卸载，boundSessions 用于确认弹窗的会话占用提示。 */
   const [installations, setInstallations] = useState<ReadonlyMap<string, { remoteKey: string; boundSessions: number }>>(new Map());
+  /** `remoteKey → 安装记录`：我的创建/申请按后台 id 判断是否已装。 */
+  const installationsByRemote = useMemo(() => {
+    const map = new Map<string, { remoteKey: string; boundSessions: number }>();
+    for (const row of installations.values()) map.set(row.remoteKey, row);
+    return map;
+  }, [installations]);
   const [editorId, setEditorId] = useState<string | undefined>(() => expertDraftId(window.location.search));
   const [importOpen, setImportOpen] = useState(false);
   const [actionMenu, setActionMenu] = useState<string>();
@@ -212,51 +244,61 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
     void load(undefined, switched);
   }, [load, view, libraryTab]);
   useEffect(() => { void loadMineCount(); }, [loadMineCount, items]);
-  /** 上架入口：按按钮对应的类型跳转后台管理系统的申请页；绑定不可用时先提示再打开登录页。 */
-  const openListingAdmin = useCallback(async (type: 'agent' | 'team') => {
-    if (acting) return;
-    setActing(true);
+  /** 上架入口：直接打开表单，可上传包文件；不必先创建本机草稿。 */
+  const openListingApply = useCallback((type: 'agent' | 'team') => {
     setError('');
-    try {
-      const target = await management.adminSso(type);
-      if (target.degraded) {
-        // 绑定不可用时不阻断跳转：弹窗提醒后由用户确认继续打开后台登录页。
-        setSsoPromptUrl(target.url);
-      } else {
-        openAdminSso(target.url);
-      }
-    } catch (cause) {
-      setError(messageOf(cause));
-    } finally {
-      setActing(false);
-    }
-  }, [acting, management]);
-  /** 从后台返回后刷新一次：申请/取消申请的结果可能已变化。 */
+    setNotice(undefined);
+    setKind(type);
+    setView('center');
+    setListingTarget({ expertType: type });
+  }, []);
   const pendingAuthRefresh = useRef(false);
-  /**
-   * 本地卡片上的授权申请/取消申请：与市场一致，走后台单点登录。
-   * assetType 按专家类型注入（agent → expert、team → expert_group），assetId 取安装清单里的后台主键。
-   */
-  const openAuthSso = useCallback(async (action: 'apply' | 'cancel', summary: ExpertSummary) => {
-    if (ssoBusy || !summary.assetId) return;
-    setSsoBusy(true);
-    setError('');
-    try {
-      const target = EXPERT_AUTH_SSO[action];
-      const result = await management.adminSsoFor(EXPERT_AUTH_SSO.menuId, {
-        ...target,
-        assetType: summary.expertType === 'team' ? 'expert_group' : 'expert',
-        assetId: summary.assetId,
-      });
-      pendingAuthRefresh.current = true;
-      if (result.degraded) setSsoPromptUrl(result.url);
-      else openAdminSso(result.url);
-    } catch (cause) {
-      setError(messageOf(cause));
-    } finally {
-      setSsoBusy(false);
+  /** 本地卡片上的授权申请/取消申请：桌面弹窗直提。 */
+  const openAuthApply = useCallback((mode: AssetApplyMode, summary: ExpertSummary) => {
+    if (!summary.assetId) {
+      setNotice({ kind: 'warn', text: '该专家没有后台资产编号，无法发起授权申请。' });
+      return;
     }
-  }, [management, ssoBusy]);
+    setError('');
+    setAuthError('');
+    setAuthTarget({
+      assetId: summary.assetId,
+      assetType: summary.expertType === 'team' ? 'expert_group' : 'expert',
+      title: summary.name,
+      mode,
+    });
+  }, []);
+  /** 市场 / 资产申请卡片上的授权申请：后台资产编号即 remoteId。 */
+  const openRemoteAuthApply = useCallback((mode: AssetApplyMode, item: RemoteExpertSummary) => {
+    setError('');
+    setAuthError('');
+    setAuthTarget({
+      assetId: item.remoteId,
+      assetType: item.expertType === 'team' ? 'expert_group' : 'expert',
+      title: item.name,
+      mode,
+    });
+  }, []);
+  const submitAuthApply = useCallback(async (reason: string) => {
+    if (!authTarget || authBusy) return;
+    setAuthBusy(true); setAuthError('');
+    try {
+      if (authTarget.mode === 'apply') {
+        await management.applyAsset({ assetType: authTarget.assetType, assetId: authTarget.assetId, reason });
+      } else {
+        await management.withdrawAsset({ assetType: authTarget.assetType, assetId: authTarget.assetId });
+      }
+      setAuthTarget(undefined);
+      setNotice({ kind: 'info', text: authTarget.mode === 'apply' ? '授权申请已提交。' : '授权申请已撤回。' });
+      pendingAuthRefresh.current = true;
+      void load(undefined, true);
+      setRemoteReload(value => value + 1);
+    } catch (cause) {
+      setAuthError(messageOf(cause));
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [authBusy, authTarget, load, management]);
   const loadInstallations = useCallback(async () => {
     try {
       const rows = await management.installations();
@@ -281,6 +323,29 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
     for (const item of items) for (const label of item.bizScene ?? []) labels.add(label);
     return [...labels];
   }, [items]);
+  /** 「我的创建」业务场景文案：字典 + 台账累积。 */
+  const createdScenes = useMemo(() => {
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    for (const scene of createdSceneOptions) {
+      if (!scene.label || seen.has(scene.label)) continue;
+      seen.add(scene.label);
+      labels.push(scene.label);
+    }
+    return labels;
+  }, [createdSceneOptions]);
+  const mergeCreatedScenes = useCallback((scenes: readonly RemoteExpertScene[]) => {
+    setCreatedSceneOptions(current => {
+      const merged = new Map(current.map(scene => [scene.value, scene]));
+      let changed = false;
+      for (const scene of scenes) {
+        if (!scene.value || merged.has(scene.value)) continue;
+        merged.set(scene.value, scene);
+        changed = true;
+      }
+      return changed ? [...merged.values()] : current;
+    });
+  }, []);
   /** 「我的」二级页签的客户端过滤：是否内置与业务场景都按安装清单快照判断。 */
   const libraryItems = useMemo(() => visible.filter(item => {
     if (builtinFilter !== undefined && (item.builtin === true) !== builtinFilter) return false;
@@ -290,6 +355,15 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
   }), [visible, builtinFilter, sceneFilter]);
   // 切换类型时清空只对某一类有意义的筛选，避免场景选项与选中项错配。
   useEffect(() => { setBuiltinFilter(undefined); setSceneFilter([]); }, [kind]);
+  /** 「我的创建」场景字典：进入面板拉一次上架表单场景树，失败不阻断列表。 */
+  useEffect(() => {
+    let cancelled = false;
+    void management.listingOptions().then(options => {
+      if (cancelled || !options.available) return;
+      mergeCreatedScenes(flattenListingScenes(options.scenes));
+    }).catch(() => { /* 字典失败时仍可用台账行累积场景 */ });
+    return () => { cancelled = true; };
+  }, [management, mergeCreatedScenes]);
   /** 首屏骨架：只有「我的」列表还没有任何数据且正在加载时出现；已有数据刷新改用覆盖层。 */
   const skeletonVisible = busy && !items.length;
   const overlayVisible = busy && items.length > 0;
@@ -314,15 +388,52 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
       setMarketTotals({ agent: agent.total, team: team.total });
     } catch { /* 后台不可用时保留已有数字，市场页自身会提示不可用 */ }
   }, [management]);
+  /** 我的创建 / 上架申请页签计数：与市场同口径，进入面板即分别取两类 total。 */
+  const loadListingTotals = useCallback(async () => {
+    try {
+      const [agent, team] = await Promise.all([
+        management.myListings({ expertType: 'agent', pageNo: 1, pageSize: 1 }),
+        management.myListings({ expertType: 'team', pageNo: 1, pageSize: 1 }),
+      ]);
+      setListingTotals({
+        agent: agent.available ? agent.total : undefined,
+        team: team.available ? team.total : undefined,
+      });
+    } catch { /* 后台不可用时保留已有数字 */ }
+  }, [management]);
+  /**
+   * 资产申请索引：从市场目录取带 applyStatus 的条目（与技能 authorized / 连接器 marketIndex 同口径）。
+   * 一次取较大页；失败时清空，不阻断上架申请页签。
+   */
+  const loadAssetIndex = useCallback(async () => {
+    setAssetIndexBusy(true);
+    try {
+      const listed = await management.remoteList({ expertType: kind, pageNo: 1, pageSize: 200 });
+      const rows = listed.available
+        ? listed.items.filter(item => Boolean(item.applyStatus) && item.applyStatus !== 'none')
+        : [];
+      setAssetIndex(rows);
+      setAssetApplyTotals(current => ({ ...current, [kind]: rows.length }));
+    } catch {
+      setAssetIndex([]);
+      setAssetApplyTotals(current => ({ ...current, [kind]: 0 }));
+    } finally {
+      setAssetIndexBusy(false);
+    }
+  }, [management, kind]);
   /** 操作后的整体同步：安装/删除/启停可能改变我的作品数量与安装索引，需一并重取。 */
   const refreshAll = useCallback(() => {
     refresh();
     void loadMineCount();
     void loadInstallations();
     void loadMarketTotals();
-  }, [refresh, loadMineCount, loadInstallations, loadMarketTotals]);
+    void loadListingTotals();
+    void loadAssetIndex();
+  }, [refresh, loadMineCount, loadInstallations, loadMarketTotals, loadListingTotals, loadAssetIndex]);
   // 进入面板即取两类市场的总数（与技能管理一致，数字不依赖市场页是否打开过）。
   useEffect(() => { void loadMarketTotals(); }, [loadMarketTotals]);
+  useEffect(() => { void loadListingTotals(); }, [loadListingTotals]);
+  useEffect(() => { void loadAssetIndex(); }, [loadAssetIndex, remoteReload]);
   // 依赖声明在这些回调之后：effect 的依赖数组在渲染期求值，放在前面会命中 TDZ。
   useEffect(() => {
     /**
@@ -336,13 +447,14 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
       setRemoteReload(value => value + 1);
       void loadInstallations();
       void loadMarketTotals();
+      void loadListingTotals();
     };
     // Electron 切回窗口通常只有 window focus，没有 visibilitychange，两个信号都听。
     const onVisible = () => { if (document.visibilityState === 'visible') onReturn(); };
     window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onVisible);
     return () => { window.removeEventListener('focus', onReturn); document.removeEventListener('visibilitychange', onVisible); };
-  }, [load, view, libraryTab, loadInstallations, loadMarketTotals]);
+  }, [load, view, libraryTab, loadInstallations, loadMarketTotals, loadListingTotals]);
   const closeEditor = () => {
     setEditorId(undefined);
     const url = new URL(window.location.href);
@@ -397,6 +509,79 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
   const deleteLocalById = (expertId: string, name?: string) => {
     setPendingDelete({ expertId, name: name ?? '该专家' });
   };
+
+  const listingRemoteKey = (item: MyListingSummary) => `${item.expertType}-${item.remoteId}`;
+  const listingInstalled = useCallback((item: MyListingSummary) => installationsByRemote.has(listingRemoteKey(item)), [installationsByRemote]);
+  const editListing = useCallback((item: MyListingSummary) => {
+    setError('');
+    setNotice(undefined);
+    setKind(item.expertType);
+    setListingTarget({ expertType: item.expertType, listingSeed: item });
+  }, []);
+  const installFromListing = useCallback(async (item: MyListingSummary) => {
+    if (listingInstallingId || acting) return;
+    setListingInstallingId(item.remoteId); setError('');
+    try {
+      const receipt = await management.installRemote(
+        { expertType: item.expertType, remoteId: item.remoteId, version: item.version, includeDependencies: item.expertType === 'agent' },
+        management.newOperationId('install'),
+      );
+      if (receipt.published) setNotice({ kind: 'info', text: `已安装「${item.name}」，现在可以召唤使用。` });
+      else {
+        const detailText = receipt.issues.map(issue => issue.message).slice(0, 2).join('；');
+        setNotice({ kind: 'warn', text: `已安装「${item.name}」，但缺少依赖，暂不能召唤。${detailText ? `（${detailText}）` : ''}` });
+      }
+      refreshAll();
+      setRemoteReload(value => value + 1);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setListingInstallingId(undefined);
+    }
+  }, [listingInstallingId, acting, management, refreshAll]);
+  const uninstallFromListing = useCallback((item: MyListingSummary) => {
+    const installed = installationsByRemote.get(listingRemoteKey(item));
+    if (!installed) { setError('未找到该专家的安装记录，请刷新后重试。'); return; }
+    uninstallInstalled({ remoteKey: installed.remoteKey, boundSessions: installed.boundSessions, name: item.name });
+  }, [installationsByRemote]);
+
+  const installFromAsset = useCallback(async (item: RemoteExpertSummary) => {
+    if (listingInstallingId || acting) return;
+    setListingInstallingId(item.remoteId); setError('');
+    try {
+      const receipt = await management.installRemote(
+        { expertType: item.expertType, remoteId: item.remoteId, version: item.version, includeDependencies: item.expertType === 'agent' },
+        management.newOperationId('install'),
+      );
+      if (receipt.published) setNotice({ kind: 'info', text: `已安装「${item.name}」，现在可以召唤使用。` });
+      else {
+        const detailText = receipt.issues.map(issue => issue.message).slice(0, 2).join('；');
+        setNotice({ kind: 'warn', text: `已安装「${item.name}」，但缺少依赖，暂不能召唤。${detailText ? `（${detailText}）` : ''}` });
+      }
+      refreshAll();
+      setRemoteReload(value => value + 1);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setListingInstallingId(undefined);
+    }
+  }, [listingInstallingId, acting, management, refreshAll]);
+  const uninstallFromAsset = useCallback((item: RemoteExpertSummary) => {
+    const remoteKey = `${item.expertType}-${item.remoteId}`;
+    const installed = installationsByRemote.get(remoteKey);
+    if (!installed) { setError('未找到该专家的安装记录，请刷新后重试。'); return; }
+    uninstallInstalled({ remoteKey: installed.remoteKey, boundSessions: installed.boundSessions, name: item.name });
+  }, [installationsByRemote]);
+
+  const assetApplications = useMemo(() => {
+    const q = debounced.trim().toLowerCase();
+    return assetIndex.filter(item => {
+      if (!item.applyStatus || item.applyStatus === 'none') return false;
+      if (assetApplyStatus && item.applyStatus !== assetApplyStatus) return false;
+      if (!q) return true;
+      return `${item.name} ${item.description} ${item.capability ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [assetIndex, assetApplyStatus, debounced]);
 
   const runDelete = async () => {
     if (!pendingDelete) return;
@@ -454,7 +639,13 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
           onClick={() => { if (!active && target) openCapability(target); }}>{icon(key)}{label}</button>;
       })}
       <Input ref={search} className="search" aria-label="搜索专家"
-        placeholder={view === 'mine' ? `搜索我创建的${kind === 'team' ? '专家团' : '专家'}` : view === 'applications' ? '搜索我的上架申请' : libraryTab === 'market' ? `搜索${kindLabel}市场` : `搜索我的${kindLabel}`}
+        placeholder={view === 'mine'
+          ? `搜索我创建的${kindLabel}`
+          : libraryTab === 'created' ? `搜索我创建的${kindLabel}`
+            : libraryTab === 'applications'
+              ? (applyKind === 'listing' ? '搜索我的上架申请' : '搜索我的资产申请')
+              : libraryTab === 'market' ? `搜索${kindLabel}市场`
+                : `搜索我的${kindLabel}`}
         value={query}
         onChange={event => setQuery(event.currentTarget.value)} />
       <Button className="refresh" onClick={refresh} disabled={busy}>刷新列表</Button>
@@ -462,8 +653,8 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
           恢复方式：取消下面一行的注释即可；ImportExpertModal 与 importOpen 状态均保留未删。 */}
       {/* {view !== 'applications' && <Button onClick={() => setImportOpen(true)}>导入</Button>} */}
       {/* 上架与创建各按专家/专家团拆成独立按钮，不再依赖当前筛选的类型。 */}
-      <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => void openListingAdmin('agent')}>上架专家</Button>
-      <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => void openListingAdmin('team')}>上架专家团</Button>
+      <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => openListingApply('agent')}>上架专家</Button>
+      <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => openListingApply('team')}>上架专家团</Button>
       <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => void createExpert('agent')}>创建专家</Button>
       <Button variant="primary" className="mine-toggle" disabled={acting} onClick={() => void createExpert('team')}>创建专家团</Button>
       {/* 验收对比入口「我的专家」已下线（本地入口统一走下方「我的 / 市场」二级 tab）。
@@ -473,39 +664,164 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
       */}
     </header>
 
-    {view !== 'center' && <Button variant="ghost" size="sm" className="back-center" onClick={() => { setView('center'); setQuery(''); setStateFilter('all'); }}>‹ 全部专家</Button>}
+    {view !== 'center' && <Button variant="ghost" size="sm" className="back-center" onClick={() => { setView('center'); setLibraryTab('mine'); setQuery(''); setStateFilter('all'); }}>‹ 全部专家</Button>}
     <div className={`section-head${view === 'center' ? ' has-tabs' : ''}`}>
       <nav className="work-types" aria-label={view === 'mine' ? '我的作品类型' : '专家中心类型'}>{([['agent', '专家'], ['team', '专家团']] as const).map(([type, label]) => <button key={type} className={kind === type ? 'active' : ''} aria-pressed={kind === type} onClick={() => { setKind(type); setQuery(''); }}>{label}{view === 'mine' && <span>{typeCounts[type]}</span>}</button>)}</nav>
     </div>
-    {/* 二级页签：我的 / 市场；顶部「我的专家」按钮保留原来的独立视图，两者互不影响。 */}
+    {/* 二级页签与技能页同构：我的 / 我的创建 / 我的申请 / 市场。 */}
     {view === 'center' && <nav className="source-tabs" aria-label={`${kindLabel}来源`}>
-      <button className={libraryTab === 'mine' ? 'active' : ''} aria-pressed={libraryTab === 'mine'}
+      <button className={libraryTab === 'mine' ? 'active' : ''} aria-current={libraryTab === 'mine' ? 'page' : undefined}
         onClick={() => { setLibraryTab('mine'); setQuery(''); setStateFilter('all'); }}>我的{kindLabel}<i>{typeCounts[kind] ?? 0}</i></button>
-      <button className={libraryTab === 'market' ? 'active' : ''} aria-pressed={libraryTab === 'market'}
+      <button className={libraryTab === 'created' ? 'active' : ''} aria-current={libraryTab === 'created' ? 'page' : undefined}
+        onClick={() => { setLibraryTab('created'); setQuery(''); }}>我的创建{listingTotals[kind] !== undefined ? <i title={`当前账号上架创建的${kindLabel}`}>{listingTotals[kind]}</i> : null}</button>
+      <button className={libraryTab === 'applications' ? 'active' : ''} aria-current={libraryTab === 'applications' ? 'page' : undefined}
+        onClick={() => { setLibraryTab('applications'); setApplyKind('listing'); setQuery(''); void loadAssetIndex(); }}>我的申请{(listingTotals[kind] !== undefined || assetApplyTotals[kind] !== undefined) ? <i title="上架申请与资产授权申请合计">{(listingTotals[kind] ?? 0) + (assetApplyTotals[kind] ?? 0)}</i> : null}</button>
+      <button className={libraryTab === 'market' ? 'active' : ''} aria-current={libraryTab === 'market' ? 'page' : undefined}
         onClick={() => { setLibraryTab('market'); setQuery(''); }}>{kindLabel}市场{marketTotals[kind] !== undefined ? <i>{marketTotals[kind]}</i> : null}</button>
     </nav>}
 
+    {view === 'center' && libraryTab === 'applications' ? <nav className="source-tabs mine-subtabs" aria-label="申请类型">
+      <button type="button" className={applyKind === 'listing' ? 'active' : ''} aria-current={applyKind === 'listing' ? 'page' : undefined}
+        onClick={() => { setApplyKind('listing'); setQuery(''); }}>上架申请{listingTotals[kind] !== undefined ? <i>{listingTotals[kind]}</i> : null}</button>
+      <button type="button" className={applyKind === 'asset' ? 'active' : ''} aria-current={applyKind === 'asset' ? 'page' : undefined}
+        onClick={() => { setApplyKind('asset'); setQuery(''); void loadAssetIndex(); }}>资产申请{assetApplyTotals[kind] !== undefined ? <i>{assetApplyTotals[kind]}</i> : null}</button>
+    </nav> : null}
+
     {/* 「我的专家 / 我的专家团」都不再显示状态筛选行（全部/草稿/已发布/已停用/已归档）。 */}
 
-    {/* 我的专家筛选：是否内置与业务场景都在本地按安装清单快照过滤，空值不硬凑。 */}
-    {view === 'center' && libraryTab === 'mine' && <div className="skill-filters">
+    {/* 资产申请：审批状态筛选（与技能同款 listing-toolbar）。 */}
+    {view === 'center' && libraryTab === 'applications' && applyKind === 'asset' ? <div className="listing-toolbar">
+      <div className="listing-status-filter">
+        <span>审批状态</span>
+        <div className="scene-select">
+          <button type="button" className={`scene-trigger${assetStatusFilterOpen ? ' open' : ''}`} aria-label="资产申请审批状态" aria-haspopup="listbox" aria-expanded={assetStatusFilterOpen}
+            onClick={() => setAssetStatusFilterOpen(value => !value)}>
+            <span>{ASSET_APPLY_STATUS_OPTIONS.find(option => option.value === assetApplyStatus)?.label ?? '全部'}</span>
+            <Icon name="chevron" size={14} />
+          </button>
+          {assetStatusFilterOpen ? <div className="scene-panel" role="listbox" aria-label="资产申请审批状态">
+            {ASSET_APPLY_STATUS_OPTIONS.map(option => <button type="button" role="option" aria-selected={assetApplyStatus === option.value} className={`scene-option${assetApplyStatus === option.value ? ' selected' : ''}`} key={option.value || 'all'} onClick={() => { setAssetApplyStatus(option.value); setAssetStatusFilterOpen(false); }}>{option.label}</button>)}
+          </div> : null}
+        </div>
+      </div>
+    </div> : null}
+
+    {/* 我的 / 我的创建：是否内置 + 业务场景（与技能同构）；市场筛选在 RemoteExperts 内。 */}
+    {view === 'center' && (libraryTab === 'mine' || libraryTab === 'created') ? <div className="skill-filters">
       <div className="filter-group"><span className="filter-label">是否内置：</span>
         <CategoryBar label="是否内置" categories={EXPERT_BUILTIN_OPTIONS}
           values={builtinFilter === undefined ? [] : [builtinFilter ? EXPERT_BUILTIN_OPTIONS[0] : EXPERT_BUILTIN_OPTIONS[1]]}
           onChange={next => setBuiltinFilter(next.length ? next[next.length - 1] === EXPERT_BUILTIN_OPTIONS[0] : undefined)} />
       </div>
-      {libraryScenes.length > 0 && <div className="filter-group scenes-filter"><span className="filter-label">业务场景：</span>
-        <CategoryBar label="业务场景" categories={libraryScenes} values={sceneFilter} onChange={next => setSceneFilter(next)} />
-      </div>}
-    </div>}
+      {(libraryTab === 'created' ? createdScenes : libraryScenes).length > 0
+        ? <div className="filter-group scenes-filter"><span className="filter-label">业务场景：</span>
+          <CategoryBar
+            label="业务场景"
+            categories={libraryTab === 'created' ? createdScenes : libraryScenes}
+            values={sceneFilter}
+            onChange={next => setSceneFilter(next)}
+          />
+        </div>
+        : null}
+    </div> : null}
 
     {notice && <div className={`notice ${notice.kind}`} role="status"><div className="notice-body"><span>{notice.text}</span></div><Button onClick={() => setNotice(undefined)} aria-label="关闭提示">×</Button></div>}
-    {/* 中心页：市场取后台目录，我的取本地目录；顶部「我的专家」按钮仍是原来的独立视图。 */}
+    {/* 中心页：我的＝本机；我的创建/我的申请＝上架台账；市场＝后台目录。 */}
     {view === 'center'
       ? libraryTab === 'market'
         ? <RemoteExperts management={management} kind={kind} keyword={debounced} onChanged={refreshAll} reloadKey={remoteReload}
-          onTotal={total => setMarketTotals(current => ({ ...current, [kind]: total }))} onSsoPrompt={setSsoPromptUrl}
+          onTotal={total => setMarketTotals(current => ({ ...current, [kind]: total }))}
           onOpenInstalled={(expertId, remote) => { setDetailId(expertId); setDetailRemote(remote); }} />
+        : libraryTab === 'created'
+          ? <MyApplications
+              management={management}
+              kind={kind}
+              keyword={debounced}
+              mode="created"
+              builtin={builtinFilter}
+              scenes={sceneFilter}
+              sceneOptions={createdSceneOptions}
+              reloadKey={remoteReload}
+              onTotal={total => setListingTotals(current => ({ ...current, [kind]: total }))}
+              onScenes={mergeCreatedScenes}
+              isInstalled={listingInstalled}
+              onEdit={editListing}
+              onInstall={installFromListing}
+              onUninstall={uninstallFromListing}
+              installingId={listingInstallingId}
+              actionBusy={acting || Boolean(listingInstallingId)}
+            />
+        : libraryTab === 'applications' && applyKind === 'listing'
+          ? <MyApplications
+              management={management}
+              kind={kind}
+              keyword={debounced}
+              mode="applications"
+              reloadKey={remoteReload}
+              onTotal={total => setListingTotals(current => ({ ...current, [kind]: total }))}
+              isInstalled={listingInstalled}
+              onEdit={editListing}
+              onInstall={installFromListing}
+              onUninstall={uninstallFromListing}
+              installingId={listingInstallingId}
+              actionBusy={acting || Boolean(listingInstallingId)}
+            />
+        : libraryTab === 'applications' && applyKind === 'asset'
+          ? <>
+            <div role="status" aria-live="polite" className={error ? 'error counts' : 'counts'}>
+              {assetIndexBusy && !assetApplications.length
+                ? '正在读取…'
+                : error || `共 ${assetApplyTotals[kind] ?? assetIndex.length} 条资产申请 · 当前显示 ${assetApplications.length} 条`}
+            </div>
+            {assetApplications.length ? <div className="grid">{assetApplications.map(item => {
+              const status = item.applyStatus;
+              const pending = status === 'pending';
+              const installed = installationsByRemote.has(`${item.expertType}-${item.remoteId}`);
+              const installing = listingInstallingId === item.remoteId;
+              const statusLabel = status === 'pending' ? '待审批' : status === 'approved' ? '已通过' : status === 'rejected' ? '已驳回' : EXPERT_APPLY_LABEL[status];
+              const sceneText = item.scenes.map(scene => scene.label).filter(Boolean).join(' · ');
+              return <article className={`card local-card expert-library-card${installing ? ' is-installing' : ''}`} key={`${item.expertType}-${item.remoteId}`}>
+                <div className="card-top">
+                  <div className="card-open">
+                    <span className="avatar" aria-hidden>{item.name.trim().charAt(0) || '专'}</span>
+                    <span className="card-title">
+                      <strong title={item.name}>{item.name}</strong>
+                      <span className="card-meta">{item.sourceNodeList.join(' · ') || kindLabel}</span>
+                    </span>
+                  </div>
+                </div>
+                {sceneText ? <small className="skill-scene" title={sceneText}>{sceneText}</small> : null}
+                <p className="desc">{item.capability || item.description || <span className="muted">（暂无简介）</span>}</p>
+                <div className="market-card-foot">
+                  <div className="market-card-tags">
+                    {item.version ? <TongyunTagSingle>{formatTagVersion(item.version)}</TongyunTagSingle> : null}
+                    <TongyunTagSingle tone={applyStatusTone(status)}>{statusLabel}</TongyunTagSingle>
+                    <TongyunTagSingle auth={item.authorized}>{item.authorized ? '已授权' : '未授权'}</TongyunTagSingle>
+                  </div>
+                  <div className="market-card-actions">
+                    {item.authorized
+                      ? (!installed
+                        ? (installing
+                          ? <span className="plus installing" role="status" aria-label={`正在安装 ${item.name}`}><i className="spinner" /></span>
+                          : <button type="button" className="market-action primary" aria-label={`安装${kindLabel} ${item.name}`} disabled={acting || Boolean(listingInstallingId)} onClick={() => void installFromAsset(item)}>安装</button>)
+                        : <button type="button" className="market-action danger" aria-label={`卸载${kindLabel} ${item.name}`} disabled={acting || Boolean(listingInstallingId)} onClick={() => uninstallFromAsset(item)}>卸载</button>)
+                      : (pending
+                        ? <button type="button" className="market-action danger" disabled={authBusy} onClick={() => openRemoteAuthApply('withdraw', item)}>撤回</button>
+                        : status === 'rejected' || status === 'approved'
+                          ? <button type="button" className="market-action primary" disabled={authBusy} onClick={() => openRemoteAuthApply('apply', item)}>再次申请</button>
+                          : null)}
+                  </div>
+                </div>
+                {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.name}`}><i className="install-bar-fill" /></div> : null}
+              </article>;
+            })}</div>
+              : (!assetIndexBusy
+                ? <div className="empty">
+                  <strong>{debounced || assetApplyStatus ? '没有匹配的资产申请' : '还没有资产申请'}</strong>
+                  <span className="empty-text muted">{debounced || assetApplyStatus ? '换个关键词或审批状态再试。' : `在${kindLabel}市场对未授权条目发起授权申请后，记录会出现在这里。`}</span>
+                </div>
+                : null)}
+          </>
         : <>
     <div className="expert-content">
     <div role="status" aria-live="polite" className={error ? 'error counts' : 'counts'}>
@@ -580,10 +896,12 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
                 {usable && !blocked ? <button type="button" className="market-action primary" disabled={acting || summary.executionBlocked !== undefined}
                   title={summary.executionBlocked === 'approval-required' ? '需上架审核并安装后才能召唤' : undefined}
                   onClick={() => void runSummon(summary.id, summary.publishedRevisionRef?.revisionId, undefined)}>召唤</button> : null}
-                {applicable ? <button type="button" className="market-action primary" disabled={ssoBusy}
-                  onClick={() => void openAuthSso('apply', summary)}>申请</button> : null}
-                {cancelable ? <button type="button" className="market-action primary" disabled={ssoBusy}
-                  onClick={() => void openAuthSso('cancel', summary)}>取消申请</button> : null}
+                {applicable ? <button type="button" className="market-action primary" disabled={authBusy}
+                  onClick={() => openAuthApply('apply', summary)}>申请</button> : null}
+                {cancelable ? <button type="button" className="market-action primary" disabled={authBusy}
+                  onClick={() => openAuthApply('withdraw', summary)}>取消申请</button> : null}
+                {!summary.installedFromCatalog ? <button type="button" className="market-action primary" disabled={acting}
+                  onClick={() => setListingTarget({ expertType: summary.expertType === 'team' ? 'team' : 'agent', expertId: summary.id })}>申请上架</button> : null}
                 {summary.installedFromCatalog && summary.canManage ? <button type="button" className="market-action danger" disabled={acting}
                   onClick={() => uninstallById(summary.id, summary.name)}>卸载</button> : null}
               </div>
@@ -599,9 +917,7 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
       <Button disabled={loadingMore} onClick={() => void load(nextCursor)}>{loadingMore ? '正在加载…' : '加载更多'}</Button>
     </div>}
       </>
-      : view === 'applications'
-        ? <MyApplications management={management} kind={kind} keyword={debounced} reloadKey={remoteReload} />
-        : <>
+      : <>
     <div className="expert-content">
     <div role="status" aria-live="polite" className={error ? 'error counts' : 'counts'}>
       {busy && !items.length
@@ -711,25 +1027,31 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
         onImported={id => { setImportOpen(false); refreshAll(); setEditorId(id); }} />}
     </Modal>
 
-    <TongyunConfirmModal
-      open={Boolean(ssoPromptUrl)}
-      label="后台未接入提醒"
-      title="无法自动登录后台"
-      subtitle="当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。"
-      width={480}
-      onClose={() => setSsoPromptUrl(undefined)}
-      buttons={[
-        { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
-        {
-          text: '继续打开',
-          tone: 'primary',
-          onClick: () => {
-            const url = ssoPromptUrl;
-            setSsoPromptUrl(undefined);
-            if (url) openAdminSso(url);
-          },
-        },
-      ]}
+    {listingTarget ? <ExpertListingModal
+      expertType={listingTarget.expertType}
+      expertId={listingTarget.expertId}
+      listingSeed={listingTarget.listingSeed}
+      management={management}
+      onClose={() => setListingTarget(undefined)}
+      onSubmitted={message => {
+        setListingTarget(undefined);
+        setNotice({ kind: 'info', text: message });
+        setView('center');
+        setLibraryTab('applications');
+        setApplyKind('listing');
+        setQuery('');
+        setRemoteReload(value => value + 1);
+        void loadListingTotals();
+      }}
+    /> : null}
+    <AssetApplyModal
+      open={Boolean(authTarget)}
+      mode={authTarget?.mode ?? 'apply'}
+      assetName={authTarget?.title ?? ''}
+      busy={authBusy}
+      error={authError}
+      onClose={() => { if (!authBusy) { setAuthTarget(undefined); setAuthError(''); } }}
+      onSubmit={submitAuthApply}
     />
     {/* 我的专家：卸载确认（与专家市场同一套结构、文案与按钮规格）。 */}
     <TongyunConfirmModal

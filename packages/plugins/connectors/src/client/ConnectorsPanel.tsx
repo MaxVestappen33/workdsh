@@ -1,15 +1,24 @@
-import { Button, CardSkeleton, cardSkeletonCss, Icon, Input, QueryOverlay, queryOverlayCss, TongyunConfirmModal, tongyunTagSingleCss } from 'workdsh-ui';
+import { applyStatusTone, Button, CardSkeleton, cardSkeletonCss, formatTagVersion, Icon, Input, QueryOverlay, queryOverlayCss, TongyunConfirmModal, TongyunTagSingle, tongyunTagSingleCss } from 'workdsh-ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import type { ConnectorListingItem, ConnectorListingOptions } from '../listing.js';
 import type { ConnectorApplyStatus, MarketCategory, MarketIndexItem, MarketItem } from '../market.js';
-import type { ConnectorInstallTask, ConnectorSummary } from '../shared.js';
-import { MCP_AUTH_SSO, type ConnectorManagementClient } from './management.js';
-import { connectorCss } from './styles.js';
+import type { ConnectorConfigView, ConnectorInstallTask, ConnectorSummary } from '../shared.js';
+import { AssetApplyModal, type AssetApplyMode } from './AssetApplyModal.js';
+import type { ConnectorManagementClient } from './management.js';
+import { McpListingModal } from './McpListingModal.js';
+import { McpOfflineModal } from './McpOfflineModal.js';
+import { McpRelistModal } from './McpRelistModal.js';
+import { connectorCss, connectorsListingCss } from './styles.js';
 import {
-  appendMarketList, emptyMarketList, MARKET_FILL_MAX_PAGES, marketCategoryText, marketItemsByFilter, marketListQuery,
+  appendConnectorListingList, CONNECTOR_LISTING_PAGE_SIZE, emptyConnectorListingList, startConnectorListingList,
+  type ConnectorListingListState,
+} from './listing-list.js';
+import {
+  appendMarketList, emptyMarketList, MARKET_FILL_MAX_PAGES, marketCategoryCodes, marketCategoryText, marketItemsByFilter, marketListQuery,
   needsFill, startMarketList, type MarketListFilter, type MarketListState,
 } from './market-list.js';
-import { APPLY_LABEL, LocalMcpCard, MarketMcpCard } from './components/McpCard.js';
+import { APPLY_LABEL, LocalMcpCard, MarketMcpCard, McpMark } from './components/McpCard.js';
 import { BatchBar } from './components/BatchBar.js';
 import { CategoryBar } from './components/CategoryBar.js';
 import { LocalMcpDetailModal, MarketMcpDetailModal } from './components/McpDetailModal.js';
@@ -50,19 +59,23 @@ const APPLY_OPTIONS: readonly { readonly label: string; readonly value: Connecto
   { label: '已通过', value: 'approved' },
   { label: '未通过', value: 'rejected' },
 ];
-
-/**
- * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
- * Web 预览被拦截时退回当前页跳转。
- */
-function openAdminSso(url: string): void {
-  const popup = window.open(url, '_blank', 'noopener');
-  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
-}
+/** 资产申请审批状态筛选选项：与 Web「资产申请」同口径。 */
+const ASSET_APPLY_STATUS_OPTIONS = [
+  { value: '', label: '全部' },
+  { value: 'pending', label: '待审批' },
+  { value: 'approved', label: '已通过' },
+  { value: 'rejected', label: '已驳回' },
+] as const;
 
 export function ConnectorsPanel({ toggleNavigation, management, openCapability, hasCapability, startConnectorTrial }: Props) {
   const [rows, setRows] = useState<readonly ConnectorSummary[]>([]);
-  const [tab, setTab] = useState<'local' | 'market'>('local');
+  /** 一级：我的连接器 / 我的创建 / 我的申请 / MCP 市场；「我的申请」内二级：上架申请 / 资产申请。 */
+  const [tab, setTab] = useState<'mine' | 'created' | 'applications' | 'market'>('mine');
+  const [applyKind, setApplyKind] = useState<'listing' | 'asset'>('listing');
+  /** 资产申请审批状态筛选：与 Web「资产申请」同口径；空串＝全部。 */
+  const [assetApplyStatus, setAssetApplyStatus] = useState('');
+  /** 审批状态筛选浮层：与上架表单 scene-select 同口径。 */
+  const [statusFilterOpen, setStatusFilterOpen] = useState(false);
   /** 已选分类（多选，数组顺序即用户选择顺序）；空数组等价于「全部」。 */
   const [categories, setCategories] = useState<readonly string[]>([]);
   const [query, setQuery] = useState('');
@@ -109,10 +122,31 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   const [togglingId, setTogglingId] = useState<string>();
   /** 全量授权索引：本地实例按后台编号/市场标识匹配授权与申请状态。 */
   const [marketIndex, setMarketIndex] = useState<readonly MarketIndexItem[]>([]);
-  /** 单点跳转请求占用：申请/取消申请期间禁用按钮。 */
-  const [ssoBusy, setSsoBusy] = useState(false);
-  /** 绑定不可用时待确认打开的单点地址，非空即弹出提醒。 */
-  const [ssoPromptUrl, setSsoPromptUrl] = useState<string>();
+  /** 授权申请弹窗占用：申请/取消申请期间禁用按钮。 */
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authTarget, setAuthTarget] = useState<{ readonly assetId: string; readonly title: string; readonly mode: AssetApplyMode }>();
+  /** MCP 上架申请弹窗。 */
+  const [listingOpen, setListingOpen] = useState(false);
+  const [listingSeed, setListingSeed] = useState<ConnectorSummary>();
+  const [listingSeedConfig, setListingSeedConfig] = useState<ConnectorConfigView>();
+  /** 「我的申请」编辑回显：上架台账条目。 */
+  const [listingEcho, setListingEcho] = useState<ConnectorListingItem>();
+  const [listingOptions, setListingOptions] = useState<ConnectorListingOptions>();
+  const [listingOptionsBusy, setListingOptionsBusy] = useState(false);
+  const [listingOptionsError, setListingOptionsError] = useState('');
+  /** 我的上架申请台账。 */
+  const [applications, setApplications] = useState<ConnectorListingListState>(emptyConnectorListingList);
+  const [applicationBusy, setApplicationBusy] = useState(false);
+  const [applicationMore, setApplicationMore] = useState(false);
+  const [applicationError, setApplicationError] = useState('');
+  /** 我的申请：撤回 / 删除 / 下架二次确认与再次上架弹窗。 */
+  const [pendingWithdraw, setPendingWithdraw] = useState<ConnectorListingItem>();
+  const [pendingDelete, setPendingDelete] = useState<ConnectorListingItem>();
+  const [pendingOffline, setPendingOffline] = useState<ConnectorListingItem>();
+  const [relistTarget, setRelistTarget] = useState<ConnectorListingItem>();
+  const [listingActionBusy, setListingActionBusy] = useState(false);
+  const [listingActionError, setListingActionError] = useState('');
   /** 市场条目卸载确认：先定位本机实例，再走市场卸载并上报。 */
   const [marketConfirm, setMarketConfirm] = useState<MarketItem>();
   /** 分类字典的同步快照：发请求时立即读取，避免等待 state 更新。 */
@@ -121,8 +155,8 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   const generationRef = useRef(0);
   /** 关键词防抖计时器：市场关键词由服务端筛选，输入停顿后才发请求。 */
   const queryTimerRef = useRef<number>(undefined);
-  /** 点过申请/取消申请后置位：用户从后台回到页面时消费一次，补拉一次市场列表。 */
-  const pendingAuthRefresh = useRef(false);
+  /** 我的申请请求代号：筛选变化时丢弃过期响应。 */
+  const applicationGenerationRef = useRef(0);
 
   /** 本地实例分类：安装时落盘的市场分类名称（bizSceneList 文案），多个用「 · 」分隔；自建实例为空。 */
   const categoryOf = useCallback((row: ConnectorSummary) => (row.categories ?? []).join(' · '), []);
@@ -248,17 +282,13 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
     };
   }, [management, loadMarket]);
   useEffect(() => {
-    if (!marketOn && tab === 'market') setTab('local');
+    if (!marketOn && (tab === 'market' || tab === 'applications' || tab === 'created')) setTab('mine');
   }, [marketOn, tab]);
 
   /**
-   * 切屏刷新：市场列表平时完全不做隐式轮询；只有用户点过申请/取消申请，
-   * 从后台回到本页时才补拉一次，之后继续回到「不自动查询」。
-   */
-  /**
    * 全量授权索引：本地实例的授权/申请状态只能来自后台索引；
    * 取不到时保持为空，界面退回只显示本机闸门给出的 authState，不伪造授权状态。
-   * `force` 为真时绕过宿主索引缓存（回跳、切回本地页签、手动刷新）。
+   * `force` 为真时绕过宿主索引缓存（切回本地页签、手动刷新、授权提交后）。
    */
   const loadIndex = useCallback(async (force = false) => {
     if (!marketOn) { setMarketIndex([]); return; }
@@ -267,27 +297,73 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   }, [management, marketOn]);
   useEffect(() => { void loadIndex(); }, [loadIndex]);
 
-  useEffect(() => {
-    // Electron 切回窗口通常只有 window focus，没有 visibilitychange，两个信号都听。
-    const onReturn = (): void => {
-      if (!pendingAuthRefresh.current) return;
-      pendingAuthRefresh.current = false;
-      // 回跳后不论页签都强制重取授权索引：本地卡片的申请状态只来自索引，且索引有 TTL。
-      void loadIndex(true);
-      void refresh(true);
-      if (tab === 'market' && marketOn) void loadMarket(filter);
-    };
-    const onVisible = (): void => {
-      if (document.visibilityState !== 'visible') return;
-      onReturn();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onReturn);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onReturn);
-    };
-  }, [tab, marketOn, loadMarket, filter, loadIndex, refresh]);
+  /** 上架表单字典：节点 / 场景 / 是否公开。后台不可用时保持空，入口照常展示但表单会提示。 */
+  const loadListingOptions = useCallback(async () => {
+    if (!marketOn) return;
+    setListingOptionsBusy(true); setListingOptionsError('');
+    try { setListingOptions(await management.listingOptions()); }
+    catch (cause) {
+      console.error('[workdsh:connectors:listing-options]', cause);
+      setListingOptionsError(cause instanceof Error ? cause.message : '读取上架表单字典失败。');
+    } finally { setListingOptionsBusy(false); }
+  }, [management, marketOn]);
+  useEffect(() => { void loadListingOptions(); }, [loadListingOptions]);
+
+  /** 我的创建 / 我的申请首屏与筛选变化：关键词、是否内置、业务场景交给服务端，一律从第 1 页重新取。 */
+  const loadApplications = useCallback(async (next: {
+    keyword: string;
+    builtin?: boolean;
+    categories?: readonly string[];
+  }) => {
+    const generation = ++applicationGenerationRef.current;
+    setApplicationBusy(true);
+    setApplicationError('');
+    setApplicationMore(false);
+    try {
+      const keyword = next.keyword.trim();
+      const dictionary = dictionaryRef.current.length ? dictionaryRef.current : await management.marketCategories();
+      if (!dictionaryRef.current.length) {
+        dictionaryRef.current = dictionary;
+        setMarketDict(dictionary);
+      }
+      const sceneCodes = marketCategoryCodes(next.categories ?? [], dictionary);
+      const listed = await management.listingList({
+        page: 1,
+        pageSize: CONNECTOR_LISTING_PAGE_SIZE,
+        ...(keyword ? { keyword } : {}),
+        ...(sceneCodes.length ? { scene: sceneCodes.join(',') } : {}),
+        ...(next.builtin === undefined ? {} : { builtin: next.builtin }),
+      });
+      if (applicationGenerationRef.current !== generation) return;
+      setApplications(startConnectorListingList(listed));
+    } catch (cause) {
+      if (applicationGenerationRef.current !== generation) return;
+      console.error('[workdsh:connectors:applications]', cause);
+      setApplicationError(cause instanceof Error ? cause.message : '读取上架申请失败。');
+    } finally {
+      if (applicationGenerationRef.current === generation) setApplicationBusy(false);
+    }
+  }, [management]);
+  useEffect(() => { if (marketOn) void loadApplications({ keyword: '' }); }, [marketOn, loadApplications]);
+
+  const loadMoreApplications = useCallback(async () => {
+    if (applicationBusy || applicationMore || !applications.hasMore) return;
+    setApplicationMore(true);
+    setApplicationError('');
+    try {
+      const sceneCodes = marketCategoryCodes(activeCategories, dictionaryRef.current);
+      const listed = await management.listingList({
+        page: applications.page + 1,
+        pageSize: CONNECTOR_LISTING_PAGE_SIZE,
+        ...(query.trim() ? { keyword: query.trim() } : {}),
+        ...(sceneCodes.length ? { scene: sceneCodes.join(',') } : {}),
+        ...(builtinFilter === undefined ? {} : { builtin: builtinFilter }),
+      });
+      setApplications(current => appendConnectorListingList(current, listed));
+    } catch (cause) {
+      setApplicationError(cause instanceof Error ? cause.message : '加载更多申请失败。');
+    } finally { setApplicationMore(false); }
+  }, [applicationBusy, applicationMore, applications.hasMore, applications.page, management, query, activeCategories, builtinFilter]);
 
   // 轮询器读 ref 里的最新任务快照：安装态自身的变化不该重置计时器。
   useEffect(() => {
@@ -384,6 +460,11 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
 
   const handleRefresh = async () => {
     setNotice('');
+    if (tab === 'created' && marketOn) {
+      await Promise.all([refresh(true), loadIndex(true), loadApplications({ keyword: query, builtin: builtinFilter, categories: activeCategories })]);
+      setNotice('已刷新我创建的 MCP。');
+      return;
+    }
     if (await refresh()) setNotice('已重新检测全部本地 MCP 的连接状态。');
   };
   const toggle = async (row: ConnectorSummary, enabled: boolean) => {
@@ -582,34 +663,34 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
     }
   };
   /**
-   * 授权申请 / 取消申请：与技能资产走同一个后台菜单（同入口、同参数），差异只有 assetType=mcp。
+   * 授权申请 / 取消申请：桌面弹窗直提。
    *
    * `assetId` 必须是连接器记录里那个后台编号（市场安装时写入的 installManifest.assetId）：
    * 后台按它定位待授权资产，用本地 id、serverName 或市场 serviceId 代替都会申请到错误的对象，
    * 因此取不到编号时直接给出说明，不发请求。
    */
-  const openAuthSso = async (action: 'apply' | 'cancel', assetId: string | undefined) => {
-    if (ssoBusy) return;
+  const openAuthApply = (mode: AssetApplyMode, assetId: string | undefined, title: string) => {
     if (!assetId) {
       setError('该 MCP 没有后台资产编号，无法发起授权申请；请从 MCP 市场重新安装后再试。');
       return;
     }
-    setSsoBusy(true);
-    setError('');
-    setNotice('');
+    setError(''); setNotice(''); setAuthError('');
+    setAuthTarget({ assetId, title, mode });
+  };
+  const submitAuthApply = async (reason: string) => {
+    if (!authTarget || authBusy) return;
+    setAuthBusy(true); setAuthError('');
     try {
-      const target = MCP_AUTH_SSO[action];
-      if (!target.menuId) { setNotice('MCP 授权申请跳转地址待配置，请联系管理员。'); return; }
-      const result = await management.marketSso(target.menuId, { ...target.bizParams, assetId });
-      // 申请状态要等用户在后台操作完才变化：记一个标记，回到本页时补拉一次。
-      pendingAuthRefresh.current = true;
-      if (result.degraded) setSsoPromptUrl(result.url);
-      else openAdminSso(result.url);
+      if (authTarget.mode === 'apply') await management.applyAsset({ assetId: authTarget.assetId, reason });
+      else await management.withdrawAsset({ assetId: authTarget.assetId });
+      setAuthTarget(undefined);
+      setNotice(authTarget.mode === 'apply' ? '授权申请已提交。' : '授权申请已撤回。');
+      void loadIndex(true);
+      void refresh(true);
+      if (tab === 'market' && marketOn) void loadMarket(filter);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '申请授权失败，请重试。');
-    } finally {
-      setSsoBusy(false);
-    }
+      setAuthError(cause instanceof Error ? cause.message : '授权申请失败，请重试。');
+    } finally { setAuthBusy(false); }
   };
   /** 本地实例对应的市场授权条目：后台编号优先，其次市场条目 id、serviceId。 */
   const marketRefOf = (row: ConnectorSummary): MarketIndexItem | undefined => {
@@ -636,33 +717,94 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
    */
   const authAssetIdOf = (row: ConnectorSummary): string | undefined =>
     row.installManifest?.assetId?.trim() || row.originId?.trim() || marketRefOf(row)?.originId?.trim() || undefined;
-  const switchTab = (next: 'local' | 'market') => {
+  const switchTab = (next: 'mine' | 'created' | 'applications' | 'market') => {
     setTab(next);
     setBatch(false);
     setSelected([]);
-    // 提示属于上一个页签的操作结果，切页签时一并清掉，否则出错信息会跟到另一个页签上。
+    setStatusFilterOpen(false);
     setError('');
     setNotice('');
     window.clearTimeout(queryTimerRef.current);
-    // 用户主动点页签：保留已选业务场景/内置/状态条件，按当前筛选重新取数。
     if (next === 'market' && marketOn) void loadMarket(filter);
-    // 切回本地：强制重取授权索引并静默重拉本地实例，避免卡片仍显示回跳前的申请状态。
-    if (next === 'local') { void refresh(true); void loadIndex(true); }
+    if (next === 'mine') { void refresh(true); void loadIndex(true); }
+    // 「我的创建」只拉 create_by 档案；顺带刷新本机与授权索引，供「我的申请」页签合计用。
+    if (next === 'created' && marketOn) {
+      void refresh(true);
+      void loadIndex(true);
+      void loadApplications({ keyword: query, builtin: builtinFilter, categories: activeCategories });
+    }
+    if (next === 'applications' && marketOn) {
+      void loadIndex(true);
+      if (applyKind === 'listing') void loadApplications({ keyword: query });
+    }
+  };
+  const switchApplyKind = (next: 'listing' | 'asset') => {
+    setApplyKind(next);
+    setStatusFilterOpen(false);
+    setError('');
+    setNotice('');
+    window.clearTimeout(queryTimerRef.current);
+    if (next === 'listing' && marketOn) void loadApplications({ keyword: query });
+    if (next === 'asset' && marketOn) void loadIndex(true);
+  };
+  /** 「我的连接器」里可发起上架的本机自建：无市场来源；未下发 ownedByMe 时不误清空。 */
+  const isListingCandidate = (row: ConnectorSummary): boolean => {
+    const source = row.installManifest?.source;
+    return !row.originId && source !== 'market' && source !== 'builtin' && row.ownedByMe !== false;
+  };
+  /** 上架申请：桌面弹窗直提；可空白填写，不必先创建本机 MCP。卡片入口才预填。 */
+  const openListingApply = async (seed?: ConnectorSummary) => {
+    setError('');
+    setNotice('');
+    setListingEcho(undefined);
+    setListingSeed(seed);
+    setListingSeedConfig(undefined);
+    if (seed) {
+      try { setListingSeedConfig(await management.config(seed.id)); }
+      catch { /* 无配置时表单仍可手填 */ }
+    }
+    if (!listingOptions && !listingOptionsBusy) void loadListingOptions();
+    setListingOpen(true);
+  };
+  /** 编辑上架申请：从「我的申请」卡片回填台账字段。 */
+  const openListingEdit = (item: ConnectorListingItem) => {
+    setError('');
+    setNotice('');
+    setListingSeed(undefined);
+    setListingSeedConfig(undefined);
+    setListingEcho(item);
+    if (!listingOptions && !listingOptionsBusy) void loadListingOptions();
+    setListingOpen(true);
+  };
+  const focusApplications = async () => {
+    setTab('applications');
+    setApplyKind('listing');
+    setNotice('上架申请已提交。');
+    await loadApplications({ keyword: '' });
   };
   const changeCategory = (next: readonly string[]) => {
     setCategories(next);
     // 分类是明确的一次点击，立即取数；同时作废还在等待中的关键词请求，避免重复请求。
     window.clearTimeout(queryTimerRef.current);
-    if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ ...filter, categories: next });
+    if (!marketOn) return;
+    if (tab === 'market') {
+      void loadMarket({ ...filter, categories: next });
+      return;
+    }
+    if (tab === 'created') void loadApplications({ keyword: query, builtin: builtinFilter, categories: next });
   };
   /** 是否内置是单选：胶囊栏只在「选中一个」与「全部」之间切换。 */
   const changeBuiltin = (next: readonly string[]) => {
     const value = next.length ? next[next.length - 1] === BUILTIN_YES : undefined;
     setBuiltinFilter(value);
     window.clearTimeout(queryTimerRef.current);
-    if (tab !== 'market' || !marketOn) return;
-    // 内置属性是客户端过滤：只有已加载数据不足一页时才需要重新取数。
+    if (!marketOn) return;
+    if (tab === 'created') {
+      void loadApplications({ keyword: query, builtin: value, categories: activeCategories });
+      return;
+    }
+    if (tab !== 'market') return;
+    // 市场：内置属性是客户端过滤；只有已加载数据不足一页时才需要重新取数。
     if (!needsFill(market.items, { ...filter, builtin: value }, isInstalled) || !market.hasMore) return;
     void loadMarket({ ...filter, builtin: value });
   };
@@ -695,11 +837,13 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   };
   const changeQuery = (next: string) => {
     setQuery(next);
-    // 本地页签的关键词是即时本地过滤；市场页签的关键词交给服务端，等输入停顿后再发一次请求。
-    if (tab !== 'market' || !marketOn) return;
+    // 「我的连接器 / 资产申请」关键词即时本地过滤；「我的创建」上架档案与市场 /「上架申请」交给服务端。
+    if (tab === 'mine' || (tab === 'applications' && applyKind === 'asset')) return;
     window.clearTimeout(queryTimerRef.current);
     queryTimerRef.current = window.setTimeout(() => {
-      void loadMarket({ ...filter, keyword: next });
+      if (tab === 'market' && marketOn) void loadMarket({ ...filter, keyword: next });
+      else if (tab === 'created' && marketOn) void loadApplications({ keyword: next, builtin: builtinFilter, categories: activeCategories });
+      else if (tab === 'applications' && applyKind === 'listing' && marketOn) void loadApplications({ keyword: next });
     }, MARKET_QUERY_DEBOUNCE_MS);
   };
   const toggleBatch = () => {
@@ -722,40 +866,295 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   const detail = rows.find(row => row.id === detailId);
   const marketDetail = marketDetailId ? market.items.find(entry => entry.originId === marketDetailId) : undefined;
   const selectedTitles = rows.filter(row => selected.includes(row.id)).map(row => row.title);
-  const searchPlaceholder = '请输入MCP名称搜索...';
-  const empty = tab === 'local'
-    ? !busy && !visibleLocal.length
-    : !marketBusy && !marketError && !marketVisibleItems.length;
+  const searchPlaceholder = tab === 'applications'
+    ? (applyKind === 'listing' ? '搜索我的上架申请' : '搜索我的资产申请')
+    : tab === 'created'
+      ? '搜索我创建的 MCP'
+      : '请输入MCP名称搜索...';
+  const listingCandidates = rows.filter(isListingCandidate);
+  const localList = visibleLocal;
+  /**
+   * 「我的创建」：只展示当前账号 create_by 的后台档案；是否内置 / 业务场景已由服务端筛选。
+   * 本机未入账自建不进此页签。
+   */
+  const createdListings = applications.items;
+  const createdTotal = createdListings.length;
+  const createdBusy = applicationBusy;
+  /** 资产授权申请总数（不计当前筛选），供「我的申请」一级页签合计。 */
+  const assetApplyTotal = marketIndex.filter(item => Boolean(item.applyStatus) && item.applyStatus !== 'none').length;
+  const assetApplications = marketIndex.filter(item => {
+    if (!item.applyStatus || item.applyStatus === 'none') return false;
+    if (assetApplyStatus && item.applyStatus !== assetApplyStatus) return false;
+    if (!normalized) return true;
+    return `${item.title} ${item.serverName}`.toLowerCase().includes(normalized);
+  });
+  /** 「我的申请」一级计数：上架申请 + 资产授权申请。 */
+  const myApplicationsCount = (applications.total || 0) + assetApplyTotal;
+  const applicationVisible = !applicationError && applications.items.length > 0;
+  const applicationEmpty = !applicationBusy && !applicationError && applications.items.length === 0;
+  const empty = tab === 'mine'
+    ? !busy && !localList.length
+    : tab === 'market'
+      ? !marketBusy && !marketError && !marketVisibleItems.length
+      : false;
   /** 是否内置筛选只在后台真的下发了该属性时展示，避免一个永远筛不出结果的胶囊。 */
-  const builtinFilterAvailable = tab === 'local' || market.items.some(item => item.builtin !== undefined);
+  const builtinFilterAvailable = tab === 'mine' || tab === 'created' || market.items.some(item => item.builtin !== undefined);
   /** 当前页签的条目统计：与技能市场同款计数行，避免「已加载条数」被误当成总数。 */
-  const counts = tab === 'local'
-    ? `共 ${rows.length} 个已安装 MCP · 当前显示 ${visibleLocal.length} 个`
-    : `共 ${market.total} 个 MCP · 当前显示 ${marketVisibleItems.length} 个`;
-  const countsLine = <div className="muted counts" role="status" aria-live="polite">
-    {tab === 'local' ? (busy ? '正在读取…' : counts) : (marketBusy ? '正在读取…' : counts)}
+  const mineBusy = tab === 'applications' && applyKind === 'listing'
+    ? applicationBusy
+    : tab === 'created'
+      ? createdBusy
+      : busy;
+  const counts = tab === 'mine'
+    ? `共 ${rows.length} 个本机 MCP · 当前显示 ${visibleLocal.length} 个${listingCandidates.length ? ` · 其中 ${listingCandidates.length} 个可申请上架` : ''}`
+    : tab === 'created'
+      ? `共 ${applications.total || createdListings.length} 条我创建的 · 当前显示 ${createdTotal} 个`
+      : tab === 'applications'
+        ? (applyKind === 'listing'
+          ? `共 ${applications.total} 条上架申请 · 当前显示 ${applications.items.length} 条`
+          : `共 ${assetApplications.length} 条资产申请`)
+        : `共 ${market.total} 个 MCP · 当前显示 ${marketVisibleItems.length} 个`;
+  const countsLine = <div className={error || applicationError ? 'error counts' : notice ? 'notice counts' : 'muted counts'} role="status" aria-live="polite">
+    {(tab === 'market' ? marketBusy : mineBusy) ? '正在读取…' : error || notice || counts}
   </div>;
+  const LISTING_STATUS_LABEL: Record<string, string> = {
+    1: '草稿', 2: '待审批', 3: '已上架', 4: '已驳回', 5: '已下架',
+  };
+  const statusToneOf = (status: string): 'gray' | 'cyan' | 'green' | 'blue' | 'red' => {
+    const value = status.toLowerCase();
+    if (/reject|fail|拒绝|未通过|驳回/u.test(value)) return 'red';
+    if (/pass|success|通过|已上架|approved/u.test(value)) return 'green';
+    if (/草稿|draft/u.test(value)) return 'gray';
+    if (/撤销|撤回|取消|下架/u.test(value)) return 'gray';
+    if (/pending|审批|待|审核/u.test(value)) return 'blue';
+    return 'gray';
+  };
+  const statusTextOf = (item: ConnectorListingItem) =>
+    item.statusText?.trim()
+    || LISTING_STATUS_LABEL[String(item.status ?? '')]
+    || (item.status ? `状态 ${item.status}` : '未知状态');
+  /** 待审批上架申请可撤销（资产 status=2）。 */
+  const listingWithdrawable = (item: ConnectorListingItem) => String(item.status ?? '') === '2';
+  /** 已驳回：卡片 / 编辑弹窗仅在此状态展示「驳回原因」（与技能同口径）。 */
+  const listingRejected = (item: ConnectorListingItem) =>
+    String(item.status ?? '') === '4' || /驳回|拒绝|不通过/u.test(item.statusText ?? '');
+  /** 草稿 / 已驳回 / 已下架可再次上传、删除、编辑。 */
+  const listingRelistable = (item: ConnectorListingItem) => ['1', '4', '5'].includes(String(item.status ?? ''));
+  const listingDeletable = listingRelistable;
+  const listingEditable = listingRelistable;
+  /** 审批通过已上架：可在「我的申请」直接安装到本机。 */
+  const listingInstallable = (item: ConnectorListingItem) => String(item.status ?? '') === '3';
+  const listingInstalledLocally = (item: ConnectorListingItem) => rows.some(row =>
+    row.originId === item.id || (item.serviceId ? row.serverName === item.serviceId : false));
+  /** 已上架且本机未安装时可下架；已装需先卸载（对齐市场装卸）。 */
+  const listingOfflinable = (item: ConnectorListingItem) => listingInstallable(item) && !listingInstalledLocally(item);
+  const marketEntryFromListing = (item: ConnectorListingItem): MarketItem | undefined =>
+    market.items.find(entry => entry.originId === item.id)
+    ?? (item.serviceId ? market.items.find(entry => entry.serverName === item.serviceId) : undefined);
+  const installFromListing = async (item: ConnectorListingItem) => {
+    const entry = marketEntryFromListing(item);
+    if (entry) { await installMarket(entry); return; }
+    setError(''); setNotice('');
+    setInstallPending(item.id);
+    try {
+      const result = await management.marketInstall(item.id);
+      if (result.state === 'ready' || result.state === 'existing') {
+        clearInstall(item.id);
+        setNotice(result.state === 'existing'
+          ? `本机已有「${result.title}」，已标记为「已安装」。`
+          : `已从市场安装「${result.title}」。`);
+        await refresh();
+        await loadIndex(true);
+      } else {
+        setInstalls(current => ({
+          ...current,
+          [item.id]: {
+            originId: item.id, serverName: item.serviceId ?? item.id, title: item.title, state: 'installing',
+            startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          },
+        }));
+      }
+    } catch (cause) {
+      setInstallFailures(current => ({ ...current, [item.id]: cause instanceof Error ? cause.message : '从市场安装失败。' }));
+      await refresh();
+    } finally {
+      setInstallPending(undefined);
+    }
+  };
+  const uninstallFromListing = (item: ConnectorListingItem) => {
+    const entry = marketEntryFromListing(item);
+    if (entry) { setMarketConfirm(entry); return; }
+    const local = rows.find(row => row.originId === item.id || (item.serviceId ? row.serverName === item.serviceId : false));
+    if (local) setConfirm({ row: local, mode: local.originId ? 'uninstall' : 'remove' });
+    else setError('本机未找到该 MCP，请刷新后重试。');
+  };
+  /** 资产授权通过：在「我的申请」直接安装到本机。 */
+  const installFromAsset = async (item: MarketIndexItem) => {
+    const entry = market.items.find(row => row.originId === item.originId)
+      ?? (item.serverName ? market.items.find(row => row.serverName === item.serverName) : undefined);
+    if (entry) { await installMarket(entry); return; }
+    setError(''); setNotice('');
+    setInstallPending(item.originId);
+    try {
+      const result = await management.marketInstall(item.originId);
+      if (result.state === 'ready' || result.state === 'existing') {
+        clearInstall(item.originId);
+        setNotice(result.state === 'existing'
+          ? `本机已有「${result.title}」，已标记为「已安装」。`
+          : `已从市场安装「${result.title}」。`);
+        await refresh();
+        await loadIndex(true);
+      } else {
+        setInstalls(current => ({
+          ...current,
+          [item.originId]: {
+            originId: item.originId, serverName: item.serverName, title: item.title, state: 'installing',
+            startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          },
+        }));
+      }
+    } catch (cause) {
+      setInstallFailures(current => ({ ...current, [item.originId]: cause instanceof Error ? cause.message : '从市场安装失败。' }));
+      await refresh();
+    } finally {
+      setInstallPending(undefined);
+    }
+  };
+  const uninstallFromAsset = (item: MarketIndexItem) => {
+    const entry = market.items.find(row => row.originId === item.originId)
+      ?? (item.serverName ? market.items.find(row => row.serverName === item.serverName) : undefined);
+    if (entry) { setMarketConfirm(entry); return; }
+    const local = rows.find(row => row.originId === item.originId || row.serverName === item.serverName || row.serverName === item.originId);
+    if (local) setConfirm({ row: local, mode: local.originId ? 'uninstall' : 'remove' });
+    else setError('本机未找到该 MCP，请刷新后重试。');
+  };
+  const confirmWithdrawListing = async () => {
+    if (!pendingWithdraw || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.withdrawListing({ id: pendingWithdraw.id });
+      setPendingWithdraw(undefined);
+      setNotice(message?.trim() || '申请已撤回，MCP 已退回草稿，可再次申请上架。');
+      void loadApplications({ keyword: query });
+    } catch (cause) {
+      setListingActionError(cause instanceof Error ? cause.message : '撤回申请失败，请重试。');
+    } finally {
+      setListingActionBusy(false);
+    }
+  };
+  const confirmDeleteListing = async () => {
+    if (!pendingDelete || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.deleteListing({ id: pendingDelete.id });
+      setPendingDelete(undefined);
+      setNotice(message?.trim() || 'MCP 档案已删除。');
+      void loadApplications({ keyword: query });
+    } catch (cause) {
+      setListingActionError(cause instanceof Error ? cause.message : '删除失败，请重试。');
+    } finally {
+      setListingActionBusy(false);
+    }
+  };
+  const submitRelist = async (reason: string) => {
+    if (!relistTarget || listingActionBusy) return;
+    setListingActionBusy(true); setListingActionError(''); setError(''); setNotice('');
+    try {
+      const message = await management.relistListing({ id: relistTarget.id, reason });
+      setRelistTarget(undefined);
+      setNotice(message?.trim() || '上架申请已提交，等待管理员审批。');
+      void loadApplications({ keyword: query });
+    } catch (cause) {
+      setListingActionError(cause instanceof Error ? cause.message : '再次上传失败，请重试。');
+    } finally {
+      setListingActionBusy(false);
+    }
+  };
+  const confirmOfflineListing = async (reason: string) => {
+    if (!pendingOffline || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.offlineListing({ id: pendingOffline.id, reason });
+      setPendingOffline(undefined);
+      setNotice(message?.trim() || 'MCP 已下架，可删除、编辑或再次上传。');
+      void loadApplications({ keyword: query });
+    } catch (cause) {
+      setListingActionError(cause instanceof Error ? cause.message : '下架失败，请重试。');
+    } finally {
+      setListingActionBusy(false);
+    }
+  };
+  /** 我的一条上架申请：与「我的连接器」本地卡同构（图标/场景/摘要 + 标签行 + market-action 操作行）。 */
+  const renderApplicationCard = (item: ConnectorListingItem) => {
+    const statusText = statusTextOf(item);
+    const listed = listingInstallable(item);
+    const installed = listingInstalledLocally(item);
+    const installing = installPending === item.id || installs[item.id]?.state === 'installing';
+    const marketHit = market.items.find(entry => entry.originId === item.id || entry.serverName === item.serviceId);
+    return <article className={`card local-card${installing ? ' is-installing' : ''}`} key={item.id}>
+      <div className="card-top">
+        <span className="card-open">
+          <McpMark label={item.title.trim().charAt(0).toUpperCase() || 'M'} {...(marketHit?.icon ? { icon: marketHit.icon } : {})} {...(marketHit?.color ? { color: marketHit.color } : {})} />
+          <span className="card-title">
+            <strong title={item.title}>{item.title}</strong>
+            {item.serviceId ? <small className="market-slug" title={item.serviceId}>{item.serviceId}</small> : null}
+          </span>
+        </span>
+      </div>
+      <small className={`tag market-scene${(item.categoryLabels ?? marketHit?.categoryLabels)?.length ? '' : ' is-empty'}`} title={(item.categoryLabels ?? marketHit?.categoryLabels ?? []).join(' · ') || undefined} aria-hidden={(item.categoryLabels ?? marketHit?.categoryLabels)?.length ? undefined : true}>{(item.categoryLabels ?? marketHit?.categoryLabels ?? []).join(' · ') || '\u00a0'}</small>
+      <p className="card-desc">{item.description || marketHit?.description || '（暂无简介）'}</p>
+      {listingRejected(item) && item.comments?.trim()
+        ? <small className="auth-reason" title={item.comments}>驳回原因：{item.comments.trim()}</small>
+        : null}
+      <div className="market-card-foot">
+        <div className="market-card-tags">
+          {item.version ? <TongyunTagSingle>{formatTagVersion(item.version)}</TongyunTagSingle> : null}
+          {item.builtin !== undefined ? <TongyunTagSingle tone={item.builtin ? 'gray' : 'cyan'}>{item.builtin ? '内置' : '非内置'}</TongyunTagSingle> : null}
+          <TongyunTagSingle tone={statusToneOf(statusText)}>{statusText}</TongyunTagSingle>
+          {item.createdAt ? <TongyunTagSingle tone="gray" title={item.createdAt}>{item.createdAt}</TongyunTagSingle> : null}
+        </div>
+        <div className="market-card-actions">
+          {listed && !installed
+            ? installing
+              ? <span className="plus installing" role="status" aria-label={`正在安装 ${item.title}`}><i className="spinner" /></span>
+              : <button type="button" className="market-action primary" aria-label={`安装 ${item.title}`} disabled={listingActionBusy || Boolean(installPending) || busy} onClick={() => void installFromListing(item)}>安装</button>
+            : null}
+          {listed && installed
+            ? <button type="button" className="market-action danger" aria-label={`卸载 ${item.title}`} disabled={listingActionBusy || busy} onClick={() => uninstallFromListing(item)}>卸载</button>
+            : null}
+          {listingEditable(item) ? <button type="button" className="market-action" aria-label={`编辑 ${item.title}`} disabled={listingActionBusy || listingOptionsBusy} onClick={() => openListingEdit(item)}>编辑</button> : null}
+          {listingRelistable(item) ? <button type="button" className="market-action primary" aria-label={`再次上传 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setRelistTarget(item); }}>再次上传</button> : null}
+          {listingWithdrawable(item) ? <button type="button" className="market-action danger" aria-label={`撤销申请 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingWithdraw(item); }}>撤销申请</button> : null}
+          {listingOfflinable(item) ? <button type="button" className="market-action danger" aria-label={`下架 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingOffline(item); }}>下架</button> : null}
+          {listingDeletable(item) ? <button type="button" className="market-action danger" aria-label={`删除 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingDelete(item); }}>删除</button> : null}
+        </div>
+      </div>
+      {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.title}`}><i className="install-bar-fill" /></div> : null}
+    </article>;
+  };
   /**
    * 首屏骨架：只有当前页签还没有任何数据且正在加载时才用；
    * 已有数据刷新时保留卡片，改用覆盖层，避免把正在看的内容换成占位卡。
    */
-  const localSkeleton = tab === 'local' && busy && !rows.length;
+  const localSkeleton = tab === 'mine' && busy && !rows.length;
+  const createdSkeleton = tab === 'created' && createdBusy && !createdTotal;
   const marketSkeleton = tab === 'market' && marketBusy && !market.items.length;
-  const skeletonVisible = localSkeleton || marketSkeleton;
+  const skeletonVisible = localSkeleton || createdSkeleton || marketSkeleton;
   /** 覆盖层只统计当前页签的列表请求；骨架已表达加载态时不叠加。 */
-  const overlayVisible = (tab === 'local' ? busy : marketBusy) && !skeletonVisible;
+  const overlayVisible = (tab === 'market' ? marketBusy : mineBusy) && !skeletonVisible;
 
   return (
     <section
       className="wd-connectors"
       data-testid="workdsh-connectors"
       onScroll={event => {
-        if (tab !== 'market' || !marketOn || marketBusy || marketMore || !market.hasMore) return;
         const node = event.currentTarget;
-        if (node.scrollHeight - node.scrollTop - node.clientHeight < MARKET_SCROLL_THRESHOLD) void loadMoreMarket();
+        if (node.scrollHeight - node.scrollTop - node.clientHeight >= MARKET_SCROLL_THRESHOLD) return;
+        if (tab === 'market' && marketOn && !marketBusy && !marketMore && market.hasMore) void loadMoreMarket();
+        if ((tab === 'created' || (tab === 'applications' && applyKind === 'listing')) && marketOn && !applicationBusy && !applicationMore && applications.hasMore) void loadMoreApplications();
       }}
     >
-      <style>{connectorCss + cardSkeletonCss + tongyunTagSingleCss + queryOverlayCss}</style>
+      <style>{connectorCss + connectorsListingCss + cardSkeletonCss + tongyunTagSingleCss + queryOverlayCss}</style>
       <header className="cap-header">
         <button type="button" className="nav-toggle" onClick={toggleNavigation} aria-label="切换导航">导航</button>
         {capabilityTabs.map(([key, label]) => {
@@ -786,11 +1185,18 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
             value={query}
             onChange={event => changeQuery(event.currentTarget.value)}
           />
-          {/* 本地页签刷新本机连接状态；市场页签重取当前筛选的第一页，两个入口都保留。 */}
-          {tab === 'local'
-            ? <Button className="secondary" disabled={busy} onClick={() => void handleRefresh()}>刷新状态</Button>
-            : <Button className="secondary" disabled={marketBusy} onClick={() => void handleMarketRefresh()}>刷新列表</Button>}
-          {/* {tab === 'local' ? (
+          {/* 「我的连接器 / 我的创建」刷新本机连接状态；市场页签重取当前筛选的第一页。 */}
+          {tab === 'mine' || tab === 'created'
+            ? <Button className="secondary" disabled={tab === 'created' ? createdBusy : busy} onClick={() => void handleRefresh()}>{tab === 'created' ? '刷新列表' : '刷新状态'}</Button>
+            : tab === 'applications' && applyKind === 'listing'
+              ? <Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query })}>刷新列表</Button>
+              : tab === 'applications' && applyKind === 'asset'
+                ? <Button className="secondary" disabled={busy} onClick={() => void loadIndex(true)}>刷新列表</Button>
+                : tab === 'market'
+                  ? <Button className="secondary" disabled={marketBusy} onClick={() => void handleMarketRefresh()}>刷新列表</Button>
+                  : null}
+          <Button variant="primary" className="primary" disabled={!marketOn || listingOptionsBusy} onClick={() => void openListingApply()}>上架申请</Button>
+          {/* {tab === 'created' ? (
             <Button className={batch ? 'secondary active' : 'secondary'} onClick={toggleBatch}>{batch ? '退出批量' : '批量删除'}</Button>
           ) : null}
           <Button
@@ -810,18 +1216,55 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
       </div>
 
       <nav className="source-tabs" aria-label="MCP 来源">
-        <button type="button" className={tab === 'local' ? 'active' : ''} aria-current={tab === 'local' ? 'page' : undefined} onClick={() => switchTab('local')}>
-          本地MCP<i className="count" title="本机 MCP 数量">{rows.length}</i>
+        <button type="button" className={tab === 'mine' ? 'active' : ''} aria-current={tab === 'mine' ? 'page' : undefined} onClick={() => switchTab('mine')}>
+          我的连接器<i className="count" title="本机 MCP 数量">{rows.length}</i>
         </button>
         {marketOn ? (
+          <button type="button" className={tab === 'created' ? 'active' : ''} aria-current={tab === 'created' ? 'page' : undefined} onClick={() => switchTab('created')}>
+            我的创建<i className="count" title="当前账号上架创建的 MCP">{applications.total || createdTotal}</i>
+          </button>
+        ) : null}
+        {marketOn ? (
+          <button type="button" className={tab === 'applications' ? 'active' : ''} aria-current={tab === 'applications' ? 'page' : undefined} onClick={() => switchTab('applications')}>
+            我的申请{applicationBusy && !applications.items.length && !assetApplyTotal ? null : <i className="count" title="上架申请与资产授权申请合计">{myApplicationsCount}</i>}
+          </button>
+        ) : null}
+        {marketOn ? (
           <button type="button" className={tab === 'market' ? 'active' : ''} aria-current={tab === 'market' ? 'page' : undefined} onClick={() => switchTab('market')}>
-            MCP市场{/* 数量取后台返回的筛选后总数，首次加载完成前不显示 0 */}
-            {marketBusy && !market.items.length ? null : <i className="count" title="MCP 总数">{market.total}</i>}
+            MCP市场{marketBusy && !market.items.length ? null : <i className="count" title="MCP 总数">{market.total}</i>}
           </button>
         ) : null}
       </nav>
+      {tab === 'applications' ? (
+        <nav className="source-tabs mine-subtabs" aria-label="申请类型">
+          <button type="button" className={applyKind === 'listing' ? 'active' : ''} aria-current={applyKind === 'listing' ? 'page' : undefined} onClick={() => switchApplyKind('listing')}>
+            上架申请{applicationBusy && !applications.items.length ? null : <i className="count">{applications.total}</i>}
+          </button>
+          <button type="button" className={applyKind === 'asset' ? 'active' : ''} aria-current={applyKind === 'asset' ? 'page' : undefined} onClick={() => switchApplyKind('asset')}>
+            资产申请<i className="count">{assetApplications.length}</i>
+          </button>
+        </nav>
+      ) : null}
 
       {/* 筛选栏与技能市场一致：每个条件带前置说明，各自独立、可同时生效。 */}
+      {tab === 'applications' && applyKind === 'listing' ? null
+        : tab === 'applications' && applyKind === 'asset' ? (
+          <div className="listing-toolbar">
+            <div className="listing-status-filter">
+              <span>审批状态</span>
+              <div className="scene-select">
+                <button type="button" className={`scene-trigger${statusFilterOpen ? ' open' : ''}`} aria-label="资产申请审批状态" aria-haspopup="listbox" aria-expanded={statusFilterOpen}
+                  onClick={() => setStatusFilterOpen(value => !value)}>
+                  <span>{ASSET_APPLY_STATUS_OPTIONS.find(option => option.value === assetApplyStatus)?.label ?? '全部'}</span>
+                  <Icon name="chevron" size={14} />
+                </button>
+                {statusFilterOpen ? <div className="scene-panel" role="listbox" aria-label="资产申请审批状态">
+                  {ASSET_APPLY_STATUS_OPTIONS.map(option => <button type="button" role="option" aria-selected={assetApplyStatus === option.value} className={`scene-option${assetApplyStatus === option.value ? ' selected' : ''}`} key={option.value || 'all'} onClick={() => { setAssetApplyStatus(option.value); setStatusFilterOpen(false); }}>{option.label}</button>)}
+                </div> : null}
+              </div>
+            </div>
+          </div>
+        ) : (
       <div className="skill-filters">
         {builtinFilterAvailable ? (
           <div className="filter-group builtin-filter">
@@ -833,7 +1276,7 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
             />
           </div>
         ) : null}
-        {/* 三个状态条件只作用于市场；本地实例没有「安装状态」的概念，业务场景与内置条件仍然可用。 */}
+        {/* 三个状态条件只作用于市场；本机实例没有「安装状态」的概念，业务场景与内置条件仍然可用。 */}
         {tab === 'market' ? (
           <>
             <div className="filter-group">
@@ -869,9 +1312,10 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
           <CategoryBar categories={options} values={activeCategories} onChange={changeCategory} />
         </div>
       </div>
+      )}
       {countsLine}
 
-      {tab === 'local' && batch ? (
+      {tab === 'mine' && batch ? (
         <BatchBar count={selected.length} busy={busy} onDelete={() => setBatchConfirm(true)} onExit={toggleBatch} />
       ) : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
@@ -890,9 +1334,9 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
       ) : null}
 
       <div className="panel-content">
-        {tab === 'local' && visibleLocal.length ? (
+        {tab === 'mine' && localList.length ? (
           <div className="grid">
-            {visibleLocal.map(row => (
+            {localList.map(row => (
               <LocalMcpCard
                 key={row.id}
                 row={row}
@@ -901,7 +1345,7 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
                 marketRef={marketRefOf(row)}
                 busy={busy}
                 toggling={togglingId === row.id}
-                ssoBusy={ssoBusy}
+                ssoBusy={authBusy}
                 batchMode={batch}
                 selected={selected.includes(row.id)}
                 onOpen={setDetailId}
@@ -909,8 +1353,10 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
                 /* 危险按钮统一叫「卸载」：市场来源走市场卸载并上报，自建/内置只在本机移除。 */
                 onUninstall={target => setConfirm({ row: target, mode: target.originId ? 'uninstall' : 'remove' })}
                 onSelect={toggleSelected}
-                onApply={target => void openAuthSso('apply', authAssetIdOf(target))}
-                onCancelApply={target => void openAuthSso('cancel', authAssetIdOf(target))}
+                onApply={target => openAuthApply('apply', authAssetIdOf(target), target.title)}
+                onCancelApply={target => openAuthApply('withdraw', authAssetIdOf(target), target.title)}
+                listingApplicable={marketOn && isListingCandidate(row)}
+                onListingApply={target => void openListingApply(target)}
                 builtin={builtinOf(row)}
                 onTrial={target => void trial(target)}
               />
@@ -920,6 +1366,72 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
         {localSkeleton ? (
           <div className="grid" role="status" aria-label="正在读取本地 MCP…"><CardSkeleton variant="tile" count={12} /></div>
         ) : null}
+        {tab === 'created' ? <>
+          {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query, builtin: builtinFilter, categories: activeCategories })}>重试</Button></p> : null}
+          {createdSkeleton ? <div className="grid" role="status" aria-label="正在读取我创建的 MCP…"><CardSkeleton variant="tile" count={12} /></div> : null}
+          {!createdBusy && !createdTotal ? <div className="empty"><span className="empty-text">{normalized || builtinFilter !== undefined || activeCategories.length ? '没有匹配的创建' : '还没有我创建的 MCP'}</span>
+            <p className="muted" style={{ marginTop: 8 }}>{normalized || builtinFilter !== undefined || activeCategories.length ? '换个关键词或筛选条件再试。' : '点顶部「上架申请」提交后，当前账号 create_by 的档案会出现在这里。'}</p>
+          </div> : null}
+          {createdTotal ? <div className="grid">{createdListings.map(renderApplicationCard)}</div> : null}
+          {createdListings.length && !applicationBusy ? <div className="market-foot" role="status">{applicationMore ? <span className="muted">正在加载更多…</span> : applications.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {applications.total} 条我创建的</span>}</div> : null}
+        </> : null}
+        {tab === 'applications' && applyKind === 'listing' ? <>
+          {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query })}>重试</Button></p> : null}
+          {applicationEmpty ? <div className="empty"><span className="empty-text">{query.trim() ? '没有找到与查询条件匹配的上架申请' : '暂无上架申请'}</span>
+            <div style={{ marginTop: 12 }}><Button variant="primary" disabled={!marketOn} onClick={() => void openListingApply()}>上架申请</Button></div>
+            <p className="muted" style={{ marginTop: 8 }}>{query.trim() ? '换个关键词再试。' : '在「我的创建」点「申请上架」，或点顶部「上架申请」提交。'}</p>
+          </div> : null}
+          {applicationVisible ? <div className="grid">{applications.items.map(renderApplicationCard)}</div> : null}
+          {applicationVisible && !applicationBusy ? <div className="market-foot" role="status">{applicationMore ? <span className="muted">正在加载更多…</span> : applications.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {applications.total} 条申请</span>}</div> : null}
+        </> : null}
+        {tab === 'applications' && applyKind === 'asset' ? <>
+          {assetApplications.length ? <div className="grid">{assetApplications.map(item => {
+            const status = item.applyStatus;
+            const pending = status === 'pending';
+            const sceneText = (item.categoryLabels ?? []).join(' · ');
+            const statusLabel = status === 'pending' ? '待审批' : status === 'approved' ? '已通过' : status === 'rejected' ? '已驳回' : APPLY_LABEL[status];
+            const marketHit = market.items.find(entry => entry.originId === item.originId);
+            const installed = rows.some(row => row.originId === item.originId || row.serverName === item.serverName || row.serverName === item.originId);
+            const installing = installPending === item.originId || installs[item.originId]?.state === 'installing';
+            return <article className="card local-card" key={item.originId}>
+              <div className="card-top">
+                <button type="button" className="card-open" aria-label={`查看资产申请 ${item.title}`} onClick={() => setMarketDetailId(item.originId)}>
+                  <McpMark label={item.title.trim().charAt(0).toUpperCase() || 'M'} {...(item.icon ? { icon: item.icon } : {})} {...(item.color ? { color: item.color } : {})} />
+                  <span className="card-title">
+                    <strong title={item.title}>{item.title}</strong>
+                    <small className="market-slug" title={item.serverName}>{item.serverName}</small>
+                  </span>
+                </button>
+              </div>
+              <small className={`tag market-scene${sceneText ? '' : ' is-empty'}`} title={sceneText || undefined} aria-hidden={sceneText ? undefined : true}>{sceneText || '\u00a0'}</small>
+              <p className="card-desc">{marketHit?.description || '（暂无简介）'}</p>
+              <div className="market-card-foot">
+                <div className="market-card-tags">
+                  <TongyunTagSingle tone={applyStatusTone(status)}>{statusLabel}</TongyunTagSingle>
+                  <TongyunTagSingle auth={item.authorized}>{item.authorized ? '已授权' : '未授权'}</TongyunTagSingle>
+                </div>
+                <div className="market-card-actions">
+                  {item.authorized
+                    ? (!installed
+                      ? (installing
+                        ? <span className="plus installing" role="status" aria-label={`正在安装 ${item.title}`}><i className="spinner" /></span>
+                        : <button type="button" className="market-action primary" aria-label={`安装 ${item.title}`} disabled={Boolean(installPending) || busy} onClick={() => void installFromAsset(item)}>安装</button>)
+                      : (item.clientBuiltin !== true
+                        ? <button type="button" className="market-action danger" aria-label={`卸载 ${item.title}`} disabled={busy} onClick={() => uninstallFromAsset(item)}>卸载</button>
+                        : null))
+                    : (pending
+                      ? <button type="button" className="market-action danger" disabled={authBusy} onClick={() => openAuthApply('withdraw', item.originId, item.title)}>撤回</button>
+                      : status === 'rejected' || status === 'approved'
+                        ? <button type="button" className="market-action primary" disabled={authBusy} onClick={() => openAuthApply('apply', item.originId, item.title)}>再次申请</button>
+                        : null)}
+                </div>
+              </div>
+              {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.title}`}><i className="install-bar-fill" /></div> : null}
+            </article>;
+          })}</div> : <div className="empty"><span className="empty-text">{query.trim() || assetApplyStatus ? '没有匹配的资产申请' : '还没有资产申请'}</span>
+            <p className="muted" style={{ marginTop: 8 }}>{query.trim() || assetApplyStatus ? '换个关键词或审批状态再试。' : '在 MCP 市场对未授权条目发起授权申请后，记录会出现在这里。'}</p>
+          </div>}
+        </> : null}
         {tab === 'market' && !marketError && marketVisibleItems.length ? (
           <div className="grid">
             {marketVisibleItems.map(entry => (
@@ -930,13 +1442,13 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
                 installed={isInstalled(entry)}
                 {...installStateOf(entry.originId)}
                 busy={busy}
-                ssoBusy={ssoBusy}
+                ssoBusy={authBusy}
                 gateEnforced={gateEnforced}
                 onOpen={setMarketDetailId}
                 onInstall={entry => void installMarket(entry)}
                 onUninstall={entry => setMarketConfirm(entry)}
-                onApply={entry => void openAuthSso('apply', entry.originId)}
-                onCancelApply={entry => void openAuthSso('cancel', entry.originId)}
+                onApply={entry => openAuthApply('apply', entry.originId, entry.title)}
+                onCancelApply={entry => openAuthApply('withdraw', entry.originId, entry.title)}
               />
             ))}
           </div>
@@ -957,7 +1469,9 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
           <div className="empty">
             <span className="empty-text">{query.trim() || activeCategories.length || builtinFilter !== undefined || installFilter !== undefined || authFilter !== undefined || applyFilter !== undefined
               ? '没有找到与查询条件匹配的连接器'
-              : '暂无连接器数据'}</span>
+              : tab === 'mine'
+                ? '还没有本机 MCP'
+                : '暂无连接器数据'}</span>
           </div>
         ) : null}
         {overlayVisible ? <QueryOverlay /> : null}
@@ -1031,26 +1545,70 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
           { text: '卸载', tone: 'danger', loading: busy, onClick: () => void removeMarketEntry() },
         ]}
       />
-      {/* 后台绑定不可用时的降级确认：只拿到纯登录地址，需用户确认后再打开。 */}
       <TongyunConfirmModal
-        open={Boolean(ssoPromptUrl)}
-        label="绑定后台管理系统"
-        title="无法自动完成登录授权"
-        subtitle="当前环境没有绑定后台管理系统账号，打开后需要先登录，再手动完成申请。是否继续打开？"
+        open={Boolean(pendingWithdraw)}
+        label="确认撤销上架申请"
+        title={`撤销「${pendingWithdraw?.title ?? '该 MCP'}」的上架申请？`}
+        subtitle="确认后申请将撤回，MCP 退回草稿状态，可再次申请上架。"
         width={480}
-        onClose={() => setSsoPromptUrl(undefined)}
+        onClose={() => { if (!listingActionBusy) { setPendingWithdraw(undefined); setListingActionError(''); } }}
         buttons={[
-          { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
-          {
-            text: '继续打开',
-            tone: 'primary',
-            onClick: () => {
-              const url = ssoPromptUrl;
-              setSsoPromptUrl(undefined);
-              if (url) openAdminSso(url);
-            },
-          },
+          { text: '取消', tone: 'secondary', onClick: () => { if (!listingActionBusy) { setPendingWithdraw(undefined); setListingActionError(''); } } },
+          { text: listingActionBusy ? '撤销中…' : '确认撤销', tone: 'danger', loading: listingActionBusy, onClick: () => void confirmWithdrawListing() },
         ]}
+      >
+        {listingActionError ? <p className="error" role="alert">{listingActionError}</p> : null}
+      </TongyunConfirmModal>
+      <TongyunConfirmModal
+        open={Boolean(pendingDelete)}
+        label="确认删除 MCP 档案"
+        title={`删除「${pendingDelete?.title ?? '该 MCP'}」？`}
+        subtitle="将删除该 MCP 在后台的档案记录，删除后无法恢复。"
+        width={480}
+        onClose={() => { if (!listingActionBusy) { setPendingDelete(undefined); setListingActionError(''); } }}
+        buttons={[
+          { text: '取消', tone: 'secondary', onClick: () => { if (!listingActionBusy) { setPendingDelete(undefined); setListingActionError(''); } } },
+          { text: listingActionBusy ? '删除中…' : '确认删除', tone: 'danger', loading: listingActionBusy, onClick: () => void confirmDeleteListing() },
+        ]}
+      >
+        {listingActionError ? <p className="error" role="alert">{listingActionError}</p> : null}
+      </TongyunConfirmModal>
+      <McpOfflineModal
+        open={Boolean(pendingOffline)}
+        mcpName={pendingOffline?.title ?? ''}
+        busy={listingActionBusy}
+        error={listingActionError}
+        onClose={() => { if (!listingActionBusy) { setPendingOffline(undefined); setListingActionError(''); } }}
+        onSubmit={confirmOfflineListing}
+      />
+      <McpRelistModal
+        open={Boolean(relistTarget)}
+        mcpName={relistTarget?.title ?? ''}
+        busy={listingActionBusy}
+        error={listingActionError}
+        onClose={() => { if (!listingActionBusy) { setRelistTarget(undefined); setListingActionError(''); } }}
+        onSubmit={submitRelist}
+      />
+      <McpListingModal
+        open={listingOpen}
+        management={management}
+        options={listingOptions}
+        optionsError={listingOptionsError}
+        onReloadOptions={() => void loadListingOptions()}
+        seed={listingSeed}
+        seedConfig={listingSeedConfig}
+        listingSeed={listingEcho}
+        onClose={() => { setListingOpen(false); setListingSeed(undefined); setListingSeedConfig(undefined); setListingEcho(undefined); }}
+        onSubmitted={() => void focusApplications()}
+      />
+      <AssetApplyModal
+        open={Boolean(authTarget)}
+        mode={authTarget?.mode ?? 'apply'}
+        assetName={authTarget?.title ?? ''}
+        busy={authBusy}
+        error={authError}
+        onClose={() => { if (!authBusy) { setAuthTarget(undefined); setAuthError(''); } }}
+        onSubmit={submitAuthApply}
       />
     </section>
   );

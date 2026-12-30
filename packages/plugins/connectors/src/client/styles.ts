@@ -35,6 +35,21 @@ export const connectorCss = `${dialogCss}
 .wd-connectors .section-head h1{font-size:25px;line-height:34px;font-weight:600}
 .wd-connectors .head-meta{margin-left:auto;color:var(--dsw-alias-label-tertiary);font-size:12px}
 .wd-connectors .source-tabs{display:flex;gap:26px;margin:0 0 18px;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.wd-connectors .source-tabs.mine-subtabs{gap:20px;margin-top:-6px;margin-bottom:14px}
+.wd-connectors .source-tabs.mine-subtabs button{padding:8px 2px;font-size:13px}
+.wd-connectors .listing-toolbar{display:flex;align-items:center;gap:12px;margin:0 0 18px;min-height:36px}
+.wd-connectors .listing-status-filter{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+/* 审批状态筛选：与上架表单 scene-select 同口径的浮层下拉。 */
+.wd-connectors .listing-status-filter .scene-select{position:relative;z-index:1;min-width:160px}
+.wd-connectors .listing-status-filter .scene-select:has(.scene-panel){z-index:40}
+.wd-connectors .listing-status-filter .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}
+.wd-connectors .listing-status-filter .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wd-connectors .listing-status-filter .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.wd-connectors .listing-status-filter .scene-trigger.open svg{transform:rotate(180deg)}
+.wd-connectors .listing-status-filter .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
+.wd-connectors .listing-status-filter .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.wd-connectors .listing-status-filter .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.wd-connectors .listing-status-filter .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
 .wd-connectors .source-tabs button{display:inline-flex;align-items:center;gap:6px;padding:11px 2px;margin-bottom:-1px}
 .wd-connectors .source-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dsw-alias-label-secondary)}
 .wd-connectors .source-tabs button:hover{color:var(--dsw-alias-label-primary)}
@@ -142,7 +157,8 @@ export const connectorCss = `${dialogCss}
 @keyframes wd-connector-spin{to{transform:rotate(360deg)}}
 /* 开关槽位：启停期间原地显示加载态，保持开关所在位置不跳动。 */
 .wd-connectors .switch-loading{flex:none;display:grid;place-items:center;width:34px;height:34px}
-.wd-connectors .auth-reason{overflow:hidden;margin:8px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}
+.wd-connectors .auth-reason{display:block;overflow:hidden;margin:8px 0 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
+.wd-connectors .card p.auth-reason{color:var(--dsw-alias-label-tertiary);white-space:normal;text-overflow:unset}
 .wd-connectors .market-foot{display:flex;justify-content:center;padding:22px 0 6px;color:var(--dsw-alias-label-tertiary);font-size:12px}
 /* 列表/卡片区：覆盖层只罩这一块，顶部页签与筛选保持可点。 */
 .wd-connectors .panel-content{position:relative;min-height:120px}
@@ -294,4 +310,108 @@ export const connectorCss = `${dialogCss}
 
 }
 ${controlsCss}
+`;
+
+/** MCP 上架申请弹窗与「我的申请」台账样式：沿用技能上架弹窗结构，类名改为 connector-listing-dialog。 */
+export const connectorsListingCss = `
+@layer workdsh-business {
+
+.connector-listing-dialog *{box-sizing:border-box}
+.connector-listing-dialog:focus-visible{outline:none}
+.connector-listing-dialog .wd-dialog-close{top:16px;right:16px;width:32px;height:32px;min-height:0;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .wd-dialog-close span{font-size:25px;line-height:1}
+.connector-listing-dialog .wd-dialog-close:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.connector-listing-dialog .listing-header{flex:none;padding:24px 64px 16px 24px}
+.connector-listing-dialog .listing-header h2{margin:0 0 4px;font-size:20px;line-height:28px;font-weight:600}
+.connector-listing-dialog .listing-header p{margin:0;font-size:13px;color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .listing-content{flex:1 1 auto;min-height:0;overflow:auto;display:grid;gap:16px;padding:0 24px 24px;scrollbar-width:thin;scrollbar-color:var(--dsw-alias-border-l2) transparent}
+.connector-listing-dialog .listing-section{padding:16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2)}
+.connector-listing-dialog .listing-section h3{display:flex;align-items:center;gap:8px;margin:0 0 16px;font-size:14px;font-weight:600}
+.connector-listing-dialog .listing-section h3 i{width:3px;height:14px;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.connector-listing-dialog .listing-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.connector-listing-dialog .listing-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.connector-listing-dialog .listing-field>span{font-size:13px;color:var(--dsw-alias-label-secondary)}
+.connector-listing-dialog .listing-field em{font-style:normal;color:var(--dsw-alias-state-error-primary)}
+.connector-listing-dialog .listing-field small{font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .listing-field-wide{grid-column:1/-1}
+.connector-listing-dialog .listing-textarea{min-height:84px;resize:vertical}
+.connector-listing-dialog .listing-counter{align-self:flex-end}
+.connector-listing-dialog .listing-icon-field{display:flex;gap:14px;align-items:flex-start;margin-bottom:16px}
+.connector-listing-dialog .listing-icon{display:grid;place-items:center;width:64px;height:64px;flex:none;overflow:hidden;border:1px dashed var(--dsw-alias-border-l2);border-radius:50%;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-brand-text);font-size:22px;font-weight:700}
+.connector-listing-dialog .listing-icon img{width:100%;height:100%;object-fit:cover}
+.connector-listing-dialog .listing-icon-actions{display:flex;flex-direction:column;gap:6px;min-width:0}
+.connector-listing-dialog .listing-icon-buttons{display:flex;gap:8px}
+.connector-listing-dialog .listing-icon-actions small{font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+/* 业务场景多选：绝对定位浮层，打开时不顶开下方字段。 */
+.connector-listing-dialog .scene-select{position:relative;z-index:1}
+.connector-listing-dialog .scene-select:has(.scene-panel){z-index:40}
+.connector-listing-dialog .scene-trigger{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);text-align:left}
+.connector-listing-dialog .scene-trigger span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.connector-listing-dialog .scene-trigger .placeholder{color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .scene-trigger svg{flex:none;color:var(--dsw-alias-label-tertiary);transition:transform .12s ease}
+.connector-listing-dialog .scene-trigger.open svg{transform:rotate(180deg)}
+.connector-listing-dialog .scene-panel{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:1;max-height:min(280px,40vh);overflow:auto;padding:8px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);box-shadow:0 10px 28px color-mix(in srgb,var(--dsw-alias-label-primary) 14%,transparent)}
+.connector-listing-dialog .scene-row{display:flex;align-items:center;gap:6px;min-height:32px}
+.connector-listing-dialog .scene-expand{display:grid;place-items:center;width:20px;height:20px;min-height:0;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .scene-expand.placeholder{visibility:hidden}
+.connector-listing-dialog .scene-expand svg{transition:transform .12s ease}
+.connector-listing-dialog .scene-expand.open svg{transform:rotate(90deg)}
+.connector-listing-dialog .scene-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px}
+.connector-listing-dialog .scene-label input{width:15px;height:15px;min-height:0;padding:0;margin:0}
+.connector-listing-dialog .scene-option{display:flex;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;text-align:left;cursor:pointer}
+.connector-listing-dialog .scene-option:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.connector-listing-dialog .scene-option.selected{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-text);font-weight:600}
+.connector-listing-dialog .scene-group{margin:6px 0 2px;padding:0 8px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.connector-listing-dialog .scene-group:first-child{margin-top:0}
+.connector-listing-dialog .visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+/* 提交错误固定在内容区与按钮之间，不随表单滚动消失。 */
+.connector-listing-dialog .listing-error-banner{flex:none;display:flex;align-items:flex-start;gap:10px;margin:0 24px 12px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;font-weight:500}
+.connector-listing-dialog .listing-error-banner::before{content:"!";flex:none;display:grid;place-items:center;width:18px;height:18px;margin-top:1px;border-radius:50%;background:var(--dsw-alias-state-error-primary);color:#fff;font-size:12px;font-weight:700;line-height:1}
+.connector-listing-dialog .listing-error-banner button{margin-left:auto}
+.connector-listing-dialog .listing-footer{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:16px 24px;border-top:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.connector-listing-dialog .listing-submit{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-inverted);border-color:var(--dsw-alias-border-l2);font-weight:600}
+.connector-listing-dialog button:disabled{opacity:.5;cursor:default}
+.connector-listing-dialog .error{margin:0;color:var(--dsw-alias-state-error-primary);font-size:13px}
+.connector-listing-dialog .error button{margin-left:10px}
+.connector-listing-dialog .muted{color:var(--dsw-alias-label-tertiary);font-size:13px}
+.wd-connectors .status-badge{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.wd-connectors .status-badge.pending{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent);color:var(--dsw-alias-state-warn-primary)}
+.wd-connectors .status-badge.success{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 16%,transparent);color:var(--dsw-alias-state-success-primary)}
+.wd-connectors .status-badge.error{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary)}
+.wd-connectors .status-badge.neutral{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+/* 申请卡：纵向铺满，底部状态栏与操作区左右固定对齐，与技能「我的申请」一致。 */
+.wd-connectors .application-card{display:flex;flex-direction:column;min-height:168px}
+.wd-connectors .application-card .application-desc{flex:1;margin:8px 0 0;min-height:44px;max-height:44px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:22px}
+.wd-connectors .application-card .application-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:12px;min-height:40px}
+.wd-connectors .application-card .application-meta{display:flex;align-items:center;gap:10px;min-width:0;flex:1;margin:0;flex-wrap:nowrap}
+.wd-connectors .application-card .application-meta .status-badge{flex:none;min-width:3.5em;justify-content:center}
+.wd-connectors .application-card .application-version{flex:none;min-width:5.5em;color:var(--dsw-alias-label-tertiary);font-size:11px;white-space:nowrap}
+.wd-connectors .application-card .application-time{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-size:11px}
+.wd-connectors .application-card .application-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;margin:0;min-height:32px;min-width:72px}
+.wd-connectors .application-card .application-actions-spacer{display:inline-block;width:72px;height:32px}
+.wd-connectors .application-card .withdraw,.wd-connectors .application-card .relist,.wd-connectors .application-card .install{flex:none;min-height:32px;height:32px;padding:0 12px;font-size:12px}
+.wd-connectors .notice{color:var(--dsw-alias-state-success-primary)}
+@media(max-width:640px){.wd-dialog.connector-listing-dialog{width:calc(100vw - 24px);max-height:calc(100dvh - 24px)}.connector-listing-dialog .listing-header{padding:20px 60px 14px 20px}.connector-listing-dialog .listing-content{padding:0 20px 20px}.connector-listing-dialog .listing-footer{padding:14px 20px}.connector-listing-dialog .listing-grid{grid-template-columns:1fr}}
+
+}
+${controlsCss}
+.wd-dialog.connector-listing-dialog{width:min(760px,calc(100vw - 40px));height:auto;max-height:calc(100dvh - 48px);padding:0;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-layer-1);font:14px/22px "PingFang SC","Microsoft YaHei",sans-serif}
+.connector-listing-dialog :is(select,textarea){width:100%;min-height:36px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l4);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;box-shadow:none}
+.connector-listing-dialog :is(select,textarea):focus-visible{border-color:var(--dsw-alias-state-business-primary);outline:none}
+.connector-listing-dialog .wd-form-input{display:flex;align-items:center;width:100%;height:36px;min-height:36px;padding:0 10px;border:1px solid var(--dsw-alias-border-l4);border-radius:12px;background:var(--dsw-alias-bg-layer-1);box-shadow:none}
+.connector-listing-dialog .wd-form-input:focus-within{border-color:var(--dsw-alias-state-business-primary)}
+.connector-listing-dialog .wd-form-input input{flex:1;width:auto;min-width:0;height:100%;min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;outline:none;font:inherit;color:var(--dsw-alias-label-primary)}
+.connector-listing-dialog .listing-tags{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;min-height:36px;padding:4px 8px;border:1px solid var(--dsw-alias-border-l4);border-radius:12px;background:var(--dsw-alias-bg-layer-1);cursor:text}
+.connector-listing-dialog .listing-tags:focus-within{border-color:var(--dsw-alias-state-business-primary)}
+.connector-listing-dialog .listing-tags .wd-form-input{flex:1 1 160px;width:auto;min-width:160px;height:26px;min-height:26px;padding:0 4px;border:0;border-radius:0;background:transparent}
+.connector-listing-dialog .listing-tag{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:4px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:20px}
+.connector-listing-dialog .listing-tag button{width:16px;height:16px;min-height:0;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:1}
+.connector-listing-dialog .listing-radio-group{display:flex;align-items:center;gap:20px;min-height:36px}
+.connector-listing-dialog .listing-radio{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+.connector-listing-dialog .listing-radio input{width:15px;height:15px;min-width:0;min-height:0;margin:0;padding:0;border:0;background:transparent}
+.connector-listing-dialog .header-kv-list{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.connector-listing-dialog .header-kv-row{display:flex;align-items:center;gap:8px}
+.connector-listing-dialog .header-kv-row .wd-form-input{flex:1;min-width:0}
+.connector-listing-dialog .header-kv-row .header-remove{flex:none;min-height:32px;height:32px;padding:0 10px;font-size:12px}
+.connector-listing-dialog .header-add{align-self:stretch;min-height:36px;border-style:dashed}
 `;

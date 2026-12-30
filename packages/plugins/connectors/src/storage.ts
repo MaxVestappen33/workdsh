@@ -26,6 +26,11 @@ export const connectorDefinitionSchema = z.object({
     source: z.enum(['market', 'builtin', 'local']),
     installedAt: z.string().min(1),
     version: z.string().max(64).optional(),
+    owner: z.object({
+      organizationId: z.string().min(1),
+      ownerPrincipalId: z.string().min(1),
+      scope: z.literal('personal'),
+    }).optional(),
     // 定义摘要（serverName/transport/command/args/url/title 的稳定 sha256）。
     // 连接器没有文件清单；旧记录没有该字段时视为「无法校验」，不假装校验过。
     digest: z.string().max(128).optional(),

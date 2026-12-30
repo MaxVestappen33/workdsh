@@ -37,6 +37,22 @@ export interface ServerConfig {
   syncIntervalSeconds: number
   /** MCP 市场：列表接口路径。 */
   mcpMarketListPath: string
+  /** MCP 上架申请：我的申请列表接口路径（与技能 queryMyListingSkillList 对称）。 */
+  mcpListingListPath: string
+  /** MCP 上架申请：提交接口路径（创建草稿并提交审批）。 */
+  mcpListingSubmitPath: string
+  /** MCP 上架申请：撤回待审批单。 */
+  mcpListingWithdrawPath: string
+  /** MCP 上架申请：对已有档案再次提交审批。 */
+  mcpListingRelistPath: string
+  /** MCP 上架申请：删除草稿 / 已驳回 / 已下架档案。 */
+  mcpListingDeletePath: string
+  /** MCP 上架申请：下架已上架档案。 */
+  mcpListingOfflinePath: string
+  /** 资产授权申请：提交接口路径。 */
+  assetApplyPath: string
+  /** 资产授权申请：按资产撤回待审批单。 */
+  assetWithdrawApplyPath: string
   /** 市场业务场景字典：MCP 与技能市场共用（后台已合并为同一个接口）。 */
   bizSceneListPath: string
   /** 技能市场：已授权技能列表接口路径。 */
@@ -47,6 +63,14 @@ export interface ServerConfig {
   skillListingSubmitPath: string
   /** 技能上架申请：我的申请列表接口路径。 */
   skillListingListPath: string
+  /** 技能上架申请：撤回待审批单。 */
+  skillListingWithdrawPath: string
+  /** 技能上架申请：对已有档案再次提交审批。 */
+  skillListingRelistPath: string
+  /** 技能上架申请：删除草稿 / 已驳回 / 已下架档案。 */
+  skillListingDeletePath: string
+  /** 技能上架申请：下架已上架档案。 */
+  skillListingOfflinePath: string
   /** 技能上架申请：来源节点列表接口路径。 */
   skillListingNodePath: string
   /** 技能上架申请：业务场景树接口路径。 */
@@ -73,6 +97,18 @@ export interface ServerConfig {
   expertListingWithdrawAgentPath: string
   /** 专家上架申请：撤回（专家团）接口路径。 */
   expertListingWithdrawTeamPath: string
+  /** 专家上架申请：再次申请（个人专家）接口路径。 */
+  expertListingRelistAgentPath: string
+  /** 专家上架申请：再次申请（专家团）接口路径。 */
+  expertListingRelistTeamPath: string
+  /** 专家上架申请：删除档案（个人专家）接口路径。 */
+  expertListingDeleteAgentPath: string
+  /** 专家上架申请：删除档案（专家团）接口路径。 */
+  expertListingDeleteTeamPath: string
+  /** 专家上架申请：下架（个人专家）接口路径。 */
+  expertListingOfflineAgentPath: string
+  /** 专家上架申请：下架（专家团）接口路径。 */
+  expertListingOfflineTeamPath: string
   /** 用户反馈：新增接口路径（提交分类与详情）。 */
   feedbackAddPath: string
   /** 授权提示词列表接口路径（会话输入框「提示词」入口）。 */
@@ -174,6 +210,18 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     pointsUsagePath: '//higress/consumer/myUsage',
     /** 市场接口都在 desktop-client 命名空间；安装不再从后台取连接配置（连接字段全部来自市场列表）。 */
     mcpMarketListPath: '/desktop-client/mcptool/queryAuthorizedMcpToolList',
+    /** MCP 上架申请台账：桌面端「我的连接器 → 我申请的」；与技能 queryMyListingSkillList 对称。 */
+    mcpListingListPath: '/desktop-client/mcptool/queryMyListingMcpToolList',
+    /** MCP 上架申请提交：桌面弹窗直提，创建草稿后立即进入审批。 */
+    mcpListingSubmitPath: '/desktop-client/mcptool/listingRequest',
+    /** MCP 上架申请撤回：撤回待审批单。 */
+    mcpListingWithdrawPath: '/desktop-client/mcptool/withdrawListingRequest',
+    mcpListingRelistPath: '/desktop-client/mcptool/submitListing',
+    mcpListingDeletePath: '/desktop-client/mcptool/delete',
+    mcpListingOfflinePath: '/desktop-client/mcptool/offline',
+    /** 资产授权申请 / 撤回：桌面弹窗直提，不走管理端菜单权限。 */
+    assetApplyPath: '/desktop-client/asset/apply',
+    assetWithdrawApplyPath: '/desktop-client/asset/withdrawApply',
     /** 业务场景字典：MCP 市场与技能市场共用这一个接口（后台已合并 queryMcpToolBizSceneList / querySkillBizSceneList）。 */
     bizSceneListPath: '/desktop-client/queryBizSceneList',
     /** 技能市场的查询接口与 MCP 市场同属 desktop-client 命名空间。 */
@@ -183,6 +231,10 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     /** 技能上架申请与表单字典：同属 desktop-client 命名空间，上传接口免签。 */
     skillListingSubmitPath: '/desktop-client/skill/listingRequest',
     skillListingListPath: '/desktop-client/skill/queryMyListingSkillList',
+    skillListingWithdrawPath: '/desktop-client/skill/withdrawListingRequest',
+    skillListingRelistPath: '/desktop-client/skill/submitListing',
+    skillListingDeletePath: '/desktop-client/skill/delete',
+    skillListingOfflinePath: '/desktop-client/skill/offline',
     skillListingNodePath: '/desktop-client/queryAiNodeList',
     skillListingScenePath: '/desktop-client/queryAiBizSceneList',
     skillDictPath: '/desktop-client/getDictItems',
@@ -198,6 +250,12 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     expertListingSubmitTeamPath: '/desktop-client/expertgroup/listingRequest',
     expertListingWithdrawAgentPath: '/desktop-client/expert/withdrawListingRequest',
     expertListingWithdrawTeamPath: '/desktop-client/expertgroup/withdrawListingRequest',
+    expertListingRelistAgentPath: '/desktop-client/expert/submitListing',
+    expertListingRelistTeamPath: '/desktop-client/expertgroup/submitListing',
+    expertListingDeleteAgentPath: '/desktop-client/expert/delete',
+    expertListingDeleteTeamPath: '/desktop-client/expertgroup/delete',
+    expertListingOfflineAgentPath: '/desktop-client/expert/offline',
+    expertListingOfflineTeamPath: '/desktop-client/expertgroup/offline',
     /** 用户反馈新增接口：官方反馈弹窗提交的分类与详情经宿主转发到这里。 */
     feedbackAddPath: '/desktop-client/feedback/add',
     /** 授权提示词列表：会话输入框的「提示词」入口按 keyword / pageNo / pageSize 查询。 */
@@ -240,15 +298,19 @@ type PartialAppConfig = {
 /** 所有相对接口路径字段：统一要求以单个 `/` 开头，避免协议相对地址或外站路径。 */
 export const SERVER_PATH_FIELDS = [
   'loginPath', 'logoutPath', 'mePath', 'pointsUsagePath',
-  'mcpMarketListPath', 'bizSceneListPath',
+  'mcpMarketListPath', 'mcpListingListPath', 'mcpListingSubmitPath', 'mcpListingWithdrawPath', 'mcpListingRelistPath', 'mcpListingDeletePath', 'mcpListingOfflinePath', 'bizSceneListPath',
+  'assetApplyPath', 'assetWithdrawApplyPath',
   'skillMarketListPath', 'assetOperationReportPath',
-  'skillListingSubmitPath', 'skillListingListPath', 'skillListingNodePath', 'skillListingScenePath',
+  'skillListingSubmitPath', 'skillListingListPath', 'skillListingWithdrawPath', 'skillListingRelistPath', 'skillListingDeletePath', 'skillListingOfflinePath', 'skillListingNodePath', 'skillListingScenePath',
   'skillDictPath', 'skillUploadPath',
   'modelMarketListPath',
   'expertMarketAgentListPath', 'expertMarketTeamListPath',
   'expertMyListingAgentPath', 'expertMyListingTeamPath',
   'expertListingSubmitAgentPath', 'expertListingSubmitTeamPath',
   'expertListingWithdrawAgentPath', 'expertListingWithdrawTeamPath',
+  'expertListingRelistAgentPath', 'expertListingRelistTeamPath',
+  'expertListingDeleteAgentPath', 'expertListingDeleteTeamPath',
+  'expertListingOfflineAgentPath', 'expertListingOfflineTeamPath',
   'feedbackAddPath',
   'promptListPath',
   'latestVersionPath',

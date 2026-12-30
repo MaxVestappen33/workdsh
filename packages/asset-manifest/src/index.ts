@@ -45,6 +45,13 @@ export interface AssetManifestSignature {
   readonly signature: string;
 }
 
+/** 本机自建归属：与专家 ResourceOwner 同口径，用于「我的创建」按登录人过滤。 */
+export interface AssetManifestOwner {
+  readonly organizationId: string;
+  readonly ownerPrincipalId: string;
+  readonly scope: 'personal';
+}
+
 export interface AssetManifest {
   /** 2 = 当前结构；1 = 旧结构（只读兼容，按无签名处理）。 */
   readonly schema: 1 | 2;
@@ -56,6 +63,11 @@ export interface AssetManifest {
   readonly assetId?: string;
   readonly installedAt: string;
   readonly version?: string;
+  /**
+   * 创建人：仅 local 自建写入；市场 / 内置不写。
+   * 缺省表示历史无归属记录，「我的创建」按未认领处理（不展示给当前登录人）。
+   */
+  readonly owner?: AssetManifestOwner;
   readonly files: readonly AssetManifestFile[];
   /** 文件清单摘要，见 assetManifestDigest。 */
   readonly digest: string;
@@ -70,6 +82,7 @@ export interface AssetManifestInput {
   readonly assetId?: string;
   readonly installedAt?: string;
   readonly version?: string;
+  readonly owner?: AssetManifestOwner;
   readonly signature?: AssetManifestSignature;
 }
 
@@ -179,6 +192,20 @@ export async function writeAssetFileManifest(file: string, input: AssetManifestI
   return manifest;
 }
 
+function ownerOf(value: unknown): AssetManifestOwner | undefined | null {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.organizationId !== 'string' || !row.organizationId.trim()) return null;
+  if (typeof row.ownerPrincipalId !== 'string' || !row.ownerPrincipalId.trim()) return null;
+  if (row.scope !== 'personal') return null;
+  return {
+    organizationId: row.organizationId.trim(),
+    ownerPrincipalId: row.ownerPrincipalId.trim(),
+    scope: 'personal',
+  };
+}
+
 function buildManifest(files: readonly AssetManifestFile[], input: AssetManifestInput): AssetManifest {
   return {
     schema: ASSET_MANIFEST_SCHEMA,
@@ -188,6 +215,7 @@ function buildManifest(files: readonly AssetManifestFile[], input: AssetManifest
     ...(input.assetId ? { assetId: input.assetId } : {}),
     installedAt: input.installedAt ?? new Date().toISOString(),
     ...(input.version ? { version: input.version } : {}),
+    ...(input.owner ? { owner: input.owner } : {}),
     files,
     digest: assetManifestDigest(files),
     ...(input.signature ? { signature: input.signature } : {}),
@@ -224,12 +252,15 @@ function parseAssetManifest(value: unknown): AssetManifest | undefined {
   }
   const signature = schema === ASSET_MANIFEST_SCHEMA ? parseAssetManifestSignature(row.signature) : undefined;
   if (signature === null) return undefined;
+  const owner = ownerOf(row.owner);
+  if (owner === null) return undefined;
   return {
     schema,
     assetType, name: row.name, source,
     ...(row.assetId ? { assetId: row.assetId } : {}),
     installedAt: row.installedAt,
     ...(row.version ? { version: row.version } : {}),
+    ...(owner ? { owner } : {}),
     files,
     digest: row.digest,
     ...(signature ? { signature } : {}),

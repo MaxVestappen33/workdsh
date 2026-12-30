@@ -10,17 +10,25 @@ import { Service } from '@deepseek-ai/cordis';
 import type { Context } from '@deepseek-ai/cordis';
 import type {
   SkillListingItem, SkillListingOptions, SkillListingPage, SkillListingQuery, SkillListingRequest,
-  SkillListingUpload, SkillNodeOption, SkillOption, SkillSceneNode,
+  SkillListingUpload, SkillNodeOption, SkillOption, SkillRelistRequest, SkillSceneNode,
 } from '../shared.js';
 
 /** 后台接口路径缺省值：与 Desktop 随包 workdsh-app.json 的 server 段保持一致。 */
 const DEFAULT_LISTING_PATHS: SkillListingPaths = {
   submit: '/desktop-client/skill/listingRequest',
   list: '/desktop-client/skill/queryMyListingSkillList',
+  withdraw: '/desktop-client/skill/withdrawListingRequest',
+  relist: '/desktop-client/skill/submitListing',
+  delete: '/desktop-client/skill/delete',
+  offline: '/desktop-client/skill/offline',
   nodes: '/desktop-client/queryAiNodeList',
   scenes: '/desktop-client/queryAiBizSceneList',
+  /** 与 MCP 市场列表同源：已上架连接器，供「关联 MCP」多选。 */
+  mcps: '/desktop-client/mcptool/queryAuthorizedMcpToolList',
   dict: '/desktop-client/getDictItems',
   upload: '/desktop-client/upload',
+  assetApply: '/desktop-client/asset/apply',
+  assetWithdraw: '/desktop-client/asset/withdrawApply',
   ssoParams: '/sys/generateCasLoginParams',
 };
 
@@ -44,11 +52,25 @@ const NODE_TYPE_ORDER = ['self', 'up', 'peer', 'down'] as const;
 export interface SkillListingPaths {
   readonly submit: string;
   readonly list: string;
+  /** 撤回待审批上架申请。 */
+  readonly withdraw: string;
+  /** 对已有技能档案再次提交上架申请。 */
+  readonly relist: string;
+  /** 删除草稿 / 已驳回 / 已下架技能档案。 */
+  readonly delete: string;
+  /** 下架已上架技能。 */
+  readonly offline: string;
   readonly nodes: string;
   readonly scenes: string;
+  /** 已上架 MCP 列表：表单「关联 MCP」选项。 */
+  readonly mcps: string;
   /** 通用字典前缀，实际请求为 `${dict}/${dictCode}`。 */
   readonly dict: string;
   readonly upload: string;
+  /** 资产授权申请提交。 */
+  readonly assetApply: string;
+  /** 资产授权申请撤回（按 assetType + assetId）。 */
+  readonly assetWithdraw: string;
   /** 生成后台管理系统单点登录加密参数。 */
   readonly ssoParams: string;
 }
@@ -94,6 +116,18 @@ export interface SkillListing {
   submit(input: SkillListingRequest, signal?: AbortSignal): Promise<string>;
   /** 单文件上传（图标等）：返回后台文件地址与文件信息。 */
   upload(fileName: string, bytes: Uint8Array, signal?: AbortSignal): Promise<SkillListingUpload>;
+  /** 资产授权申请：桌面弹窗直提。 */
+  applyAsset(input: { readonly assetType: string; readonly assetId: string; readonly reason: string }, signal?: AbortSignal): Promise<string>;
+  /** 撤回资产授权申请：按资产定位当前用户待审批单。 */
+  withdrawAsset(input: { readonly assetType: string; readonly assetId: string }, signal?: AbortSignal): Promise<string>;
+  /** 撤回待审批上架申请：按技能资产 id；成功后资产退回草稿。 */
+  withdrawListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string>;
+  /** 再次申请上架：草稿 / 已驳回 / 已下架可重新提交。 */
+  relist(input: SkillRelistRequest, signal?: AbortSignal): Promise<string>;
+  /** 删除技能档案：仅草稿 / 已驳回 / 已下架。 */
+  deleteListing(input: { readonly id: string }, signal?: AbortSignal): Promise<string>;
+  /** 下架已上架技能：下架后可删除 / 编辑 / 再次上传。 */
+  offlineListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string>;
   /** 后台管理系统单点地址；绑定缺失或参数生成失败时退回纯地址并标记 degraded。 */
   adminSsoTarget(menuId: string, bizParams: Readonly<Record<string, string>>, signal?: AbortSignal): Promise<AdminSsoTarget>;
 }
@@ -109,6 +143,27 @@ declare module '@deepseek-ai/cordis' { interface Context { workdshSkillListing: 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+/**
+ * 成功提示：后台常把雪花 id / UUID 放在 result；只有可读文案才展示，否则用兜底句。
+ * 优先取 `message`，再取纯字符串 / `result`。
+ */
+const statusMessageOf = (value: unknown, fallback: string): string => {
+  const box = record(value);
+  const candidates = [text(box?.message), typeof value === 'string' ? text(value) : text(box?.result)];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (/^\d{10,}$/u.test(candidate)) continue;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(candidate)) continue;
+    return candidate;
+  }
+  return fallback;
+};
+/** 审批状态：后台多为字符串字典值，偶发数字时也归一成字符串便于前端按 status===4 判定驳回。 */
+const statusCode = (value: unknown): string => {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(Math.trunc(value));
+  return '';
+};
 const count = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 /** 图标只接受 http(s) 地址；其它取值一律视为没有图标，由界面回退名称首字。 */
 const iconOf = (value: unknown): string | undefined => {
@@ -135,10 +190,17 @@ const pathOf = (value: unknown, label: string): string => {
 const pathsOf = (value: SkillListingPaths): SkillListingPaths => ({
   submit: pathOf(value?.submit, '提交'),
   list: pathOf(value?.list, '列表'),
+  withdraw: pathOf(value?.withdraw, '撤回申请'),
+  relist: pathOf(value?.relist, '再次申请'),
+  delete: pathOf(value?.delete, '删除档案'),
+  offline: pathOf(value?.offline, '下架'),
   nodes: pathOf(value?.nodes, '来源节点'),
   scenes: pathOf(value?.scenes, '业务场景'),
+  mcps: pathOf(value?.mcps, '关联 MCP'),
   dict: pathOf(value?.dict, '字典'),
   upload: pathOf(value?.upload, '上传'),
+  assetApply: pathOf(value?.assetApply, '授权申请'),
+  assetWithdraw: pathOf(value?.assetWithdraw, '授权撤回'),
   ssoParams: pathOf(value?.ssoParams, '单点参数'),
 });
 
@@ -164,6 +226,8 @@ const listingError = (error: unknown): Error => {
   if (code === 'backend/address-invalid' || code === 'backend/path-invalid' || code === 'backend/unavailable')
     return new SkillListingRequestError('skill/listing-unavailable', '当前环境未接入技能上架申请服务。');
   if (error instanceof SkillListingRequestError) return error;
+  // 透传未知错误原文（与 Web createMessage.error(e.message) 同口径），避免界面只剩「请重试」。
+  if (message) return new SkillListingRequestError('skill/listing-rejected', message);
   return new SkillListingRequestError('skill/listing-unavailable', '无法连接技能上架申请服务，请检查网络后重试。');
 };
 
@@ -238,6 +302,8 @@ const itemOf = (value: unknown): SkillListingItem | undefined => {
     : [];
   const files = Array.isArray(row.fjxxList) ? row.fjxxList.flatMap(entry => { const file = fileOf(entry); return file ? [file] : []; }) : [];
   const tags = splitList(row.customTag);
+  const builtinRaw = text(row.isNzzc);
+  const builtin = builtinRaw === '1' ? true : builtinRaw === '0' ? false : undefined;
   return {
     id,
     title,
@@ -248,16 +314,34 @@ const itemOf = (value: unknown): SkillListingItem | undefined => {
     ...(text(row.color) ? { color: text(row.color) } : {}),
     scenes: splitList(row.bizScene),
     sceneLabels,
+    ...(builtin === undefined ? {} : { builtin }),
     ...(text(row.skillType) ? { skillType: text(row.skillType) } : {}),
     ...(text(row.skillType_dictText) ? { skillTypeText: text(row.skillType_dictText) } : {}),
     tags,
-    status: text(row.status) ?? '',
+    status: statusCode(row.status),
     ...(text(row.status_dictText) ? { statusText: text(row.status_dictText) } : {}),
     ...(text(row.listingReason) ? { reason: text(row.listingReason) } : {}),
     ...(text(row.sourceNode) ? { sourceNode: text(row.sourceNode) } : {}),
     ...(text(row.sourceNode_dictText) ? { sourceNodeText: text(row.sourceNode_dictText) } : {}),
     ...(text(row.createTime) ? { createdAt: text(row.createTime) } : {}),
-    ...(text(row.comments) ? { comments: text(row.comments) } : {}),
+    // 审批意见：优先最近一次上架申请的 listingComment；兼容 comments / rejectReason 等别名。
+    // 展示侧仅在 status=已驳回 时作为「驳回原因」露出。
+    ...(() => {
+      const candidates: unknown[] = [
+        row.listingComment, row.listing_comment, row.comments, row.rejectReason, row.reject_reason,
+        row.rejectMsg, row.auditComment, row.bpmComment, row.statusRemark, row.opinion, row.checkComment,
+      ];
+      if (statusCode(row.status) === '4') candidates.push(row.remark, row.remarks);
+      for (const candidate of candidates) {
+        const box = record(candidate);
+        const value = text(candidate) ?? text(box?.message) ?? text(box?.text) ?? text(box?.comment) ?? text(box?.opinion);
+        if (!value) continue;
+        if (/^\d{10,}$/u.test(value)) continue;
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value)) continue;
+        return { comments: value };
+      }
+      return {};
+    })(),
     files,
   };
 };
@@ -273,10 +357,17 @@ export class SkillListingService extends Service implements SkillListing {
     this.paths = pathsOf({
       submit: paths.submit?.trim() || DEFAULT_LISTING_PATHS.submit,
       list: paths.list?.trim() || DEFAULT_LISTING_PATHS.list,
+      withdraw: paths.withdraw?.trim() || DEFAULT_LISTING_PATHS.withdraw,
+      relist: paths.relist?.trim() || DEFAULT_LISTING_PATHS.relist,
+      delete: paths.delete?.trim() || DEFAULT_LISTING_PATHS.delete,
+      offline: paths.offline?.trim() || DEFAULT_LISTING_PATHS.offline,
       nodes: paths.nodes?.trim() || DEFAULT_LISTING_PATHS.nodes,
       scenes: paths.scenes?.trim() || DEFAULT_LISTING_PATHS.scenes,
+      mcps: paths.mcps?.trim() || DEFAULT_LISTING_PATHS.mcps,
       dict: paths.dict?.trim() || DEFAULT_LISTING_PATHS.dict,
       upload: paths.upload?.trim() || DEFAULT_LISTING_PATHS.upload,
+      assetApply: paths.assetApply?.trim() || DEFAULT_LISTING_PATHS.assetApply,
+      assetWithdraw: paths.assetWithdraw?.trim() || DEFAULT_LISTING_PATHS.assetWithdraw,
       ssoParams: paths.ssoParams?.trim() || DEFAULT_LISTING_PATHS.ssoParams,
     });
     this.adminSsoUrl = typeof options.ssoUrl === 'string' && /^https?:\/\//u.test(options.ssoUrl.trim())
@@ -300,14 +391,18 @@ export class SkillListingService extends Service implements SkillListing {
   }
 
   async options(signal?: AbortSignal): Promise<SkillListingOptions> {
-    const [skillTypes, statuses, publicItems, nodes, scenes] = await Promise.all([
+    const mcpQuery = new URLSearchParams({ pageNo: '1', pageSize: '500', _t: String(Date.now()) });
+    // MCP 列表失败不阻断表单字典：关联 MCP 为可选项。
+    const [skillTypes, statuses, publicItems, nodes, scenes, mcpPage] = await Promise.all([
       this.dict(SKILL_TYPE_DICT, signal),
       this.dict(STATUS_DICT, signal),
       this.dict(PUBLIC_DICT, signal),
       this.request('GET', this.paths.nodes, undefined, undefined, signal),
       this.request('GET', this.paths.scenes, undefined, undefined, signal),
+      this.request('GET', this.paths.mcps, mcpQuery, undefined, signal).catch(() => undefined),
     ]);
     const order = new Map<string, number>(NODE_TYPE_ORDER.map((type, index): [string, number] => [type, index]));
+    const mcpRecords = record(mcpPage)?.records;
     return {
       skillTypes: skillTypes.flatMap(entry => { const option = optionOf(entry); return option ? [option] : []; }),
       // 草稿不在审批流里，下拉与徽标都不展示。
@@ -322,6 +417,12 @@ export class SkillListingService extends Service implements SkillListing {
         .sort((left, right) => (order.get(left.node.nodeType) ?? NODE_TYPE_ORDER.length) - (order.get(right.node.nodeType) ?? NODE_TYPE_ORDER.length) || left.index - right.index)
         .map(item => item.node),
       scenes: sceneTreeOf(scenes),
+      mcps: (Array.isArray(mcpRecords) ? mcpRecords : []).flatMap(entry => {
+        const row = record(entry);
+        const value = text(row?.id);
+        const label = text(row?.name) ?? text(row?.serviceId) ?? value;
+        return value && label ? [{ value, label }] : [];
+      }),
     };
   }
 
@@ -334,6 +435,8 @@ export class SkillListingService extends Service implements SkillListing {
     });
     const keyword = text(input.keyword); if (keyword) query.set('keyword', keyword);
     const status = text(input.status); if (status) query.set('status', status);
+    const scene = text(input.scene); if (scene) query.set('bizScene', scene);
+    if (input.builtin !== undefined) query.set('isNzzc', input.builtin ? '1' : '0');
     const result = record(await this.request('GET', this.paths.list, query, undefined, signal));
     if (!result || !Array.isArray(result.records))
       throw new SkillListingRequestError('skill/listing-response-invalid', '我的申请列表返回的数据无法识别，请稍后重试。');
@@ -343,15 +446,74 @@ export class SkillListingService extends Service implements SkillListing {
     return { items, total, page: current };
   }
 
+  async applyAsset(input: { readonly assetType: string; readonly assetId: string; readonly reason: string }, signal?: AbortSignal): Promise<string> {
+    const assetType = text(input.assetType);
+    const assetId = text(input.assetId);
+    const reason = text(input.reason);
+    if (!assetType || !assetId) throw new SkillListingRequestError('skill/listing-invalid-request', '资产类型与编号不能为空。');
+    if (!reason) throw new SkillListingRequestError('skill/listing-invalid-request', '请填写申请说明。');
+    const result = await this.request('POST', this.paths.assetApply, undefined, { assetType, assetId, reason }, signal);
+    return statusMessageOf(result, '授权申请已提交。');
+  }
+
+  async withdrawAsset(input: { readonly assetType: string; readonly assetId: string }, signal?: AbortSignal): Promise<string> {
+    const assetType = text(input.assetType);
+    const assetId = text(input.assetId);
+    if (!assetType || !assetId) throw new SkillListingRequestError('skill/listing-invalid-request', '资产类型与编号不能为空。');
+    const result = await this.request('POST', this.paths.assetWithdraw, undefined, { assetType, assetId }, signal);
+    return statusMessageOf(result, '授权申请已撤回。');
+  }
+
+  async withdrawListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string> {
+    const id = text(input.id);
+    if (!id) throw new SkillListingRequestError('skill/listing-invalid-request', '撤回申请缺少技能编号。');
+    const reason = text(input.reason);
+    const result = await this.request('POST', this.paths.withdraw, undefined, {
+      id,
+      ...(reason ? { reason } : {}),
+    }, signal);
+    return statusMessageOf(result, '申请已撤回，技能已退回草稿。');
+  }
+
+  async relist(input: SkillRelistRequest, signal?: AbortSignal): Promise<string> {
+    const id = text(input.id);
+    const reason = text(input.reason);
+    if (!id) throw new SkillListingRequestError('skill/listing-invalid-request', '再次申请缺少技能编号。');
+    if (!reason) throw new SkillListingRequestError('skill/listing-invalid-request', '请填写上架说明。');
+    if (reason.length > 200) throw new SkillListingRequestError('skill/listing-invalid-request', '上架说明不得超过 200 字。');
+    const result = await this.request('POST', this.paths.relist, undefined, { id, reason }, signal);
+    return statusMessageOf(result, '上架申请已提交，等待管理员审批。');
+  }
+
+  async deleteListing(input: { readonly id: string }, signal?: AbortSignal): Promise<string> {
+    const id = text(input.id);
+    if (!id) throw new SkillListingRequestError('skill/listing-invalid-request', '删除缺少技能编号。');
+    const result = await this.request('POST', this.paths.delete, undefined, { id }, signal);
+    return statusMessageOf(result, '技能档案已删除。');
+  }
+
+  async offlineListing(input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal): Promise<string> {
+    const id = text(input.id);
+    if (!id) throw new SkillListingRequestError('skill/listing-invalid-request', '下架缺少技能编号。');
+    const reason = text(input.reason);
+    const result = await this.request('POST', this.paths.offline, undefined, {
+      id,
+      ...(reason ? { reason } : {}),
+    }, signal);
+    return statusMessageOf(result, '技能已下架。');
+  }
+
   async submit(input: SkillListingRequest, signal?: AbortSignal): Promise<string> {
     const skillName = text(input.skillName);
     const skillNameEn = text(input.skillNameEn);
     if (!skillName || !skillNameEn) throw new SkillListingRequestError('skill/listing-invalid-request', '技能名称与英文名称不能为空。');
+    const listingId = text(input.id);
     const manager = this.ctx.workdshSkills;
     // 提交前再次复核暂存指纹：文件被替换或过期时直接失败，不把不一致的包送进审批流。
     const staged = await manager.imports.read(input.stagedId);
     const upload = await this.upload(staged.fileName, staged.bytes, signal);
     const body = {
+      ...(listingId ? { id: listingId } : {}),
       skillName,
       skillNameEn,
       skillVersion: text(input.skillVersion) ?? '',
@@ -360,6 +522,7 @@ export class SkillListingService extends Service implements SkillListing {
       sourceNode: text(input.sourceNode) ?? '',
       skillDescr: input.skillDescr,
       customTag: input.customTag,
+      mcpIds: input.mcpIds,
       reason: input.reason,
       isPublic: text(input.isPublic) ?? '',
       ...(text(input.icon) ? { icon: text(input.icon) } : {}),
@@ -368,7 +531,7 @@ export class SkillListingService extends Service implements SkillListing {
     const result = await this.request('POST', this.paths.submit, undefined, body, signal);
     // 申请已进审批流：暂存清理失败不影响提交结果，交给下次预检时的过期回收。
     await manager.imports.discard(input.stagedId).catch(() => {});
-    return text(result) ?? (text(record(result)?.message) ?? '技能上架申请已提交。');
+    return statusMessageOf(result, '技能上架申请已提交。');
   }
 
   async upload(fileName: string, bytes: Uint8Array, signal?: AbortSignal): Promise<SkillListingUpload> {

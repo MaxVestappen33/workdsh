@@ -1,16 +1,19 @@
 import { applyStatusTone, Button, CardSkeleton, cardSkeletonCss, formatTagVersion, Input, QueryOverlay, queryOverlayCss, Textarea, TongyunTagSingle, tongyunTagSingleCss } from 'workdsh-ui';
-import { Icon, Modal, Select, TongyunConfirmModal, type IconName } from 'workdsh-ui';
+import { Icon, Modal, TongyunConfirmModal, type IconName } from 'workdsh-ui';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { SkillApplyStatus, SkillDependencyPlan, SkillMarketAuthorized, SkillMarketDocument, SkillMarketInstallResult, SkillMarketItem, SkillScene } from '../market.js';
 import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillDependencyImpact, SkillListingItem, SkillListingOptions, TrashedSkillSummary } from '../shared.js';
 import type { SkillTaskKind } from './drafts.js';
-import { SKILL_AUTH_SSO, type SkillManagementClient } from './management.js';
+import type { SkillManagementClient } from './management.js';
 import { CategoryBar } from './components/CategoryBar.js';
+import { AssetApplyModal, type AssetApplyMode } from './AssetApplyModal.js';
 import { SkillListingModal } from './SkillListingModal.js';
+import { SkillOfflineModal } from './SkillOfflineModal.js';
+import { SkillRelistModal } from './SkillRelistModal.js';
 import { appendSkillListingList, emptySkillListingList, startSkillListingList, SKILL_LISTING_PAGE_SIZE, type SkillListingListState } from './listing-list.js';
-import { appendSkillMarketList, emptySkillMarketList, marketItemsByInstall, skillMarketQuery, skillMarketSceneText, SKILL_MARKET_PAGE_SIZE, startSkillMarketList, type SkillMarketFilter, type SkillMarketListState } from './market-list.js';
+import { appendSkillMarketList, emptySkillMarketList, marketItemsByInstall, skillMarketQuery, skillMarketSceneText, skillSceneCodes, SKILL_MARKET_PAGE_SIZE, startSkillMarketList, type SkillMarketFilter, type SkillMarketListState } from './market-list.js';
 import { skillsActionsCss, skillsCss, skillsListingCss, skillsMarketCss } from './styles.js';
 import { SkillDependencyDialog, skillDependencyDialogCss } from './SkillDependencyDialog.js';
 
@@ -55,29 +58,40 @@ const BATCH_UI_ENABLED = false;
 const MARKET_FILL_MAX_PAGES = 10;
 
 function icon(kind: string) { return <Icon name={kind as IconName} />; }
-function messageOf(cause: unknown): string { return cause instanceof Error ? cause.message : '技能操作失败，请重试。'; }
+function messageOf(cause: unknown): string {
+  if (cause instanceof Error && cause.message.trim()) return cause.message.trim();
+  if (cause !== null && typeof cause === 'object' && 'message' in cause && typeof (cause as { message: unknown }).message === 'string') {
+    const message = (cause as { message: string }).message.trim();
+    if (message) return message;
+  }
+  return '技能操作失败，请重试。';
+}
 /** 安装状态过滤下可见条目是否还不满一页：为真时需要继续向后补拉，直到凑满或后台到底。 */
 function needsFill(items: readonly SkillMarketItem[], install?: 'installed' | 'uninstalled'): boolean {
   return install !== undefined && marketItemsByInstall(items, install).length < SKILL_MARKET_PAGE_SIZE;
 }
-/**
- * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
- * Web 预览被拦截时退回当前页跳转。
- */
-function openAdminSso(url: string): void {
-  const popup = window.open(url, '_blank', 'noopener');
-  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
-}
 /** 附件大小展示：与导入预检里的口径一致。 */
 function sizeOf(bytes: number): string { return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`; }
-/** 审批状态徽标配色：按文案关键词归类，后台新增或改名状态时不会丢配色。 */
-function statusToneOf(text: string): string {
-  if (/驳回|拒绝|不通过/u.test(text)) return 'error';
-  if (/通过/u.test(text)) return 'success';
-  if (/撤销|撤回|取消/u.test(text)) return 'neutral';
-  if (/审批|审核/u.test(text)) return 'pending';
-  return 'neutral';
+  /** 审批状态标签色：映射到 TongyunTagSingle，与我的技能卡片状态标签同口径。 */
+function statusToneOf(text: string): 'gray' | 'cyan' | 'green' | 'blue' | 'red' {
+  if (/驳回|拒绝|不通过/u.test(text)) return 'red';
+  if (/通过|已上架/u.test(text)) return 'green';
+  if (/草稿/u.test(text)) return 'gray';
+  if (/撤销|撤回|取消|下架/u.test(text)) return 'gray';
+  if (/审批|审核|待/u.test(text)) return 'blue';
+  return 'gray';
 }
+/** 资产状态码兜底文案：字典未加载或草稿被下拉剔除时仍能显示可读状态。 */
+const LISTING_STATUS_LABEL: Record<string, string> = {
+  1: '草稿', 2: '待审批', 3: '已上架', 4: '已驳回', 5: '已下架',
+};
+/** 资产申请审批状态筛选选项：与 Web「资产申请」页签同口径。 */
+const ASSET_APPLY_STATUS_OPTIONS = [
+  { value: '', label: '全部' },
+  { value: 'pending', label: '待审批' },
+  { value: 'approved', label: '已通过' },
+  { value: 'rejected', label: '已驳回' },
+] as const;
 /**
  * 授权到期提示：只在条目带结束时间且已经过期时展示；未过期不新增噪音。
  * 时间无法解析时按已过期处理（与闸门 fail-closed 口径一致）。
@@ -109,8 +123,14 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  /** 页签：本地技能＝本机发现结果，技能市场＝后台已授权技能，我的申请＝上架审批记录。 */
-  const [tab, setTab] = useState<'local' | 'market' | 'applications'>('local');
+  /**
+   * 一级页签：我的技能＝全部本机；我的创建＝当前账号上架档案（create_by）；我的申请＝上架+资产授权合计；技能市场＝后台目录。
+   * 「我的申请」内二级：上架申请 / 资产申请。
+   */
+  const [tab, setTab] = useState<'mine' | 'created' | 'applications' | 'market'>('mine');
+  const [applyKind, setApplyKind] = useState<'listing' | 'asset'>('listing');
+  /** 资产申请审批状态筛选：与 Web「资产申请」页签同口径；空串＝全部。 */
+  const [assetApplyStatus, setAssetApplyStatus] = useState('');
   const [query, setQuery] = useState('');
   /** 已选业务场景（多选，数组顺序即用户选择顺序）；空数组等价于「全部」。 */
   const [scenes, setScenes] = useState<readonly string[]>([]);
@@ -189,6 +209,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [ssoBusy, setSsoBusy] = useState(false);
   /** 绑定不可用时待确认打开的单点地址，非空即弹出提醒。 */
   const [ssoPromptUrl, setSsoPromptUrl] = useState<string>();
+  /** 授权申请弹窗占用。 */
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authTarget, setAuthTarget] = useState<{ readonly id: string; readonly title: string; readonly mode: AssetApplyMode }>();
   const [listingOpen, setListingOpen] = useState(false);
   // 上架申请：表单字典（技能类型 / 审批状态 / 来源节点 / 业务场景树）与我的申请列表。
   const [listingOptions, setListingOptions] = useState<SkillListingOptions>();
@@ -201,8 +225,22 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   const [applicationMoreError, setApplicationMoreError] = useState('');
   /** 审批状态筛选：空串表示全部；选项来自 ai_status 字典（已剔除草稿）。 */
   const [applicationStatus, setApplicationStatus] = useState('');
-  /** 打开详情的申请单 id：列表刷新后仍按 id 定位。 */
+  /** 审批状态筛选浮层：与上架表单 scene-select 同口径。 */
+  const [statusFilterOpen, setStatusFilterOpen] = useState(false);
+  /** 打开详情的技能资产 id：列表刷新后仍按 id 定位。 */
   const [applicationId, setApplicationId] = useState<string>();
+  /** 我的申请：撤回 / 删除 / 下架二次确认目标。 */
+  const [pendingWithdraw, setPendingWithdraw] = useState<SkillListingItem>();
+  const [pendingDelete, setPendingDelete] = useState<SkillListingItem>();
+  const [pendingOffline, setPendingOffline] = useState<SkillListingItem>();
+  /** 我的申请：再次上架弹窗目标。 */
+  const [relistTarget, setRelistTarget] = useState<SkillListingItem>();
+  /** 编辑回显：从「我的申请」卡片带入已有上架档案。 */
+  const [listingSeed, setListingSeed] = useState<SkillListingItem>();
+  /** 本机自建「申请上架」：自动打包回显，与「我的申请」编辑种子互斥。 */
+  const [listingLocalSeed, setListingLocalSeed] = useState<ManagedSkillSummary>();
+  const [listingActionBusy, setListingActionBusy] = useState(false);
+  const [listingActionError, setListingActionError] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selectedNames, setSelectedNames] = useState<readonly string[]>([]);
   const [confirmBatchUninstall, setConfirmBatchUninstall] = useState(false);
@@ -229,8 +267,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     finally { if (!silent) setBusy(false); }
   }, [management]);
   useEffect(() => { void refresh(); }, [refresh]);
-  // 切回「本地技能」时静默重拉：用户可能刚在文件夹里手加/删除技能，列表要直接体现。
-  useEffect(() => { if (tab === 'local') void refresh(true); }, [tab, refresh]);
+  // 切回「我的技能 / 我的创建」时静默重拉：用户可能刚在文件夹里手加/删除技能，列表要直接体现。
+  useEffect(() => { if (tab === 'mine' || tab === 'created') void refresh(true); }, [tab, refresh]);
   /**
    * 用户经常通过「打开文件夹」在外部改技能文件：回到应用窗口时重拉一次本地列表，
    * 让「文件已被修改 / 已缺失」这类状态立即显示在卡片上，而不是等到调用时才被拒绝。
@@ -291,7 +329,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     return () => { active = false; };
   }, [management, loadMarket]);
   useEffect(() => {
-    if (!marketOn && (tab === 'market' || tab === 'applications')) setTab('local');
+    if (!marketOn && (tab === 'market' || tab === 'applications' || tab === 'created')) setTab('mine');
   }, [marketOn, tab]);
 
   /** 表单字典：技能类型 / 审批状态 / 来源节点 / 业务场景树。后台不可用时保持空，入口照常展示但表单会提示。 */
@@ -305,10 +343,15 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   useEffect(() => { void loadListingOptions(); }, [loadListingOptions]);
 
   /**
-   * 我的申请首屏与筛选变化：关键词与审批状态都交给服务端，一律从第 1 页重新取。
+   * 我的创建 / 我的申请首屏与筛选变化：关键词、审批状态、是否内置、业务场景都交给服务端，一律从第 1 页重新取。
    * 页签上的数字跟着当前查询条件走（服务端返回的 total）。
    */
-  const loadApplications = useCallback(async (next: { keyword: string; status: string }) => {
+  const loadApplications = useCallback(async (next: {
+    keyword: string;
+    status: string;
+    builtin?: boolean;
+    scenes?: readonly string[];
+  }) => {
     const generation = ++applicationGenerationRef.current;
     setApplicationBusy(true);
     setApplicationError('');
@@ -316,11 +359,16 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setApplicationMore(false);
     try {
       const keyword = next.keyword.trim();
+      const dictionary = dictionaryRef.current.length ? dictionaryRef.current : await management.marketCategories();
+      if (!dictionaryRef.current.length) { dictionaryRef.current = dictionary; setMarketDict(dictionary); }
+      const sceneCodes = skillSceneCodes(next.scenes ?? [], dictionary);
       const listed = await management.listingList({
         page: 1,
         pageSize: SKILL_LISTING_PAGE_SIZE,
         ...(next.status ? { status: next.status } : {}),
         ...(keyword ? { keyword } : {}),
+        ...(sceneCodes.length ? { scene: sceneCodes.join(',') } : {}),
+        ...(next.builtin === undefined ? {} : { builtin: next.builtin }),
       });
       if (applicationGenerationRef.current !== generation) return;
       setApplications(startSkillListingList(listed));
@@ -361,7 +409,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       if (!marketOn) return;
       if (tab === 'market') {
         void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
-      } else if (tab === 'applications') {
+      } else if (tab === 'applications' && applyKind === 'listing') {
         void loadApplications({ keyword: query, status: applicationStatus });
       }
     };
@@ -375,7 +423,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onReturn);
     };
-  }, [tab, marketOn, loadMarket, loadAuthorized, loadApplications, scenes, query, builtinFilter, installFilter, showClientBuiltin, authFilter, applyFilter, applicationStatus]);
+  }, [tab, applyKind, marketOn, loadMarket, loadAuthorized, loadApplications, scenes, query, builtinFilter, installFilter, showClientBuiltin, authFilter, applyFilter, applicationStatus]);
 
   /**
    * 刷新：只重取当前页签真正展示的数据，避免一次点击同时打本地索引、市场页与快照校验。
@@ -393,7 +441,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       await refresh();
       if (!marketOn) return;
       if (tab === 'market') await loadMarket(filter);
-      else if (tab === 'applications') await loadApplications({ keyword: query, status: applicationStatus });
+      else if (tab === 'applications' && applyKind === 'listing') await loadApplications({ keyword: query, status: applicationStatus });
+      else if (tab === 'created') await loadApplications({ keyword: query, status: '', builtin: builtinFilter, scenes });
       // 用户主动刷新时绕过索引缓存：后台刚改过的内置属性要立刻生效。
       else await loadAuthorized(true);
     })().finally(() => { reloadingRef.current = undefined; });
@@ -422,7 +471,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       if (generationRef.current === generation) setMarketMore(false);
     }
   };
-  /** 我的申请加载更多：与市场同款滚动加载。 */
+  /** 我的创建 / 我的申请加载更多：与市场同款滚动加载，筛选条件与首屏一致。 */
   const loadMoreApplications = async () => {
     if (applicationBusy || applicationMore || !applications.hasMore) return;
     const generation = applicationGenerationRef.current;
@@ -430,11 +479,15 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setApplicationMoreError('');
     try {
       const keyword = query.trim();
+      const status = tab === 'created' ? '' : applicationStatus;
+      const sceneCodes = skillSceneCodes(activeScenes, dictionaryRef.current);
       const listed = await management.listingList({
         page: applications.page + 1,
         pageSize: SKILL_LISTING_PAGE_SIZE,
-        ...(applicationStatus ? { status: applicationStatus } : {}),
+        ...(status ? { status } : {}),
         ...(keyword ? { keyword } : {}),
+        ...(sceneCodes.length ? { scene: sceneCodes.join(',') } : {}),
+        ...(builtinFilter === undefined ? {} : { builtin: builtinFilter }),
       });
       if (applicationGenerationRef.current !== generation) return;
       setApplications(current => appendSkillListingList(current, listed));
@@ -462,20 +515,29 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     try { await startSkillTrial(name); }
     catch (cause) { setTrialErrors(current => ({ ...current, [name]: messageOf(cause) })); setCreating(false); }
   };
-  /** 上架申请：跳转后台管理系统；绑定不可用时先提示，再打开纯登录地址。 */
-  const openListingAdmin = async () => {
-    if (ssoBusy) return;
-    setSsoBusy(true); setError('');
-    try {
-      const target = await management.adminSso();
-      if (target.degraded) {
-        // 绑定不可用时不阻断跳转：弹窗提醒后由用户确认继续打开后台登录页。
-        setSsoPromptUrl(target.url);
-      } else {
-        openAdminSso(target.url);
-      }
-    } catch (cause) { setError(messageOf(cause)); }
-    finally { setSsoBusy(false); }
+  /** 上架申请：只开本机表单弹窗；后台不可用时提示，不再跳转管理系统。 */
+  const openListingApply = (seed?: SkillListingItem) => {
+    setError('');
+    if (!marketOn) {
+      setNotice('当前未接入业务后台，无法提交上架申请。');
+      return;
+    }
+    setListingLocalSeed(undefined);
+    setListingSeed(seed);
+    if (!listingOptions && !listingOptionsBusy) void loadListingOptions();
+    setListingOpen(true);
+  };
+  /** 本机自建卡片「申请上架」：带上技能，弹窗自动打包回显英文名与技能包。 */
+  const openListingFromLocal = (skill: ManagedSkillSummary) => {
+    setError('');
+    if (!marketOn) {
+      setNotice('当前未接入业务后台，无法提交上架申请。');
+      return;
+    }
+    setListingSeed(undefined);
+    setListingLocalSeed(skill);
+    if (!listingOptions && !listingOptionsBusy) void loadListingOptions();
+    setListingOpen(true);
   };
   const setEnabled = async (skill: ManagedSkillSummary, enabled: boolean) => {
     setError('');
@@ -683,37 +745,160 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     }
     catch (cause) { setError(messageOf(cause)); }
   };
-  /**
-   * 授权申请 / 取消申请：与上架申请共用单点登录通道，菜单与业务参数集中在 SKILL_AUTH_SSO。
-   * 后台地址尚未接入时只提示未配置，不发请求。
-   */
-  const openAuthSso = async (action: 'apply' | 'cancel', entry: { readonly id: string }) => {
-    if (ssoBusy) return;
-    setSsoBusy(true); setError(''); setNotice('');
-    try {
-      const target = SKILL_AUTH_SSO[action];
-      if (!target.menuId) { setNotice('授权申请跳转地址待配置，请联系管理员。'); return; }
-      const result = await management.adminSsoFor(target.menuId, { ...target.bizParams, assetId: entry.id });
-      // 申请状态要等用户在后台操作完才变化：记一个标记，回到本页时补拉一次。
-      pendingAuthRefresh.current = true;
-      if (result.degraded) setSsoPromptUrl(result.url);
-      else openAdminSso(result.url);
-    } catch (cause) { setError(messageOf(cause)); }
-    finally { setSsoBusy(false); }
+  /** 待审批上架申请可撤销（与专家台账 / 资产 status=2 同口径）。 */
+  const listingWithdrawable = (item: SkillListingItem) => String(item.status ?? '') === '2';
+  /** 已驳回：卡片 / 详情 / 编辑弹窗仅在此状态展示「驳回原因」。 */
+  const listingRejected = (item: SkillListingItem) =>
+    String(item.status ?? '') === '4' || /驳回|拒绝|不通过/u.test(item.statusText ?? '');
+  /** 草稿 / 已驳回 / 已下架可再次申请、删除、编辑 / 再次上传。 */
+  const listingRelistable = (item: SkillListingItem) => ['1', '4', '5'].includes(String(item.status ?? ''));
+  const listingDeletable = listingRelistable;
+  const listingEditable = listingRelistable;
+  /** 审批通过已上架：可在「我的申请」直接安装到本机「我的技能」。 */
+  const listingInstallable = (item: SkillListingItem) => String(item.status ?? '') === '3';
+  const listingInstalledLocally = (item: SkillListingItem) =>
+    skills.some(skill => skill.name === item.slug)
+    || market.items.some(entry => entry.id === item.id && entry.installed === true);
+  /** 已上架且本机未安装时可下架；已装需先卸载（对齐市场装卸）。 */
+  const listingOfflinable = (item: SkillListingItem) => listingInstallable(item) && !listingInstalledLocally(item);
+  /** 把申请台账条目转成市场安装入参：优先复用已加载的市场条目（含 mcpIds）。 */
+  const marketEntryFromListing = (item: SkillListingItem): SkillMarketItem => {
+    const fromMarket = market.items.find(entry => entry.id === item.id);
+    if (fromMarket) return fromMarket;
+    const local = skills.find(skill => skill.name === item.slug);
+    return {
+      id: item.id,
+      title: item.title,
+      slug: item.slug,
+      description: item.description,
+      ...(item.version ? { version: item.version } : {}),
+      scenes: item.scenes,
+      sceneLabels: item.sceneLabels,
+      ...(item.icon ? { icon: item.icon } : {}),
+      ...(item.color ? { color: item.color } : {}),
+      mcpIds: [],
+      authorized: true,
+      applyStatus: 'none',
+      ...(local ? { installed: true, installedName: local.name } : { installed: false }),
+    };
   };
-  const switchTab = (next: 'local' | 'market' | 'applications') => {
+  /** 资产授权通过：把授权索引转成市场安装入参。 */
+  const marketEntryFromAuthorized = (item: SkillMarketAuthorized): SkillMarketItem => {
+    const fromMarket = market.items.find(entry => entry.id === item.id);
+    if (fromMarket) return fromMarket;
+    const local = skills.find(skill => skill.name === item.slug);
+    return {
+      id: item.id,
+      title: item.title,
+      slug: item.slug,
+      description: '',
+      scenes: [],
+      sceneLabels: item.sceneLabels ?? [],
+      ...(item.icon ? { icon: item.icon } : {}),
+      mcpIds: [],
+      authorized: true,
+      applyStatus: item.applyStatus ?? 'approved',
+      ...(item.builtin === undefined ? {} : { builtin: item.builtin }),
+      ...(item.clientBuiltin === undefined ? {} : { clientBuiltin: item.clientBuiltin }),
+      ...(local ? { installed: true, installedName: local.name } : { installed: false }),
+    };
+  };
+  const confirmWithdrawListing = async () => {
+    if (!pendingWithdraw || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.withdrawListing({ id: pendingWithdraw.id });
+      setPendingWithdraw(undefined);
+      setApplicationId(current => current === pendingWithdraw.id ? undefined : current);
+      setNotice(message?.trim() || '申请已撤回，技能已退回草稿，可再次申请上架。');
+      void loadApplications({ keyword: query, status: applicationStatus });
+    } catch (cause) { setListingActionError(messageOf(cause)); }
+    finally { setListingActionBusy(false); }
+  };
+  const confirmDeleteListing = async () => {
+    if (!pendingDelete || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.deleteListing({ id: pendingDelete.id });
+      setPendingDelete(undefined);
+      setApplicationId(current => current === pendingDelete.id ? undefined : current);
+      setNotice(message?.trim() || '技能档案已删除。');
+      void loadApplications({ keyword: query, status: applicationStatus });
+    } catch (cause) { setListingActionError(messageOf(cause)); }
+    finally { setListingActionBusy(false); }
+  };
+  const submitRelist = async (reason: string) => {
+    if (!relistTarget || listingActionBusy) return;
+    setListingActionBusy(true); setListingActionError(''); setError(''); setNotice('');
+    try {
+      const message = await management.relistListing({ id: relistTarget.id, reason });
+      setRelistTarget(undefined);
+      setNotice(message?.trim() || '上架申请已提交，等待管理员审批。');
+      void loadApplications({ keyword: query, status: applicationStatus });
+    } catch (cause) { setListingActionError(messageOf(cause)); }
+    finally { setListingActionBusy(false); }
+  };
+  const confirmOfflineListing = async (reason: string) => {
+    if (!pendingOffline || listingActionBusy) return;
+    setListingActionBusy(true); setError(''); setNotice(''); setListingActionError('');
+    try {
+      const message = await management.offlineListing({ id: pendingOffline.id, reason });
+      setPendingOffline(undefined);
+      setApplicationId(current => current === pendingOffline.id ? undefined : current);
+      setNotice(message?.trim() || '技能已下架，可删除、编辑或再次上传。');
+      void loadApplications({ keyword: query, status: applicationStatus });
+    } catch (cause) { setListingActionError(messageOf(cause)); }
+    finally { setListingActionBusy(false); }
+  };
+  /** 授权申请 / 取消申请：桌面弹窗直提。 */
+  const openAuthApply = (mode: AssetApplyMode, entry: { readonly id: string; readonly title?: string }) => {
+    setError(''); setNotice(''); setAuthError('');
+    setAuthTarget({ id: entry.id, title: entry.title?.trim() || entry.id, mode });
+  };
+  const submitAuthApply = async (reason: string) => {
+    if (!authTarget || authBusy) return;
+    setAuthBusy(true); setAuthError('');
+    try {
+      if (authTarget.mode === 'apply') await management.applyAsset({ assetId: authTarget.id, reason });
+      else await management.withdrawAsset({ assetId: authTarget.id });
+      setAuthTarget(undefined);
+      setNotice(authTarget.mode === 'apply' ? '授权申请已提交。' : '授权申请已撤回。');
+      pendingAuthRefresh.current = true;
+      void loadAuthorized(true);
+      if (tab === 'market') void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+    } catch (cause) { setAuthError(messageOf(cause)); }
+    finally { setAuthBusy(false); }
+  };
+  const switchTab = (next: 'mine' | 'created' | 'applications' | 'market') => {
     window.clearTimeout(queryTimerRef.current);
     setBatchMode(false);
     setSelectedNames([]);
+    setStatusFilterOpen(false);
     // 提示属于上一个页签的操作结果，切页签时一并清掉，否则出错信息会跟到另一个页签上。
     setError('');
     setNotice('');
     // 用户主动点页签：每次进入都按当前筛选重新取数，但保留已选业务场景/内置筛选/关键词。
     setTab(next);
     if (next === 'market' && marketOn) void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
-    if (next === 'applications' && marketOn) void loadApplications({ keyword: query, status: applicationStatus });
-    // 本地页签的业务场景/内置属性/申请状态都来自授权索引：切回来时强制重取，不走 60s 缓存。
-    if (next === 'local' && marketOn) void loadAuthorized(true);
+    if (next === 'mine' && marketOn) void loadAuthorized(true);
+    // 「我的创建」只拉 create_by 档案；顺带刷新授权索引，供「我的申请」页签合计用。
+    if (next === 'created' && marketOn) {
+      void loadAuthorized(true);
+      void loadApplications({ keyword: query, status: '', builtin: builtinFilter, scenes });
+    }
+    if (next === 'applications' && marketOn) {
+      void loadAuthorized(true);
+      if (applyKind === 'listing') void loadApplications({ keyword: query, status: applicationStatus });
+    }
+  };
+  const switchApplyKind = (next: 'listing' | 'asset') => {
+    window.clearTimeout(queryTimerRef.current);
+    setError('');
+    setNotice('');
+    setStatusFilterOpen(false);
+    setApplyKind(next);
+    if (next === 'listing' && marketOn) void loadApplications({ keyword: query, status: applicationStatus });
+    if (next === 'asset' && marketOn) void loadAuthorized(true);
   };
   /**
    * 查看客户端内置技能：本地页签直接按本地结论过滤；市场页签关闭时把 excludeClientBuiltin
@@ -733,8 +918,12 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     const value = next.length ? next[next.length - 1] === BUILTIN_YES : undefined;
     setBuiltinFilter(value);
     window.clearTimeout(queryTimerRef.current);
-    if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+    if (!marketOn) return;
+    if (tab === 'market') {
+      void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+      return;
+    }
+    if (tab === 'created') void loadApplications({ keyword: query, status: '', builtin: value, scenes: activeScenes });
   };
   /**
    * 安装状态：本机判定，只改客户端过滤条件。其它服务端条件不变，因此不重新请求后台，
@@ -771,30 +960,37 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     setScenes(next);
     // 业务场景是明确的一次点击，立即取数；同时作废还在等待中的关键词请求，避免重复请求。
     window.clearTimeout(queryTimerRef.current);
-    if (tab !== 'market' || !marketOn) return;
-    void loadMarket({ scenes: next, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+    if (!marketOn) return;
+    if (tab === 'market') {
+      void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+      return;
+    }
+    if (tab === 'created') void loadApplications({ keyword: query, status: '', builtin: value, scenes: activeScenes });
   };
   const changeQuery = (next: string) => {
     setQuery(next);
-    // 本地页签的关键词是即时本地过滤；市场与我的申请的关键词交给服务端，等输入停顿后再发一次请求。
-    if (tab === 'local' || (!marketOn && tab !== 'applications')) return;
+    // 「我的技能 / 资产申请」关键词即时本地过滤；「我的创建」上架档案与市场 /「上架申请」交给服务端。
+    if (tab === 'mine' || (tab === 'applications' && applyKind === 'asset')) return;
+    if (!marketOn) return;
     window.clearTimeout(queryTimerRef.current);
     queryTimerRef.current = window.setTimeout(() => {
-      if (tab === 'market') void loadMarket({ scenes: activeScenes, keyword: next, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
-      else if (tab === 'applications') void loadApplications({ keyword: next, status: applicationStatus });
+        void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+      } else if (tab === 'applications' && applyKind === 'listing') {
     }, MARKET_QUERY_DEBOUNCE_MS);
   };
   /** 审批状态是明确的一次点击，立即取数，并让页签数字跟着新的查询条件更新。 */
   const changeApplicationStatus = (next: string) => {
     setApplicationStatus(next);
+    setStatusFilterOpen(false);
     setNotice('');
     setError('');
     window.clearTimeout(queryTimerRef.current);
     void loadApplications({ keyword: query, status: next });
   };
-  /** 提交申请成功后：回到「我的申请」全量第一页，确保刚提交的记录可见。 */
+  /** 提交申请成功后：回到「我的申请 → 上架申请」全量第一页，确保刚提交的记录可见。 */
   const focusApplications = () => {
     setTab('applications');
+    setApplyKind('listing');
     setQuery('');
     setScenes([]);
     setBuiltinFilter(undefined);
@@ -943,22 +1139,35 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   // 技能列表只在用户主动操作时取数：进入页面、点击页签、点刷新、改筛选/检索、安装或卸载之后。
   // 窗口焦点、visibilitychange 等隐式信号不触发任何查询。
 
+  /**
+   * 尚未进入上架台账的本机自建：可直接点「申请上架」。
+   * 已上架/已装市场的账号作品改由上架台账（applications）表达，避免被 assetId 滤空。
+   */
+  const isListingCandidate = (skill: ManagedSkillSummary): boolean =>
+    skill.manageable && !skill.assetId && skill.clientBuiltin !== true && skill.ownedByMe !== false;
+  const listingCandidates = skills.filter(isListingCandidate);
   const normalizedQuery = query.trim().toLowerCase();
   const matchesLocalFilter = (skill: ManagedSkillSummary): boolean => {
     const sceneLabels = scenesOf(skill);
     const text = `${skill.name} ${titleOf(skill)} ${skill.localizedDescription ?? skill.description} ${skill.whenToUse ?? ''} ${sceneLabels.join(' ')}`;
     return text.toLowerCase().includes(normalizedQuery) && (!activeScenes.length || sceneLabels.some(label => activeScenes.includes(label)));
   };
-  /** 本地技能不再分组：开关关闭时隐藏客户端内置技能，开启后与非客户端内置技能一起平铺展示。 */
+  /** 本地技能：开关关闭时隐藏客户端内置技能。 */
   const visibleLocal = skills.filter(skill => matchesLocalFilter(skill) && (showClientBuiltin || !clientBuiltinOf(skill)));
+  const localList = visibleLocal;
   /** 当前筛选条件下被开关隐藏的本地客户端内置技能数量：用于空状态引导。 */
   const hiddenLocalClientBuiltin = showClientBuiltin ? 0 : skills.filter(skill => clientBuiltinOf(skill) && matchesLocalFilter(skill)).length;
   /** 标题行开关旁的数量角标：随当前页签展示对应的客户端内置技能数量。 */
-  const clientBuiltinCount = tab === 'local'
+  const clientBuiltinCount = tab === 'mine'
     ? skills.filter(skill => clientBuiltinOf(skill)).length
     : tab === 'market' && authorizedReady
       ? authorized.filter(row => row.clientBuiltin === true).length
       : undefined;
+  /**
+   * 「我的创建」：只展示当前账号 create_by 的后台档案；是否内置 / 业务场景已由服务端筛选。
+   * 本机未入账自建不进此页签。
+   */
+  const createdListings = applications.items;
   const marketEntry = marketDetailId ? market.items.find(entry => entry.id === marketDetailId) : undefined;
   /**
    * 已有数据时后台静默刷新：重取列表（切页签、换筛选）不把正在展示的卡片换成空白或「读取中」，
@@ -973,29 +1182,57 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     if (applicationId && !applications.items.some(item => item.id === applicationId)) setApplicationId(undefined);
   }, [applicationId, applications]);
   const applicationStatusOptions = listingOptions?.statuses ?? [];
-  const statusTextOf = (item: SkillListingItem) => applicationStatusOptions.find(option => option.value === item.status)?.label ?? item.statusText ?? item.status;
+  const statusTextOf = (item: SkillListingItem) =>
+    applicationStatusOptions.find(option => option.value === item.status)?.label
+    ?? item.statusText
+    ?? LISTING_STATUS_LABEL[String(item.status ?? '')]
+    ?? (item.status ? `状态 ${item.status}` : '未知状态');
   const applicationVisible = !applicationError && applications.items.length > 0;
   const applicationEmpty = !applicationBusy && !applicationError && applications.items.length === 0;
   const capabilityTabs = [['experts', '专家'], ['skills', '技能'], ['connectors', '连接器']] as const;
   const capabilityKey: Record<string, string> = { experts: 'workdsh-experts', skills: 'workdsh-skills', connectors: 'workdsh-connectors' };
-  const counts = tab === 'local'
-    ? `共 ${skills.length} 个已安装技能 · 当前显示 ${visibleLocal.length} 个`
-    : tab === 'market'
-      ? `共 ${market.total} 个技能 · 当前显示 ${marketEntries.length} 个`
-      : `共 ${applications.total} 条上架申请 · 当前显示 ${applications.items.length} 条`;
-  const countsLine = <div role="status" aria-live="polite" className={error ? 'error counts' : notice ? 'notice counts' : 'muted counts'}>{(tab === 'local' ? busy : tab === 'market' ? marketBusy : applicationBusy) ? '正在读取…' : error || notice || counts}</div>;
+  /** 资产授权申请总数（不计当前筛选），供「我的申请」一级页签合计。 */
+  const assetApplyTotal = authorized.filter(row => Boolean(row.applyStatus) && row.applyStatus !== 'none').length;
+  const assetApplications = authorized.filter(row => {
+    if (!row.applyStatus || row.applyStatus === 'none') return false;
+    if (assetApplyStatus && row.applyStatus !== assetApplyStatus) return false;
+    const q = normalizedQuery;
+    if (!q) return true;
+    return `${row.title} ${row.slug}`.toLowerCase().includes(q);
+  });
+  /** 「我的申请」一级计数：上架申请 + 资产授权申请。 */
+  const myApplicationsCount = (applications.total || 0) + assetApplyTotal;
+  const localList = visibleLocal;
+  const createdTotal = createdListings.length;
+  const createdBusy = applicationBusy;
+  const mineBusy = tab === 'applications' && applyKind === 'listing'
+    ? applicationBusy
+    : tab === 'created'
+      ? createdBusy
+      : busy;
+  const counts = tab === 'mine'
+    ? `共 ${skills.length} 个本机技能 · 当前显示 ${visibleLocal.length} 个${listingCandidates.length ? ` · 其中 ${listingCandidates.length} 个可申请上架` : ''}`
+    : tab === 'created'
+      ? `共 ${applications.total || createdListings.length} 条我上架创建的 · 当前显示 ${createdTotal} 个`
+      : tab === 'applications'
+        ? (applyKind === 'listing'
+          ? `共 ${applications.total} 条上架申请 · 当前显示 ${applications.items.length} 条`
+          : `共 ${assetApplications.length} 条资产申请`)
+        : `共 ${market.total} 个技能 · 当前显示 ${marketEntries.length} 个`;
+  const countsLine = <div role="status" aria-live="polite" className={error ? 'error counts' : notice ? 'notice counts' : 'muted counts'}>{(tab === 'market' ? marketBusy : mineBusy) ? '正在读取…' : error || notice || counts}</div>;
   /**
    * 查询覆盖层：只统计当前页签的列表请求。
    * 请求一发出就显示；请求结束（成功、失败、超时）或组件卸载时随状态复位立即移除。
    */
-  const listingBusy = tab === 'local' ? busy : tab === 'market' ? marketBusy : applicationBusy;
+  const listingBusy = tab === 'market' ? marketBusy : mineBusy;
   /**
    * 首屏骨架：只有当前页签还没有任何数据且正在加载时才用；
    * 已有数据时仍用覆盖层，避免刷新把正在看的内容换成占位卡。
    */
-  const localSkeleton = tab === 'local' && busy && !skills.length;
+  const localSkeleton = tab === 'mine' && busy && !skills.length;
+  const createdSkeleton = tab === 'created' && createdBusy && !createdTotal;
   const marketSkeleton = tab === 'market' && marketBusy && !market.items.length;
-  const skeletonVisible = localSkeleton || marketSkeleton;
+  const skeletonVisible = localSkeleton || createdSkeleton || marketSkeleton;
   /** 骨架屏已经表达了加载态，不再叠加覆盖层。 */
   const overlayVisible = listingBusy && !skeletonVisible;
   const batchBar = <div className="batch-bar" role="toolbar" aria-label="批量管理技能"><span>已选择 {selectedNames.length} 项</span><Button disabled={!selectedNames.length || busy} onClick={() => void runBatch('enable')}>启用</Button><Button disabled={!selectedNames.length || busy} onClick={() => void runBatch('disable')}>停用</Button><Button tone="danger" className="danger" disabled={!selectedNames.length || busy} onClick={() => setConfirmBatchUninstall(true)}>卸载</Button></div>;
@@ -1040,8 +1277,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
           {(skill.state === 'enabled' || skill.state === 'readonly') && !blocked
             ? <button type="button" className="market-action primary" aria-label={`试用技能 ${title}`} onClick={() => void trial(skill.name)}>去试试</button>
             : null}
-          {applyCancelable && marketRef ? <button type="button" className="market-action primary" aria-label={`取消申请 ${title}`} disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketRef)}>取消申请</button> : null}
-          {applyApplicable && marketRef ? <button type="button" className="market-action primary" aria-label={`申请技能 ${title}`} disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketRef)}>申请</button> : null}
+          {applyCancelable && marketRef ? <button type="button" className="market-action primary" aria-label={`取消申请 ${title}`} disabled={authBusy} onClick={() => openAuthApply('withdraw', { id: marketRef.id, title })}>取消申请</button> : null}
+          {applyApplicable && marketRef ? <button type="button" className="market-action primary" aria-label={`申请技能 ${title}`} disabled={authBusy} onClick={() => openAuthApply('apply', { id: marketRef.id, title })}>申请</button> : null}
+          {/* 自建未上架：从「我的创建」直接发起上架申请（走本机表单，不是授权申请）。 */}
+          {isListingCandidate(skill) && marketOn ? <button type="button" className="market-action primary" aria-label={`申请上架 ${title}`} disabled={listingOptionsBusy} onClick={() => void openListingFromLocal(skill)}>申请上架</button> : null}
           {skill.manageable && !clientBuiltin ? <button type="button" className="market-action danger" aria-label={`卸载技能 ${title}`} onClick={() => void prepareUninstall(skill)}>卸载</button> : null}
         </div>
       </div>
@@ -1079,8 +1318,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
               ? <span className="plus installing" role="status" aria-label={preparing ? `正在检查 ${entry.title} 的关联依赖` : `正在安装 ${entry.title}`}><i className="spinner" /></span>
               : <button type="button" className="install" aria-label={`安装技能 ${entry.title}`} title="安装到本机" disabled={Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(entry)}>安装</button>
             : null}
-          {cancelable ? <button type="button" className="install" aria-label={`取消申请 ${entry.title}`} disabled={ssoBusy} onClick={() => void openAuthSso('cancel', entry)}>取消申请</button> : null}
-          {applicable ? <button type="button" className="install" aria-label={`申请技能 ${entry.title}`} disabled={ssoBusy} onClick={() => void openAuthSso('apply', entry)}>申请</button> : null}
+          {cancelable ? <button type="button" className="install" aria-label={`取消申请 ${entry.title}`} disabled={authBusy} onClick={() => openAuthApply('withdraw', entry)}>取消申请</button> : null}
+          {applicable ? <button type="button" className="install" aria-label={`申请技能 ${entry.title}`} disabled={authBusy} onClick={() => openAuthApply('apply', entry)}>申请</button> : null}
           {/* 危险操作固定靠右：随客户端内置的技能随安装包发布，市场侧不提供卸载入口。 */}
           {installed && entry.clientBuiltin !== true ? <button type="button" className="market-action danger" aria-label={`卸载技能 ${entry.title}`} onClick={() => void uninstallFromMarket(entry)}>卸载</button> : null}
         </div>
@@ -1089,21 +1328,51 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       {failure && !installed ? <p className="card-error" role="alert">{failure}</p> : null}
     </article>;
   };
-  /** 我的一条上架申请：撤销按钮放在卡片右下角，保留名称完整展示。 */
+  /** 我的一条上架申请：与「我的技能」本地卡同构（图标/场景/摘要 + 标签行 + market-action 操作行）。 */
   const renderApplicationCard = (item: SkillListingItem) => {
     const sceneText = item.sceneLabels.join(' · ');
     const statusText = statusTextOf(item);
-    return <article className="card application-card" key={item.id}>
+    const listed = listingInstallable(item);
+    const installed = listingInstalledLocally(item);
+    const installing = marketInstalling === item.id;
+    const preparing = marketPreparing === item.id;
+    return <article className={`card local-card${installing ? ' is-installing' : ''}`} key={item.id}>
       <div className="card-top">
-        <button className="card-open" aria-label={`查看申请 ${item.title}`} onClick={() => setApplicationId(item.id)}><SkillMark name={item.slug} title={item.title} iconUrl={item.icon} /><span className="card-title"><strong title={item.title}>{item.title}</strong><small className="slug">{item.slug}</small>{sceneText ? <small className="tag" title={sceneText}>{sceneText}</small> : null}</span></button>
+        <button className="card-open" aria-label={`查看申请 ${item.title}`} onClick={() => setApplicationId(item.id)}>
+          <SkillMark name={item.slug} title={item.title} iconUrl={item.icon} />
+          <span className="card-title">
+            <strong title={item.title}>{item.title}</strong>
+            <small className="market-slug" title={item.slug}>{item.slug}</small>
+          </span>
+        </button>
       </div>
-      <p className="muted">{item.description}</p>
-      <div className="application-meta">
-        <span className={`status-badge ${statusToneOf(statusText)}`}>{statusText}</span>
-        {item.version ? <small>版本 {item.version}</small> : null}
-        {item.createdAt ? <small>{item.createdAt}</small> : null}
+      {sceneText ? <span className="skill-scene" title={sceneText}>{sceneText}</span> : null}
+      <p className="card-summary">{item.description || '（暂无简介）'}</p>
+      {listingRejected(item) && item.comments?.trim() ? <small className="auth-reason" title={item.comments}>驳回原因：{item.comments.trim()}</small> : null}
+      <div className="market-card-foot">
+        <div className="market-card-tags">
+          {item.version ? <TongyunTagSingle>{formatTagVersion(item.version)}</TongyunTagSingle> : null}
+          {item.builtin !== undefined ? <TongyunTagSingle tone={item.builtin ? 'gray' : 'cyan'}>{item.builtin ? '内置' : '非内置'}</TongyunTagSingle> : null}
+          <TongyunTagSingle tone={statusToneOf(statusText)}>{statusText}</TongyunTagSingle>
+          {item.createdAt ? <TongyunTagSingle tone="gray" title={item.createdAt}>{item.createdAt}</TongyunTagSingle> : null}
+        </div>
+        <div className="market-card-actions">
+          {listed && !installed
+            ? installing || preparing
+              ? <span className="plus installing" role="status" aria-label={preparing ? `正在检查 ${item.title}` : `正在安装 ${item.title}`}><i className="spinner" /></span>
+              : <button type="button" className="market-action primary" aria-label={`安装技能 ${item.title}`} disabled={listingActionBusy || Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntryFromListing(item))}>安装</button>
+            : null}
+          {listed && installed
+            ? <button type="button" className="market-action danger" aria-label={`卸载技能 ${item.title}`} disabled={listingActionBusy || busy} onClick={() => void uninstallFromMarket(marketEntryFromListing(item))}>卸载</button>
+            : null}
+          {listingEditable(item) ? <button type="button" className="market-action" aria-label={`编辑 ${item.title}`} disabled={listingActionBusy || listingOptionsBusy} onClick={() => void openListingApply(item)}>编辑</button> : null}
+          {listingRelistable(item) ? <button type="button" className="market-action primary" aria-label={`再次上传 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setRelistTarget(item); }}>再次上传</button> : null}
+          {listingWithdrawable(item) ? <button type="button" className="market-action danger" aria-label={`撤销申请 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingWithdraw(item); }}>撤销申请</button> : null}
+          {listingOfflinable(item) ? <button type="button" className="market-action danger" aria-label={`下架 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingOffline(item); }}>下架</button> : null}
+          {listingDeletable(item) ? <button type="button" className="market-action danger" aria-label={`删除 ${item.title}`} disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingDelete(item); }}>删除</button> : null}
+        </div>
       </div>
-      <div className="application-actions"><Button tone="danger" className="danger withdraw" aria-label={`撤销申请 ${item.title}`} onClick={() => setNotice('撤销申请功能暂未开放。')}>撤销</Button></div>
+      {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.title}`}><i className="install-bar-fill" /></div> : null}
     </article>;
   };
   return <section className="wd-skills" data-testid="workdsh-skills">
@@ -1113,7 +1382,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       const node = event.currentTarget;
       if (node.scrollHeight - node.scrollTop - node.clientHeight >= MARKET_SCROLL_THRESHOLD) return;
       if (tab === 'market' && marketOn && !marketBusy && !marketMore && market.hasMore) void loadMoreMarket();
-      if (tab === 'applications' && marketOn && !applicationBusy && !applicationMore && applications.hasMore) void loadMoreApplications();
+      if ((tab === 'created' || (tab === 'applications' && applyKind === 'listing')) && marketOn && !applicationBusy && !applicationMore && applications.hasMore) void loadMoreApplications();
     }}>
     <header className="cap-header">
       <button className="nav-toggle" onClick={toggleNavigation} aria-label="切换导航">导航</button>
@@ -1125,14 +1394,14 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
           aria-current={active ? 'page' : undefined}
           onClick={() => { if (!active && target) openCapability(target); }}>{icon(key)}{label}</button>;
       })}
-      <Input ref={search} className="search" aria-label="搜索技能" placeholder="请输入技能名称/标识/描述" value={query} onChange={event => changeQuery(event.currentTarget.value)} />
-      <Button className="refresh" onClick={() => void reloadAll()} disabled={busy}>刷新列表</Button>
+      <Input ref={search} className="search" aria-label="搜索技能" placeholder={tab === 'applications' ? (applyKind === 'listing' ? '搜索我的上架申请' : '搜索我的资产申请') : tab === 'created' ? '搜索我创建的技能' : '请输入技能名称/标识/描述'} value={query} onChange={event => changeQuery(event.currentTarget.value)} />
+      <Button className="refresh" onClick={() => void reloadAll()} disabled={busy || applicationBusy || marketBusy}>刷新列表</Button>
       {/* 批量管理入口暂时隐藏（连接与批量接口保留，打开开关即可恢复）。 */}
       {BATCH_UI_ENABLED ? <Button className={batchMode ? 'batch-toggle active' : 'batch-toggle'} onClick={toggleBatch}>{batchMode ? '退出批量' : '批量管理'}</Button> : null}
       <Button className="trash-button" onClick={() => void openTrash()}>最近卸载</Button>
       <Button className="create-skill" disabled={creating} onClick={() => void beginSkillTask('create')}>创建技能</Button>
-      <Button variant="primary" className="add-skill" disabled={ssoBusy} onClick={() => void openListingAdmin()}>上架申请</Button>
-      {tab === 'local' ? <Button className="open-root" onClick={() => void openRootDirectory()}>打开文件夹</Button> : null}
+      <Button variant="primary" className="add-skill" disabled={listingOptionsBusy && marketOn} onClick={() => void openListingApply()}>上架申请</Button>
+      {tab === 'mine' || tab === 'created' ? <Button className="open-root" onClick={() => void openRootDirectory()}>打开文件夹</Button> : null}
     </header>
     <div className="section-head"><h1>技能管理</h1>{tab !== 'applications' ? <div className="view-option">
       <span className="view-option-label" id="show-client-builtin-label">查看客户端内置技能</span>
@@ -1140,13 +1409,53 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       <button type="button" className="switch" role="switch" aria-checked={showClientBuiltin} aria-labelledby="show-client-builtin-label" onClick={toggleShowClientBuiltin} />
     </div> : null}</div>
     <nav className="source-tabs" aria-label="技能来源">
-      <button className={tab === 'local' ? 'active' : ''} aria-current={tab === 'local' ? 'page' : undefined} onClick={() => switchTab('local')}>本地技能<i className="count" title="本机已安装技能数量">{skills.length}</i></button>
-      {marketOn ? <button className={tab === 'market' ? 'active' : ''} aria-current={tab === 'market' ? 'page' : undefined} onClick={() => switchTab('market')}>技能市场{/* 数量取后台返回的总数，首次加载完成前不显示 0 */}{marketBusy && !market.items.length ? null : <i className="count" title="技能总数">{market.total}</i>}</button> : null}
+      <button className={tab === 'mine' ? 'active' : ''} aria-current={tab === 'mine' ? 'page' : undefined} onClick={() => switchTab('mine')}>我的技能<i className="count" title="本机技能数量">{skills.length}</i></button>
+      {marketOn ? <button className={tab === 'created' ? 'active' : ''} aria-current={tab === 'created' ? 'page' : undefined} onClick={() => switchTab('created')}>我的创建<i className="count" title="当前账号上架创建的技能">{applications.total || createdTotal}</i></button> : null}
+      {marketOn ? <button className={tab === 'applications' ? 'active' : ''} aria-current={tab === 'applications' ? 'page' : undefined} onClick={() => switchTab('applications')}>我的申请{applicationBusy && !applications.items.length && !assetApplyTotal ? null : <i className="count" title="上架申请与资产授权申请合计">{myApplicationsCount}</i>}</button> : null}
+      {marketOn ? <button className={tab === 'market' ? 'active' : ''} aria-current={tab === 'market' ? 'page' : undefined} onClick={() => switchTab('market')}>技能市场{marketBusy && !market.items.length ? null : <i className="count" title="技能总数">{market.total}</i>}</button> : null}
     </nav>
-    {tab === 'applications'
-      ? <div className="listing-toolbar"><label className="listing-status-filter"><span>审批状态</span><Select aria-label="审批状态" value={applicationStatus} disabled={listingOptionsBusy} onChange={event => changeApplicationStatus(event.currentTarget.value)}><option value="">全部</option>{applicationStatusOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</Select></label>{listingOptionsError ? <span className="muted">状态字典读取失败，可按「刷新」重试。</span> : null}</div>
-      : <div className="skill-filters">
-        {/* 是否内置筛选只作用于技能市场；本地技能改为客户端内置/非客户端内置分组。 */}
+    {tab === 'applications' ? <nav className="source-tabs mine-subtabs" aria-label="申请类型">
+      <button className={applyKind === 'listing' ? 'active' : ''} aria-current={applyKind === 'listing' ? 'page' : undefined} onClick={() => switchApplyKind('listing')}>上架申请{applicationBusy && !applications.items.length ? null : <i className="count">{applications.total}</i>}</button>
+      <button className={applyKind === 'asset' ? 'active' : ''} aria-current={applyKind === 'asset' ? 'page' : undefined} onClick={() => switchApplyKind('asset')}>资产申请<i className="count">{assetApplications.length}</i></button>
+    </nav> : null}
+    {tab === 'applications' && applyKind === 'listing'
+      ? <div className="listing-toolbar">
+        <div className="listing-status-filter">
+          <span>审批状态</span>
+          <div className="scene-select">
+            <button type="button" className={`scene-trigger${statusFilterOpen ? ' open' : ''}`} aria-label="审批状态" aria-haspopup="listbox" aria-expanded={statusFilterOpen} disabled={listingOptionsBusy}
+              onClick={() => setStatusFilterOpen(value => !value)}>
+              <span>{applicationStatusOptions.find(option => option.value === applicationStatus)?.label ?? '全部'}</span>
+              <Icon name="chevron" size={14} />
+            </button>
+            {statusFilterOpen ? <div className="scene-panel" role="listbox" aria-label="审批状态">
+              <button type="button" role="option" aria-selected={!applicationStatus} className={`scene-option${!applicationStatus ? ' selected' : ''}`} onClick={() => changeApplicationStatus('')}>全部</button>
+              {applicationStatusOptions.map(option => <button type="button" role="option" aria-selected={applicationStatus === option.value} className={`scene-option${applicationStatus === option.value ? ' selected' : ''}`} key={option.value} onClick={() => changeApplicationStatus(option.value)}>{option.label}</button>)}
+            </div> : null}
+          </div>
+        </div>
+        {listingOptionsError ? <span className="muted">状态字典读取失败，可按「刷新」重试。</span> : null}
+      </div>
+      : tab === 'applications' && applyKind === 'asset'
+        ? <div className="listing-toolbar">
+          <div className="listing-status-filter">
+            <span>审批状态</span>
+            <div className="scene-select">
+              <button type="button" className={`scene-trigger${statusFilterOpen ? ' open' : ''}`} aria-label="资产申请审批状态" aria-haspopup="listbox" aria-expanded={statusFilterOpen}
+                onClick={() => setStatusFilterOpen(value => !value)}>
+                <span>{ASSET_APPLY_STATUS_OPTIONS.find(option => option.value === assetApplyStatus)?.label ?? '全部'}</span>
+                <Icon name="chevron" size={14} />
+              </button>
+              {statusFilterOpen ? <div className="scene-panel" role="listbox" aria-label="资产申请审批状态">
+                {ASSET_APPLY_STATUS_OPTIONS.map(option => <button type="button" role="option" aria-selected={assetApplyStatus === option.value} className={`scene-option${assetApplyStatus === option.value ? ' selected' : ''}`} key={option.value || 'all'} onClick={() => { setAssetApplyStatus(option.value); setStatusFilterOpen(false); }}>{option.label}</button>)}
+              </div> : null}
+            </div>
+          </div>
+        </div>
+        : <div className="skill-filters">
+        {/* 是否内置、业务场景与本机/服务端状态条件都是「胶囊栏 + 前置说明」，各自独立、可同时生效。 */}
+        <div className="filter-group builtin-filter"><span className="filter-label">是否内置：</span><CategoryBar categories={BUILTIN_OPTIONS} values={builtinFilter === undefined ? [] : [builtinFilter ? BUILTIN_YES : BUILTIN_OPTIONS[1]]} onChange={changeBuiltin} /></div>
+        {/* 三个状态条件只作用于技能市场；「我的技能 / 我的创建」页签里它们没有意义。 */}
         {tab === 'market' ? <>
           <div className="filter-group builtin-filter"><span className="filter-label">是否内置：</span><CategoryBar categories={BUILTIN_OPTIONS} values={builtinFilter === undefined ? [] : [builtinFilter ? BUILTIN_YES : BUILTIN_OPTIONS[1]]} onChange={changeBuiltin} /></div>
           {/* 三个状态条件只作用于技能市场；本地技能页签里它们没有意义。 */}
@@ -1159,21 +1468,25 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         <div className="filter-group scenes-filter"><span className="filter-label">业务场景：</span><CategoryBar categories={options} values={activeScenes} onChange={changeScene} /></div>
       </div>}
     <div className="skill-content">
-    {tab === 'local' && batchMode ? batchBar : null}
+    {tab === 'mine' && batchMode ? batchBar : null}
     {countsLine}
 
-    {tab === 'local' ? <>
-      {localSkeleton ? <div className="grid"><CardSkeleton /></div> : <>
-        {!busy && !visibleLocal.length ? <div className="empty">
-          <span className="empty-text">{hiddenLocalClientBuiltin > 0 ? '当前筛选下没有可显示的技能' : normalizedQuery || activeScenes.length ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span>
-          {hiddenLocalClientBuiltin > 0 ? <>
-            <span className="muted">还有 {hiddenLocalClientBuiltin} 个客户端内置技能已隐藏，打开右上角「查看客户端内置技能」后可查看。</span>
-            <div className="empty-action"><Button variant="primary" onClick={toggleShowClientBuiltin}>打开「查看客户端内置技能」</Button></div>
-          </> : null}
-        </div> : null}
-        {visibleLocal.length ? <div className="grid">{visibleLocal.map(renderSkillCard)}</div> : null}
-      </>}
-    </> : tab === 'market' ? <>
+  /** 本地技能：开关关闭时隐藏客户端内置技能。 */
+  const visibleLocal = skills.filter(skill => matchesLocalFilter(skill) && (showClientBuiltin || !clientBuiltinOf(skill)));
+  const localList = visibleLocal;
+  /** 当前筛选条件下被开关隐藏的本地客户端内置技能数量：用于空状态引导。 */
+  const hiddenLocalClientBuiltin = showClientBuiltin ? 0 : skills.filter(skill => clientBuiltinOf(skill) && matchesLocalFilter(skill)).length;
+  /** 标题行开关旁的数量角标：随当前页签展示对应的客户端内置技能数量。 */
+  const clientBuiltinCount = tab === 'mine'
+    ? skills.filter(skill => clientBuiltinOf(skill)).length
+    : tab === 'market' && authorizedReady
+      ? authorized.filter(row => row.clientBuiltin === true).length
+      : undefined;
+  /**
+   * 「我的创建」：只展示当前账号 create_by 的后台档案；是否内置 / 业务场景已由服务端筛选。
+   * 本机未入账自建不进此页签。
+   */
+  const createdListings = applications.items;
       {marketError ? <p className="error" role="alert">{marketError}<Button className="secondary" disabled={marketBusy} onClick={() => void loadMarket(filter)}>重试</Button></p> : null}
       {marketMoreError ? <p className="error" role="alert">{marketMoreError}<Button className="secondary" disabled={marketMore} onClick={() => void loadMoreMarket()}>重试</Button></p> : null}
       {/* 首次加载用骨架占位；已有卡片时后台静默重取，列表原地保留直到新结果替换它。 */}
@@ -1184,13 +1497,6 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         <span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length || installFilter !== undefined || authFilter !== undefined || applyFilter !== undefined ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span>
         {!showClientBuiltin ? <span className="muted">客户端内置技能已隐藏，可在右上角打开「查看客户端内置技能」查看。</span> : null}
       </div> : null}
-    </> : <>
-      {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query, status: applicationStatus })}>重试</Button></p> : null}
-      {applicationMoreError ? <p className="error" role="alert">{applicationMoreError}<Button className="secondary" disabled={applicationMore} onClick={() => void loadMoreApplications()}>重试</Button></p> : null}
-      {applicationBusy && !applications.items.length ? <div className="market-foot" role="status"><span className="muted">正在读取我的申请…</span></div> : null}
-      {applicationVisible ? <div className="grid">{applications.items.map(renderApplicationCard)}</div> : null}
-      {applicationVisible && !applicationBusy ? <div className="market-foot" role="status">{applicationMore ? <span className="muted">正在加载更多…</span> : applications.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {applications.total} 条申请</span>}</div> : null}
-      {applicationEmpty ? <div className="empty"><strong>{applications.total ? '没有匹配的申请' : '还没有上架申请'}</strong><span className="muted">{applications.total ? '换个关键词或审批状态再试。' : '点「＋ 添加技能 → 技能上架申请」提交，审批通过后可在技能市场安装。'}</span></div> : null}
     </>}
     </div>
     </div>
@@ -1198,7 +1504,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     {overlayVisible ? <QueryOverlay /> : null}
 
     <Modal open={Boolean(marketEntry)} label={marketEntry ? `${marketEntry.title} 技能详情` : '技能详情'} className="skill-detail-dialog" onClose={() => { setMarketDetailId(undefined); setMarketDoc(undefined); setMarketDocError(''); }}>
-      {marketEntry && <article data-testid="skill-market-detail"><div className="detail-hero"><SkillMark large name={marketEntry.slug} title={marketEntry.title} iconUrl={marketEntry.icon} /><div className="detail-title"><h1>{marketEntry.title}</h1><p className="slug">{marketEntry.slug}</p><div className="detail-actions">{isInstalled(marketEntry) ? <><Button className="installed-action" disabled>已安装</Button>{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : null}{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus !== 'pending' ? <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button> : null}{marketEntry.clientBuiltin !== true && <Button tone="danger" className="danger" onClick={() => void uninstallFromMarket(marketEntry)}>卸载</Button>}</> : authorizedOf(marketEntry) ? <Button variant="primary" className="try" disabled={Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntry)}>{marketInstalling === marketEntry.id ? '正在安装…' : marketPreparing === marketEntry.id ? '检查依赖…' : marketFailures[marketEntry.id] ? '重试安装' : '安装'}</Button> : marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={ssoBusy} onClick={() => void openAuthSso('cancel', marketEntry)}>取消申请</Button> : <Button variant="primary" className="try" disabled={ssoBusy} onClick={() => void openAuthSso('apply', marketEntry)}>申请</Button>}</div></div></div>
+      {marketEntry && <article data-testid="skill-market-detail"><div className="detail-hero"><SkillMark large name={marketEntry.slug} title={marketEntry.title} iconUrl={marketEntry.icon} /><div className="detail-title"><h1>{marketEntry.title}</h1><p className="slug">{marketEntry.slug}</p><div className="detail-actions">{isInstalled(marketEntry) ? <><Button className="installed-action" disabled>已安装</Button>{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={authBusy} onClick={() => openAuthApply('withdraw', marketEntry)}>取消申请</Button> : null}{gateEnforced && !authorizedOf(marketEntry) && marketEntry.applyStatus !== 'pending' ? <Button variant="primary" className="try" disabled={authBusy} onClick={() => openAuthApply('apply', marketEntry)}>申请</Button> : null}{marketEntry.clientBuiltin !== true && <Button tone="danger" className="danger" onClick={() => void uninstallFromMarket(marketEntry)}>卸载</Button>}</> : authorizedOf(marketEntry) ? <Button variant="primary" className="try" disabled={Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntry)}>{marketInstalling === marketEntry.id ? '正在安装…' : marketPreparing === marketEntry.id ? '检查依赖…' : marketFailures[marketEntry.id] ? '重试安装' : '安装'}</Button> : marketEntry.applyStatus === 'pending' ? <Button className="try" disabled={authBusy} onClick={() => openAuthApply('withdraw', marketEntry)}>取消申请</Button> : <Button variant="primary" className="try" disabled={authBusy} onClick={() => openAuthApply('apply', marketEntry)}>申请</Button>}</div></div></div>
         <p className="detail-summary">{marketEntry.description}</p>
         {marketInstalling === marketEntry.id ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${marketEntry.title}`}><i className="install-bar-fill" /></div> : null}
         {marketFailures[marketEntry.id] && !isInstalled(marketEntry) && marketInstalling !== marketEntry.id ? <p className="error" role="alert">{marketFailures[marketEntry.id]}</p> : null}
@@ -1223,10 +1529,10 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       </article>}
     </Modal>
     <Modal open={Boolean(applicationEntry)} label={applicationEntry ? `${applicationEntry.title} 上架申请` : '上架申请详情'} className="skill-detail-dialog" onClose={() => setApplicationId(undefined)}>
-      {applicationEntry && <article data-testid="skill-listing-detail"><div className="detail-hero"><SkillMark large name={applicationEntry.slug} title={applicationEntry.title} iconUrl={applicationEntry.icon} /><div className="detail-title"><h1>{applicationEntry.title}</h1><p className="slug">{applicationEntry.slug}</p><div className="detail-actions"><span className={`status-badge ${statusToneOf(statusTextOf(applicationEntry))}`}>{statusTextOf(applicationEntry)}</span><Button tone="danger" className="danger withdraw" onClick={() => setNotice('撤销申请功能暂未开放。')}>撤销</Button></div></div></div>
+      {applicationEntry && <article data-testid="skill-listing-detail"><div className="detail-hero"><SkillMark large name={applicationEntry.slug} title={applicationEntry.title} iconUrl={applicationEntry.icon} /><div className="detail-title"><h1>{applicationEntry.title}</h1><p className="slug">{applicationEntry.slug}</p><div className="detail-actions"><TongyunTagSingle tone={statusToneOf(statusTextOf(applicationEntry))}>{statusTextOf(applicationEntry)}</TongyunTagSingle>{listingInstallable(applicationEntry) && listingInstalledLocally(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy || busy} onClick={() => void uninstallFromMarket(marketEntryFromListing(applicationEntry))}>卸载</Button> : null}{listingInstallable(applicationEntry) && !listingInstalledLocally(applicationEntry) ? <Button variant="primary" className="try" disabled={listingActionBusy || Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntryFromListing(applicationEntry))}>{marketInstalling === applicationEntry.id ? '正在安装…' : marketPreparing === applicationEntry.id ? '检查依赖…' : '安装到本机'}</Button> : null}{listingOfflinable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingOffline(applicationEntry); }}>下架</Button> : null}{listingEditable(applicationEntry) ? <Button className="relist" disabled={listingActionBusy || listingOptionsBusy} onClick={() => { setApplicationId(undefined); void openListingApply(applicationEntry); }}>编辑</Button> : null}{listingRelistable(applicationEntry) ? <Button variant="primary" className="relist" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setRelistTarget(applicationEntry); }}>再次上传</Button> : null}{listingWithdrawable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingWithdraw(applicationEntry); }}>撤销申请</Button> : null}{listingDeletable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingDelete(applicationEntry); }}>删除</Button> : null}</div></div></div>
         <p className="detail-summary">{applicationEntry.description}</p>
         <h2 className="detail-section-title">{icon('library')}申请信息</h2>
-        <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>Skill 类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd><dt>审批意见</dt><dd>{applicationEntry.comments ?? '暂无'}</dd><dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
+        <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>技能类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd>{listingRejected(applicationEntry) ? <><dt>驳回原因</dt><dd>{applicationEntry.comments?.trim() || '暂无'}</dd></> : null}<dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
       </article>}
     </Modal>
     {dependencyInstall ? <SkillDependencyDialog
@@ -1279,26 +1585,59 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       ]}
     />
     <Modal open={trashOpen} label="最近卸载的技能" className="trash-dialog" onClose={() => setTrashOpen(false)}><h2>最近卸载</h2>{trash.length ? <div className="trash-list">{trash.map(entry => <div key={entry.id}><div><strong>{entry.name}</strong><small>{new Date(entry.removedAt).toLocaleString()} · {entry.previousState === 'enabled' ? '原为启用' : '原为停用'}</small></div><Button disabled={busy} onClick={() => void restore(entry)}>恢复</Button></div>)}</div> : <p className="muted">没有可恢复的技能。</p>}{error && <p className="error" role="alert">{error}</p>}</Modal>
-    <TongyunConfirmModal
-      open={Boolean(ssoPromptUrl)}
-      label="后台未接入提醒"
-      title="无法自动登录后台"
-      subtitle="当前未接入业务后台或登录已失效。继续将打开后台管理系统登录页，请登录后重新发起上架申请。"
-      width={480}
-      onClose={() => setSsoPromptUrl(undefined)}
-      buttons={[
-        { text: '取消', tone: 'secondary', onClick: () => setSsoPromptUrl(undefined) },
-        {
-          text: '继续打开',
-          tone: 'primary',
-          onClick: () => {
-            const url = ssoPromptUrl;
-            setSsoPromptUrl(undefined);
-            if (url) openAdminSso(url);
-          },
-        },
-      ]}
+    <AssetApplyModal
+      open={Boolean(authTarget)}
+      mode={authTarget?.mode ?? 'apply'}
+      assetName={authTarget?.title ?? ''}
+      busy={authBusy}
+      error={authError}
+      onClose={() => { if (!authBusy) { setAuthTarget(undefined); setAuthError(''); } }}
+      onSubmit={submitAuthApply}
     />
-    <SkillListingModal open={listingOpen} management={management} options={listingOptions} optionsError={listingOptionsError} onReloadOptions={() => void loadListingOptions()} onClose={() => setListingOpen(false)} onSubmitted={focusApplications} />
+    <TongyunConfirmModal
+      open={Boolean(pendingWithdraw)}
+      label="确认撤销上架申请"
+      title={`撤销「${pendingWithdraw?.title ?? '该技能'}」的上架申请？`}
+      subtitle="确认后申请将撤回，技能退回草稿状态，可再次申请上架。"
+      width={480}
+      onClose={() => { if (!listingActionBusy) { setPendingWithdraw(undefined); setListingActionError(''); } }}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => { if (!listingActionBusy) { setPendingWithdraw(undefined); setListingActionError(''); } } },
+        { text: listingActionBusy ? '撤销中…' : '确认撤销', tone: 'danger', loading: listingActionBusy, onClick: () => void confirmWithdrawListing() },
+      ]}
+    >
+      {listingActionError ? <p className="error" role="alert">{listingActionError}</p> : null}
+    </TongyunConfirmModal>
+    <TongyunConfirmModal
+      open={Boolean(pendingDelete)}
+      label="确认删除技能档案"
+      title={`删除「${pendingDelete?.title ?? '该技能'}」？`}
+      subtitle="将删除该技能在后台的档案记录，删除后无法恢复。"
+      width={480}
+      onClose={() => { if (!listingActionBusy) { setPendingDelete(undefined); setListingActionError(''); } }}
+      buttons={[
+        { text: '取消', tone: 'secondary', onClick: () => { if (!listingActionBusy) { setPendingDelete(undefined); setListingActionError(''); } } },
+        { text: listingActionBusy ? '删除中…' : '确认删除', tone: 'danger', loading: listingActionBusy, onClick: () => void confirmDeleteListing() },
+      ]}
+    >
+      {listingActionError ? <p className="error" role="alert">{listingActionError}</p> : null}
+    </TongyunConfirmModal>
+    <SkillOfflineModal
+      open={Boolean(pendingOffline)}
+      skillName={pendingOffline?.title ?? ''}
+      busy={listingActionBusy}
+      error={listingActionError}
+      onClose={() => { if (!listingActionBusy) { setPendingOffline(undefined); setListingActionError(''); } }}
+      onSubmit={confirmOfflineListing}
+    />
+    <SkillRelistModal
+      open={Boolean(relistTarget)}
+      skillName={relistTarget?.title ?? ''}
+      busy={listingActionBusy}
+      error={listingActionError}
+      onClose={() => { if (!listingActionBusy) { setRelistTarget(undefined); setListingActionError(''); } }}
+      onSubmit={submitRelist}
+    />
+    <SkillListingModal open={listingOpen} management={management} options={listingOptions} optionsError={listingOptionsError} seed={listingSeed} localSeed={listingLocalSeed} onReloadOptions={() => void loadListingOptions()} onClose={() => { setListingOpen(false); setListingSeed(undefined); setListingLocalSeed(undefined); }} onSubmitted={focusApplications} />
   </section>;
 }

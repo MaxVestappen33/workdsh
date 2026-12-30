@@ -70,8 +70,8 @@ export function McpFormModal({ draft, busy, onChange, onClose, onSubmit }: FormP
             <label>
               传输方式
               <Select value={draft.transport} onChange={event => onChange({ ...draft, transport: event.currentTarget.value as ConnectorDraft['transport'] })}>
-                <option value="stdio">stdio 本地进程</option>
-                <option value="streamable-http">Streamable HTTP</option>
+                <option value="stdio">stdio（本地进程）</option>
+                <option value="streamable-http">Streamable HTTP（远程）</option>
               </Select>
             </label>
             {draft.transport === 'stdio' ? (

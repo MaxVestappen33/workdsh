@@ -4,25 +4,25 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { MarketCategory, MarketIndexItem, MarketPage, MarketQuery } from '../market.js';
 import type { ConnectorConfigView, ConnectorInput, ConnectorInstallTask, ConnectorSummary, MarketInstallResult } from '../shared.js';
 import type { AssetGateClientState } from 'workdsh-contracts';
+import type {
+  ConnectorListingItem, ConnectorListingOptions, ConnectorListingPage, ConnectorListingQuery, ConnectorListingRequest,
+} from '../listing.js';
 
 const path = '/api/workdsh-connectors';
 
-/**
- * 授权申请菜单：与技能资产共用同一个后台菜单（同一单点登录入口地址、同一组参数）。
- * 资产类型不同只体现在 bizParams.assetType 上，因此这里按类型只维护参数，不复制菜单号。
- */
+/** @deprecated 授权申请已改为桌面弹窗直提，不再跳转后台 SSO。 */
 export const ASSET_APPLY_MENU_ID = '1990042000000000020';
-/**
- * MCP 资产「申请 / 取消申请」的后台菜单与业务参数。
- *
- * 与技能授权申请完全相同，只有 `assetType` 固定为 `mcp`；`assetId` 由调用方按连接器记录的
- * `installManifest.assetId`（市场安装写入的后台编号）注入，界面不自行拼造编号。
- * menuId 保持可选：后台若下线该菜单，界面据此提示「跳转地址待配置」而不是发出无效请求。
- */
+/** @deprecated 见上。 */
 export const MCP_AUTH_SSO: Record<'apply' | 'cancel', { menuId?: string; bizParams: Record<string, string> }> = {
   apply: { menuId: ASSET_APPLY_MENU_ID, bizParams: { postLoginAction: 'assetApply', assetType: 'mcp' } },
   cancel: { menuId: ASSET_APPLY_MENU_ID, bizParams: { postLoginAction: 'assetApplyCancel', assetType: 'mcp' } },
 };
+
+/** @deprecated 上架申请已改为桌面弹窗直提。 */
+export const MCP_LISTING_SSO = {
+  menuId: '1990020000000000002',
+  bizParams: { postLoginAction: 'addMcp' },
+} as const;
 
 /** 单点跳转结果：degraded 时只拿到纯登录地址，界面据此提示。 */
 export interface ConnectorAdminSsoTarget {
@@ -87,12 +87,44 @@ export function createConnectorManagementClient(ctx: Context, lifetime?: AbortSi
     marketCategories: () => invoke<readonly MarketCategory[]>(ctx, 'market-categories', {}, lifetime),
     /** 全量授权索引：本地 MCP 卡片按后台编号/市场标识匹配授权与申请状态。 */
     marketIndex: (refresh?: boolean) => invoke<readonly MarketIndexItem[]>(ctx, 'market-index', refresh === undefined ? {} : { refresh }, lifetime),
-    /** 授权申请/取消申请的后台单点地址：菜单与业务参数由调用方给出。 */
+    /** @deprecated 授权/上架已改为弹窗直提。 */
     marketSso: (menuId: string, bizParams: Record<string, string>) => invoke<ConnectorAdminSsoTarget>(ctx, 'market-sso', { menuId, bizParams }, lifetime),
     marketInstall: (originId: string) => invoke<MarketInstallResult>(ctx, 'market-install', { originId }, lifetime, CONNECT_TIMEOUT_MS),
     /** 安装任务查询：需要下载依赖的条目在安装期间由界面轮询，直到 ready 或 failed。 */
     marketInstallStatus: (originId: string) => invoke<ConnectorInstallTask | null>(ctx, 'market-install-status', { originId }, lifetime),
     marketUninstall: (target: { originId?: string; id?: string }) => invoke<{ uninstalled: boolean; reported: boolean }>(ctx, 'market-uninstall', target, lifetime, CONNECT_TIMEOUT_MS),
+    listingOptions: () => invoke<ConnectorListingOptions>(ctx, 'listing-options', {}, lifetime, 60_000),
+    listingList: (input: ConnectorListingQuery = {}) =>
+      invoke<ConnectorListingPage>(ctx, 'listing-list', input, lifetime, 60_000),
+    submitListing: (input: ConnectorListingRequest, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'listing-submit', input, signal ?? lifetime, 180_000),
+    uploadListingIcon: async (file: File, signal?: AbortSignal) => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (let index = 0; index < bytes.length; index += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+      }
+      return invoke<{ readonly url: string; readonly fileName: string; readonly size: number }>(ctx, 'listing-upload-icon', {
+        fileName: file.name,
+        base64: btoa(binary),
+      }, signal ?? lifetime, 60_000);
+    },
+    applyAsset: (input: { readonly assetId: string; readonly reason: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'asset-apply', input, signal ?? lifetime, 60_000),
+    withdrawAsset: (input: { readonly assetId: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'asset-withdraw', input, signal ?? lifetime, 60_000),
+    withdrawListing: (input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'listing-withdraw', input, signal ?? lifetime, 60_000),
+    /** 对草稿 / 已驳回 / 已下架 MCP 再次提交上架申请。 */
+    relistListing: (input: { readonly id: string; readonly reason: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'listing-relist', input, signal ?? lifetime, 60_000),
+    /** 删除草稿 / 已驳回 / 已下架 MCP 档案。 */
+    deleteListing: (input: { readonly id: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'listing-delete', input, signal ?? lifetime, 60_000),
+    /** 下架已上架 MCP：下架后可删除 / 编辑 / 再次上传。 */
+    offlineListing: (input: { readonly id: string; readonly reason?: string }, signal?: AbortSignal) =>
+      invoke<string>(ctx, 'listing-offline', input, signal ?? lifetime, 60_000),
   };
 }
 export type ConnectorManagementClient = ReturnType<typeof createConnectorManagementClient>;
+export type { ConnectorListingItem, ConnectorListingOptions, ConnectorListingPage, ConnectorListingRequest };

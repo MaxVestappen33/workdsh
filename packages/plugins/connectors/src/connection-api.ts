@@ -251,6 +251,90 @@ export function registerConnectorManagementConnection(ctx: Context): void {
           }
           return Response.json(ok(await market().adminSsoTarget(menuId, bizParams, request.signal)), noStore);
         }
+        if (endpoint === 'listing-options') return Response.json(ok(await market().listingOptions(request.signal)), noStore);
+        if (endpoint === 'listing-list') {
+          const page = optionalCount(payload.page); const pageSize = optionalCount(payload.pageSize);
+          const keyword = optionalText(payload.keyword); const status = optionalText(payload.status);
+          const scene = optionalText(payload.scene);
+          const builtinRaw = payload.builtin;
+          const builtin = builtinRaw === undefined ? undefined : builtinRaw === true ? true : builtinRaw === false ? false : null;
+          if (page === null || pageSize === null || keyword === null || status === null || scene === null || builtin === null) return invalidRequest();
+          return Response.json(ok(await market().listingList({
+            page, pageSize, keyword, status,
+            ...(scene ? { scene } : {}),
+            ...(builtin === undefined ? {} : { builtin }),
+          }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-submit') {
+          const name = optionalText(payload.name);
+          const serviceId = optionalText(payload.serviceId);
+          const version = optionalText(payload.version);
+          const transport = optionalText(payload.transport);
+          const description = optionalText(payload.description);
+          const bizScene = optionalText(payload.bizScene);
+          const sourceNode = optionalText(payload.sourceNode);
+          const isPublic = optionalText(payload.isPublic);
+          const reason = optionalText(payload.reason);
+          if (!name || !serviceId || !version || !transport || !description || !bizScene || !sourceNode || !isPublic || !reason) return invalidRequest();
+          if (!['stdio', 'http', 'sse', 'streamable-http'].includes(transport) || reason.length > 2000) return invalidRequest();
+          return Response.json(ok(await market().submitListing({
+            name, serviceId, version,
+            transport: transport as 'stdio' | 'http' | 'sse' | 'streamable-http',
+            description, bizScene, sourceNode, isPublic, reason,
+            ...(optionalText(payload.endpoint) ? { endpoint: optionalText(payload.endpoint)! } : {}),
+            ...(optionalText(payload.command) ? { command: optionalText(payload.command)! } : {}),
+            ...(optionalText(payload.args) ? { args: optionalText(payload.args)! } : {}),
+            ...(optionalText(payload.tags) ? { tags: optionalText(payload.tags)! } : {}),
+            ...(optionalText(payload.icon) ? { icon: optionalText(payload.icon)! } : {}),
+            ...(optionalText(payload.requestHeaders) ? { requestHeaders: optionalText(payload.requestHeaders)! } : {}),
+          }, request.signal)), noStore);
+        }
+        if (endpoint === 'asset-apply') {
+          const assetId = optionalText(payload.assetId);
+          const reason = optionalText(payload.reason);
+          if (!assetId || !reason || reason.length > 200) return invalidRequest();
+          return Response.json(ok(await market().applyAsset({ assetId, reason }, request.signal)), noStore);
+        }
+        if (endpoint === 'asset-withdraw') {
+          const assetId = optionalText(payload.assetId);
+          if (!assetId) return invalidRequest();
+          return Response.json(ok(await market().withdrawAsset({ assetId }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-withdraw') {
+          const id = optionalText(payload.id);
+          const reason = optionalText(payload.reason);
+          if (!id || reason === null) return invalidRequest();
+          return Response.json(ok(await market().withdrawListing({ id, ...(reason ? { reason } : {}) }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-relist') {
+          const id = optionalText(payload.id);
+          const reason = optionalText(payload.reason);
+          if (!id || !reason || reason.length > 200) return invalidRequest();
+          return Response.json(ok(await market().relistListing({ id, reason }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-delete') {
+          const id = optionalText(payload.id);
+          if (!id) return invalidRequest();
+          return Response.json(ok(await market().deleteListing({ id }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-offline') {
+          const id = optionalText(payload.id);
+          const reason = optionalText(payload.reason);
+          if (!id || reason === null) return invalidRequest();
+          return Response.json(ok(await market().offlineListing({ id, ...(reason ? { reason } : {}) }, request.signal)), noStore);
+        }
+        if (endpoint === 'listing-upload-icon') {
+          const fileName = optionalText(payload.fileName);
+          const base64 = optionalText(payload.base64);
+          if (!fileName || !base64) return invalidRequest();
+          let bytes: Uint8Array;
+          try { bytes = Uint8Array.from(Buffer.from(base64, 'base64')); }
+          catch { return invalidRequest(); }
+          if (!bytes.byteLength || bytes.byteLength > 2 * 1024 * 1024) {
+            return Response.json(fail('connector/listing-upload-too-large', '图标不得超过 2 MiB。'), noStore);
+          }
+          return Response.json(ok(await market().uploadListingIcon(fileName, bytes, request.signal)), noStore);
+        }
         if (endpoint === 'market-install' && typeof payload.originId === 'string' && payload.originId.trim()) {
           const originId = payload.originId;
           const meta = { action: 'install', assetType: 'mcp', assetId: originId.trim() } as const;

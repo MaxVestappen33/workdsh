@@ -668,28 +668,73 @@ export interface ListingNodeOption extends ListingOption {
   readonly nodeType: string;
 }
 
+/** 业务场景树：与技能/MCP 上架表单同口径。 */
+export interface ListingSceneNode {
+  readonly value: string;
+  readonly label: string;
+  readonly children: readonly ListingSceneNode[];
+}
+
 export interface ExpertListingOptions {
   readonly available: boolean;
   readonly reason?: string;
   readonly nodes: readonly ListingNodeOption[];
   readonly publicOptions: readonly ListingOption[];
+  /** @deprecated 管理端新建专家表单已去掉警务领域；保留兼容旧客户端。 */
   readonly domains: readonly ListingOption[];
+  /** 所属业务场景树（queryAiBizSceneList）。 */
+  readonly scenes: readonly ListingSceneNode[];
+  /** 已上架技能，供「关联技能」多选。 */
+  readonly skills: readonly ListingOption[];
+  /** 已上架 MCP，供「关联 MCP」多选。 */
+  readonly mcps: readonly ListingOption[];
+  /** 已上架专家，供专家团「成员专家」多选。 */
+  readonly members: readonly ListingOption[];
 }
 
 export interface ExpertListingRequest {
-  readonly expertId: string;
+  /**
+   * 编辑已有上架档案时带后台主键；提交 listingRequest 时写入 `id`。
+   * 与技能 SkillListingRequest.id 同口径。
+   */
+  readonly remoteId?: string;
+  /**
+   * Optional local draft id. When set and no `stagedId` is provided, the Host exports
+   * that draft as `.expert.zip`. Prefer `stagedId` for direct file upload (对齐后台表单).
+   */
+  readonly expertId?: string;
+  /**
+   * Staged upload id from `POST /api/workdsh-experts/import`. Mutually exclusive with
+   * exporting via `expertId` when both are present: `stagedId` wins.
+   */
+  readonly stagedId?: string;
+  /** Required when submitting a staged package without a local draft (agent vs team 路径). */
+  readonly expertType?: RemoteExpertType;
   readonly name: string;
   readonly version?: string;
   readonly sourceNode: string;
+  /** 专家说明（capability）；专家团可与 description 同填。 */
   readonly capability: string;
+  /** Optional description; defaults to the package/draft definition description. */
+  readonly description?: string;
   readonly tags: readonly string[];
   readonly owner: string;
   readonly department: string;
-  /** Dictionary `ai_expert_domain`; the backend rejects a listing without it. */
-  readonly domain: string;
+  /** 所属业务场景 ID，逗号分隔；与 Web ExpertAddModal.bizSceneList 同口径。 */
+  readonly bizScene?: string;
+  /** 关联已上架技能 ID，逗号分隔。 */
+  readonly skillIds?: string;
+  /** 关联已上架 MCP ID，逗号分隔。 */
+  readonly mcpIds?: string;
+  /** 专家团成员专家 ID，逗号分隔。 */
+  readonly memberIds?: string;
+  /** @deprecated 对齐 Web 后表单不再采集；提交可省略。 */
+  readonly domain?: string;
   readonly isPublic: string;
   /** false stores the asset as a draft without creating a listing application. */
   readonly listed: boolean;
+  /** Optional listing reason; when listed=true and omitted, Host synthesizes one. */
+  readonly reason?: string;
   /** Optional icon as a data URL; the Host uploads it through the shared attachment endpoint. */
   readonly iconDataUrl?: string;
 }
@@ -719,7 +764,18 @@ export interface MyListingSummary {
   readonly owner?: string;
   readonly department?: string;
   readonly listingReason?: string;
+  /**
+   * 审批意见：优先后台 `listingComment`，兼容 `comments` / `rejectReason` 等。
+   * 展示侧仅在 status=已驳回 时作为「驳回原因」露出（与技能同口径）。
+   */
+  readonly comments?: string;
   readonly offlineReason?: string;
+  /** 创建人：后台 `createBy` / `create_by`（登录账号），「我的创建」按此与当前登录人对齐。 */
+  readonly createBy?: string;
+  /** 是否内置：后台 builtin / isNzzc；缺省表示后台未给出。 */
+  readonly builtin?: boolean;
+  /** 业务场景：后台 bizSceneList（value + label）。 */
+  readonly scenes: readonly RemoteExpertScene[];
   readonly memberIds: readonly string[];
   readonly updatedAt?: string;
   readonly package?: RemoteExpertPackage;
@@ -728,6 +784,15 @@ export interface MyListingSummary {
 export interface MyListingQuery {
   readonly expertType?: RemoteExpertType;
   readonly keyword?: string;
+  /** 业务场景 value，多选逗号连接；与市场 `bizScene` 同口径。 */
+  readonly bizScene?: string;
+  /** 是否内置：下发为 `builtin`（1/0）。 */
+  readonly builtin?: boolean;
+  /**
+   * 创建人：与后台 `createBy` 对齐的登录账号（通常为 username）。
+   * 下发后由 QueryGenerator 精确匹配；Host 侧再按行 fail-closed 过滤。
+   */
+  readonly createBy?: string;
   readonly pageNo?: number;
   readonly pageSize?: number;
 }
@@ -744,6 +809,26 @@ export interface MyListingListResult {
 
 /** Withdraw a pending listing application (`withdrawListingRequest`). */
 export interface WithdrawListingRequest {
+  readonly expertType: RemoteExpertType;
+  readonly remoteId: string;
+  readonly reason?: string;
+}
+
+/** 再次申请上架：草稿 / 已驳回 / 已下架可重新提交（仅 id + reason）。 */
+export interface RelistListingRequest {
+  readonly expertType: RemoteExpertType;
+  readonly remoteId: string;
+  readonly reason: string;
+}
+
+/** 删除上架档案：仅草稿 / 已驳回 / 已下架。 */
+export interface DeleteListingRequest {
+  readonly expertType: RemoteExpertType;
+  readonly remoteId: string;
+}
+
+/** 下架已上架专家/专家团。 */
+export interface OfflineListingRequest {
   readonly expertType: RemoteExpertType;
   readonly remoteId: string;
   readonly reason?: string;
@@ -840,6 +925,12 @@ export interface ExpertsService {
   myListings(actor: ActorContext, query: MyListingQuery, signal?: AbortSignal): Promise<MyListingListResult>;
   /** Withdraw a pending application; returns the backend message. */
   withdrawListing(actor: ActorContext, request: WithdrawListingRequest, signal?: AbortSignal): Promise<string>;
+  /** 再次申请上架；返回后台文案。 */
+  relistListing(actor: ActorContext, request: RelistListingRequest, signal?: AbortSignal): Promise<string>;
+  /** 删除上架档案；返回后台文案。 */
+  deleteListing(actor: ActorContext, request: DeleteListingRequest, signal?: AbortSignal): Promise<string>;
+  /** 下架已上架资产；返回后台文案。 */
+  offlineListing(actor: ActorContext, request: OfflineListingRequest, signal?: AbortSignal): Promise<string>;
 }
 
 /** The action vocabulary audited and authorized for expert operations. */
@@ -852,4 +943,5 @@ export type ExpertAction =
   | 'experts.remote-list' | 'experts.install' | 'experts.uninstall' | 'experts.list-installations'
   | 'experts.listing-options' | 'experts.submit-listing' | 'experts.delete-expert'
   | 'experts.my-listings' | 'experts.withdraw-listing'
+  | 'experts.relist-listing' | 'experts.delete-listing' | 'experts.offline-listing'
   | 'experts.switch-expert' | 'experts.clear-expert';

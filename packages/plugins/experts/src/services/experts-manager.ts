@@ -54,6 +54,7 @@ import type {
   InstallReceipt,
   ListingNodeOption,
   ListingOption,
+  ListingSceneNode,
   ModelSelectionRequest,
   MutationContext,
   MyListingListResult,
@@ -69,6 +70,9 @@ import type {
   SkillRevisionRef,
   UninstallReceipt,
   WithdrawListingRequest,
+  RelistListingRequest,
+  DeleteListingRequest,
+  OfflineListingRequest,
 } from 'workdsh-contracts';
 import type { SkillManagementService } from 'workdsh-contracts/skills';
 import { expertsDomainSpec, keys } from '../storage/domain.js';
@@ -248,6 +252,15 @@ function sanitizeFileName(fileName: string): string {
 const listingText = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 
+/** 可读成功文案：过滤后台 result 里的雪花 id / UUID。 */
+const listingHumanText = (value: unknown): string | undefined => {
+  const text = listingText(value);
+  if (!text) return undefined;
+  if (/^\d{10,}$/u.test(text)) return undefined;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(text)) return undefined;
+  return text;
+};
+
 /** `queryAiNodeList` rows grouped by node type, in the order the form shows them. */
 function listingNodes(value: unknown): ListingNodeOption[] {
   if (!Array.isArray(value)) return [];
@@ -262,6 +275,42 @@ function listingNodes(value: unknown): ListingNodeOption[] {
     nodes.push({ value: nodeValue, label, nodeType: listingText(row.nodeType) ?? 'self' });
   }
   return nodes.sort((left, right) => order.indexOf(left.nodeType) - order.indexOf(right.nodeType));
+}
+
+/** 业务场景树：与技能上架 queryAiBizSceneList 同口径。 */
+function listingScenes(value: unknown): ListingSceneNode[] {
+  if (!Array.isArray(value)) return [];
+  const nodes: ListingSceneNode[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    const id = listingText(row.id);
+    const name = listingText(row.name);
+    if (!id || !name) continue;
+    nodes.push({ value: id, label: name, children: listingScenes(row.children) });
+  }
+  return nodes;
+}
+
+/** 市场分页 records → 下拉选项（技能 / MCP / 专家）。 */
+function listingMarketOptions(value: unknown, labels: readonly string[]): ListingOption[] {
+  const box = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const records = Array.isArray(box?.records) ? box.records : Array.isArray(value) ? value : [];
+  const options: ListingOption[] = [];
+  for (const entry of records) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    const optionValue = listingText(row.id);
+    let label: string | undefined;
+    for (const key of labels) {
+      label = listingText(row[key]);
+      if (label) break;
+    }
+    label = label ?? listingText(row.name) ?? optionValue;
+    if (!optionValue || !label) continue;
+    options.push({ value: optionValue, label });
+  }
+  return options;
 }
 
 /** Jeecg dictionary rows (`value` + `text`/`label`/`title`) become form options. */
@@ -296,10 +345,10 @@ function uploadPathOf(value: unknown): string | undefined {
 }
 
 function listingMessageOf(value: unknown): string | undefined {
-  if (typeof value === 'string') return listingText(value);
+  if (typeof value === 'string') return listingHumanText(value);
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const row = value as Record<string, unknown>;
-    return listingText(row.message) ?? listingText(row.result);
+    return listingHumanText(row.message) ?? listingHumanText(row.result);
   }
   return undefined;
 }
@@ -2602,7 +2651,16 @@ export class ExpertsManager extends Service implements ExpertsService {
   async myListings(actor: ActorContext, query: MyListingQuery, signal?: AbortSignal): Promise<MyListingListResult> {
     signal?.throwIfAborted();
     assertActorContext(actor);
-    const result = await this.remote.myListings(query, signal);
+    // 后台 queryMyListing* 已按登录人 create_by 收窄；不再把 createBy 透传给 QueryGenerator，
+    // 也不在 Host 侧二次按 createBy/principalId 过滤，避免同账号档案被误丢。
+    const result = await this.remote.myListings({
+      expertType: query.expertType,
+      pageNo: query.pageNo,
+      pageSize: query.pageSize,
+      ...(query.keyword ? { keyword: query.keyword } : {}),
+      ...(query.bizScene ? { bizScene: query.bizScene } : {}),
+      ...(query.builtin === undefined ? {} : { builtin: query.builtin }),
+    }, signal);
     await this.audit(actor, 'experts.my-listings', undefined, 'succeeded', 'experts/my-listings-succeeded', {
       count: String(result.items.length), total: String(result.total),
     });
@@ -2616,6 +2674,41 @@ export class ExpertsManager extends Service implements ExpertsService {
     const channel = this.ctx.reflect.get('workdshBackend') as BackendChannelLike | undefined;
     if (!channel || typeof channel.adminSsoTarget !== 'function') return fallback;
     return channel.adminSsoTarget(menuId, bizParams, { ssoUrl: this.adminSsoUrl, paramsPath: this.paths.adminSsoParams, signal });
+  }
+
+  /** 资产授权申请：桌面弹窗直提。 */
+  async applyAsset(actor: ActorContext, input: { readonly assetType: 'expert' | 'expert_group'; readonly assetId: string; readonly reason: string }, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    assertActorContext(actor);
+    const channel = await this.requireBackend();
+    let result: unknown;
+    try {
+      result = await channel.post(this.paths.assetApply, {
+        assetType: input.assetType,
+        assetId: input.assetId.trim(),
+        reason: input.reason.trim(),
+      }, undefined, signal);
+    } catch (error) {
+      throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
+    }
+    return listingMessageOf(result) ?? '授权申请已提交。';
+  }
+
+  /** 撤回资产授权申请。 */
+  async withdrawAsset(actor: ActorContext, input: { readonly assetType: 'expert' | 'expert_group'; readonly assetId: string }, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    assertActorContext(actor);
+    const channel = await this.requireBackend();
+    let result: unknown;
+    try {
+      result = await channel.post(this.paths.assetWithdraw, {
+        assetType: input.assetType,
+        assetId: input.assetId.trim(),
+      }, undefined, signal);
+    } catch (error) {
+      throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
+    }
+    return listingMessageOf(result) ?? '授权申请已撤回。';
   }
 
   /** Withdraw one pending application; the backend owns the resulting state. */
@@ -2636,6 +2729,79 @@ export class ExpertsManager extends Service implements ExpertsService {
     }
     const message = listingMessageOf(result) ?? '撤回申请已提交。';
     await this.audit(actor, 'experts.withdraw-listing', undefined, 'succeeded', 'experts/withdraw-listing-succeeded', { remoteId: request.remoteId });
+    return message;
+  }
+
+  /** 再次申请上架：草稿 / 已驳回 / 已下架，仅传 id + reason。 */
+  async relistListing(actor: ActorContext, request: RelistListingRequest, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    assertActorContext(actor);
+    const remoteId = request.remoteId.trim();
+    const reason = request.reason.trim();
+    if (!remoteId) throw new ExpertsError('experts/invalid-request', '再次申请缺少专家编号。');
+    if (!reason) throw new ExpertsError('experts/invalid-request', '请填写上架说明。');
+    if (reason.length > 200) throw new ExpertsError('experts/invalid-request', '上架说明不得超过 200 字。');
+    const channel = await this.requireBackend();
+    const isTeam = request.expertType === 'team';
+    let result: unknown;
+    try {
+      result = await channel.post(
+        isTeam ? this.paths.relistTeam : this.paths.relistAgent,
+        { id: remoteId, reason },
+        undefined, signal,
+      );
+    } catch (error) {
+      throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
+    }
+    const message = listingMessageOf(result) ?? '上架申请已提交，等待管理员审批。';
+    await this.audit(actor, 'experts.relist-listing', undefined, 'succeeded', 'experts/relist-listing-succeeded', { remoteId });
+    return message;
+  }
+
+  /** 删除上架档案：仅草稿 / 已驳回 / 已下架。 */
+  async deleteListing(actor: ActorContext, request: DeleteListingRequest, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    assertActorContext(actor);
+    const remoteId = request.remoteId.trim();
+    if (!remoteId) throw new ExpertsError('experts/invalid-request', '删除缺少专家编号。');
+    const channel = await this.requireBackend();
+    const isTeam = request.expertType === 'team';
+    let result: unknown;
+    try {
+      result = await channel.post(
+        isTeam ? this.paths.deleteTeam : this.paths.deleteAgent,
+        { id: remoteId },
+        undefined, signal,
+      );
+    } catch (error) {
+      throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
+    }
+    const message = listingMessageOf(result) ?? `${isTeam ? '专家团' : '专家'}档案已删除。`;
+    await this.audit(actor, 'experts.delete-listing', undefined, 'succeeded', 'experts/delete-listing-succeeded', { remoteId });
+    return message;
+  }
+
+  /** 下架已上架专家/专家团。 */
+  async offlineListing(actor: ActorContext, request: OfflineListingRequest, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
+    assertActorContext(actor);
+    const remoteId = request.remoteId.trim();
+    if (!remoteId) throw new ExpertsError('experts/invalid-request', '下架缺少专家编号。');
+    const reason = request.reason?.trim();
+    const channel = await this.requireBackend();
+    const isTeam = request.expertType === 'team';
+    let result: unknown;
+    try {
+      result = await channel.post(
+        isTeam ? this.paths.offlineTeam : this.paths.offlineAgent,
+        { id: remoteId, ...(reason ? { reason } : {}) },
+        undefined, signal,
+      );
+    } catch (error) {
+      throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
+    }
+    const message = listingMessageOf(result) ?? `${isTeam ? '专家团' : '专家'}已下架。`;
+    await this.audit(actor, 'experts.offline-listing', undefined, 'succeeded', 'experts/offline-listing-succeeded', { remoteId });
     return message;
   }
 
@@ -2894,52 +3060,109 @@ export class ExpertsManager extends Service implements ExpertsService {
   async listingOptions(actor: ActorContext, signal?: AbortSignal): Promise<ExpertListingOptions> {
     signal?.throwIfAborted();
     assertActorContext(actor);
+    const empty: ExpertListingOptions = {
+      available: false, reason: '当前未接入业务后台。',
+      nodes: [], publicOptions: [], domains: [], scenes: [], skills: [], mcps: [], members: [],
+    };
     const channel = this.ctx.reflect.get('workdshBackend') as BackendChannelLike | undefined;
-    if (!channel || !(await channel.available().catch(() => false))) {
-      return { available: false, reason: '当前未接入业务后台。', nodes: [], publicOptions: [], domains: [] };
-    }
+    if (!channel || !(await channel.available().catch(() => false))) return empty;
     try {
-      const [nodes, publicItems, domains] = await Promise.all([
+      const pageQuery = { pageNo: 1, pageSize: 500, _t: Date.now() } as const;
+      // 关联技能 / MCP / 成员与业务场景失败不阻断表单：这些是可选项或可重试字段。
+      const [nodes, publicItems, domains, scenes, skillsPage, mcpsPage, membersPage] = await Promise.all([
         channel.get<unknown>(this.paths.nodes, undefined, signal),
         channel.get<unknown>(`${this.paths.dict}/yn`, undefined, signal),
-        channel.get<unknown>(`${this.paths.dict}/ai_expert_domain`, undefined, signal),
+        channel.get<unknown>(`${this.paths.dict}/ai_expert_domain`, undefined, signal).catch(() => []),
+        channel.get<unknown>(this.paths.scenes, undefined, signal).catch(() => []),
+        channel.get<unknown>(this.paths.skills, pageQuery, signal).catch(() => undefined),
+        channel.get<unknown>(this.paths.mcps, pageQuery, signal).catch(() => undefined),
+        channel.get<unknown>(this.paths.marketAgentList, pageQuery, signal).catch(() => undefined),
       ]);
       return {
         available: true,
         nodes: listingNodes(nodes),
         publicOptions: listingOptionsOf(publicItems),
         domains: listingOptionsOf(domains),
+        scenes: listingScenes(scenes),
+        skills: listingMarketOptions(skillsPage, ['skillName', 'name', 'title']),
+        mcps: listingMarketOptions(mcpsPage, ['name', 'title', 'serviceId']),
+        members: listingMarketOptions(membersPage, ['name', 'title']),
       };
     } catch (error) {
-      return { available: false, reason: listingFailure(error), nodes: [], publicOptions: [], domains: [] };
+      return { ...empty, reason: listingFailure(error) };
     }
   }
 
   /**
-   * Submit the current draft for review: export it as the standard `.expert.zip`, upload
-   * that archive through the shared attachment endpoint, then call the backend listing
-   * request. Nothing is published locally, so the expert stays unusable until approval
-   * and installation.
+   * Submit a listing application aligned with the admin console form:
+   * upload a `.expert.zip` (via staged upload or by exporting a local draft), then call
+   * `expert/listingRequest` / `expertgroup/listingRequest`. Nothing is published locally.
    */
   async submitListing(actor: ActorContext, request: ExpertListingRequest, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
     assertActorContext(actor);
-    const expert = this.loadExpert(request.expertId);
-    if (!this.isVisible(actor, expert)) throw new ExpertsError('experts/not-found', '未找到该专家。');
-    await this.authorize(actor, 'experts.submit-listing', expert, signal);
-    if (this.isInstalledExpert(expert.id)) throw new ExpertsError('experts/invalid-request', '已安装的专家无需再提交上架申请。');
     if (!request.name.trim()) throw new ExpertsError('experts/invalid-request', '显示名称不能为空。');
-    if (!request.capability.trim()) throw new ExpertsError('experts/invalid-request', '能力说明不能为空。');
+    if (!request.capability.trim()) throw new ExpertsError('experts/invalid-request', '专家说明不能为空。');
     if (!request.owner.trim()) throw new ExpertsError('experts/invalid-request', '负责人不能为空。');
     if (!request.department.trim()) throw new ExpertsError('experts/invalid-request', '所属部门不能为空。');
-    if (!request.domain.trim()) throw new ExpertsError('experts/invalid-request', '警务领域不能为空。');
     if (!request.sourceNode.trim()) throw new ExpertsError('experts/invalid-request', '来源节点不能为空。');
+    if (request.listed && !request.reason?.trim()) throw new ExpertsError('experts/invalid-request', '请填写上架原因。');
 
-    const definition = this.loadDraft(expert.id).definition;
-    const isTeam = definition.team !== undefined;
-    const { archive } = buildExport(definition);
-    const bytes = new Uint8Array(archive);
-    const fileName = `${expert.id}${isTeam ? '.expert-team' : '.expert'}.zip`;
+    let bytes: Uint8Array;
+    let fileName: string;
+    let isTeam: boolean;
+    let description: string;
+    let auditExpertId: string | undefined;
+    let stagedIdToClear: string | undefined;
+
+    const stagedId = request.stagedId?.trim();
+    if (stagedId) {
+      if (!STAGED_IMPORT_PATTERN.test(stagedId)) {
+        throw new ExpertsError('experts/invalid-request', '无效的上传引用，请重新选择专家包。');
+      }
+      const staged = this.stagedImports.get(stagedId);
+      if (!staged) throw new ExpertsError('experts/plan-expired', '上传的专家包不存在或已过期，请重新上传。');
+      try {
+        bytes = new Uint8Array(await readFile(staged.path));
+      } catch {
+        throw new ExpertsError('experts/not-found', '无法读取上传的专家包。');
+      }
+      const preflight = preflightPackage(bytes);
+      if (preflight.issues.length > 0) {
+        throw new ExpertsError('experts/invalid-definition', '专家包未通过校验，无法提交上架申请。', { issues: preflight.issues });
+      }
+      isTeam = preflight.candidate.team !== undefined;
+      if (request.expertType === 'team' && !isTeam) {
+        throw new ExpertsError('experts/invalid-request', '上传的是单专家包，请改用「上架专家」或更换为专家团包。');
+      }
+      if (request.expertType === 'agent' && isTeam) {
+        throw new ExpertsError('experts/invalid-request', '上传的是专家团包，请改用「上架专家团」或更换为单专家包。');
+      }
+      fileName = staged.fileName || `${isTeam ? 'expert-team' : 'expert'}.zip`;
+      description = request.description?.trim() || preflight.candidate.description || '';
+      stagedIdToClear = stagedId;
+    } else if (request.expertId) {
+      const expert = this.loadExpert(request.expertId);
+      if (!this.isVisible(actor, expert)) throw new ExpertsError('experts/not-found', '未找到该专家。');
+      await this.authorize(actor, 'experts.submit-listing', expert, signal);
+      if (this.isInstalledExpert(expert.id)) throw new ExpertsError('experts/invalid-request', '已安装的专家无需再提交上架申请。');
+      const definition = this.loadDraft(expert.id).definition;
+      isTeam = definition.team !== undefined;
+      if (request.expertType === 'team' && !isTeam) {
+        throw new ExpertsError('experts/invalid-request', '该作品不是专家团。');
+      }
+      if (request.expertType === 'agent' && isTeam) {
+        throw new ExpertsError('experts/invalid-request', '该作品不是单专家。');
+      }
+      const { archive } = buildExport(definition);
+      bytes = new Uint8Array(archive);
+      fileName = `${expert.id}${isTeam ? '.expert-team' : '.expert'}.zip`;
+      description = request.description?.trim() || definition.description || '';
+      auditExpertId = expert.id;
+    } else {
+      throw new ExpertsError('experts/invalid-request', '请上传专家包，或选择本机草稿后再提交。');
+    }
+
     const channel = await this.requireBackend();
     // Optional icon: uploaded through the same attachment endpoint before the package.
     let iconUrl: string | undefined;
@@ -2962,7 +3185,7 @@ export class ExpertsManager extends Service implements ExpertsService {
     try {
       const form = new FormData();
       form.append('biz', isTeam ? 'desktop-client/expertgroup' : 'desktop-client/expert');
-      form.append('file', new Blob([bytes], { type: 'application/zip' }), fileName);
+      form.append('file', new Blob([bytes.slice()], { type: 'application/zip' }), fileName);
       uploaded = await channel.postForm(this.paths.upload, form, signal, 180_000);
     } catch (error) {
       throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
@@ -2970,20 +3193,27 @@ export class ExpertsManager extends Service implements ExpertsService {
     const filePath = uploadPathOf(uploaded);
     if (!filePath) throw new ExpertsError('experts/remote-unavailable', '附件上传接口未返回可用的文件地址，请重试。');
 
+    const reason = request.reason?.trim()
+      || (request.listed ? `${isTeam ? '专家团' : '专家'}「${request.name.trim()}」上架申请` : undefined);
     const body = {
+      ...(request.remoteId?.trim() ? { id: request.remoteId.trim() } : {}),
       name: request.name.trim(),
       ...(iconUrl === undefined ? {} : { icon: iconUrl }),
       version: request.version?.trim() || 'v1.0.0',
       tags: request.tags.join(','),
-      domain: request.domain.trim(),
+      ...(request.domain?.trim() ? { domain: request.domain.trim() } : {}),
+      ...(request.bizScene?.trim() ? { bizScene: request.bizScene.trim() } : {}),
+      ...(request.skillIds?.trim() ? { skillIds: request.skillIds.trim() } : {}),
+      ...(request.mcpIds?.trim() ? { mcpIds: request.mcpIds.trim() } : {}),
+      ...(request.memberIds?.trim() ? { memberIds: request.memberIds.trim() } : {}),
       capability: request.capability.trim(),
-      description: definition.description,
+      description,
       owner: request.owner.trim(),
       department: request.department.trim(),
       isPublic: request.isPublic.trim() || '1',
       sourceNode: request.sourceNode.trim(),
       // `reason` is what moves the asset from draft (1) to pending review (2).
-      ...(request.listed ? { reason: `专家「${request.name.trim()}」上架申请` } : {}),
+      ...(reason ? { reason } : {}),
       attachmentInfo: { fileName, filePath, fileSize: String(bytes.byteLength) },
     };
     let result: unknown;
@@ -2992,8 +3222,9 @@ export class ExpertsManager extends Service implements ExpertsService {
     } catch (error) {
       throw new ExpertsError('experts/remote-unavailable', listingFailure(error));
     }
+    if (stagedIdToClear) await this.discardStaged(stagedIdToClear);
     const message = listingMessageOf(result) ?? '上架申请已提交。';
-    await this.audit(actor, 'experts.submit-listing', expert.id, 'succeeded', 'experts/submit-listing-succeeded', { listed: String(request.listed) });
+    await this.audit(actor, 'experts.submit-listing', auditExpertId, 'succeeded', 'experts/submit-listing-succeeded', { listed: String(request.listed) });
     return message;
   }
 

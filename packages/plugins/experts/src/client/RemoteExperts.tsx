@@ -3,7 +3,7 @@ import * as React from 'react';
 import { applyStatusTone, Button, CardSkeleton, formatTagVersion, Modal, QueryOverlay, TongyunConfirmModal, TongyunTagScrollRow, TongyunTagSingle } from 'workdsh-ui';
 import type { ExpertDefinition, ExpertDependencyPlan, InstallReceipt, RemoteExpertApplyStatus, RemoteExpertScene, RemoteExpertSummary } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
-import { EXPERT_AUTH_SSO } from './management.js';
+import { AssetApplyModal, type AssetApplyMode } from './AssetApplyModal.js';
 import { ExpertDependencyDialog } from './ExpertDependencyDialog.js';
 import { ExpertWorkSummary } from './ExpertWorkSummary.js';
 import { CategoryBar } from './components/CategoryBar.js';
@@ -34,8 +34,6 @@ interface RemoteExpertsProps {
   readonly onOpenInstalled?: (expertId: string, remote: { remoteKey: string; boundSessions: number }) => void;
   /** 后台目录总数：页签上的数量用它，首次加载完成前由面板保持未知。 */
   readonly onTotal?: (total: number) => void;
-  /** 绑定不可用时交给面板统一弹窗提醒，再打开后台登录页。 */
-  readonly onSsoPrompt?: (url: string) => void;
 }
 
 /** 安装状态是客户端过滤：一页被过滤空时继续向后取，最多补拉这么多页。 */
@@ -88,13 +86,7 @@ function workDefinition(item: RemoteExpertSummary): ExpertDefinition {
   };
 }
 
-/** 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器。 */
-function openAdminSso(url: string): void {
-  const popup = window.open(url, '_blank', 'noopener');
-  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
-}
-
-export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey = 0, onOpenInstalled, onTotal, onSsoPrompt }: RemoteExpertsProps) {
+export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey = 0, onOpenInstalled, onTotal }: RemoteExpertsProps) {
   const [state, setState] = useState<ExpertMarketListState>(emptyExpertMarketList);
   const [detail, setDetail] = useState<RemoteExpertSummary>();
   const [available, setAvailable] = useState(true);
@@ -118,8 +110,10 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
   const [gateEnforced, setGateEnforced] = useState(true);
   /** 关闸时把后台 isAuthorized 统一按 Y 处理：安装不置灰、申请入口隐藏。 */
   const authorizedOf = (item: RemoteExpertSummary): boolean => gateEnforced ? item.authorized : true;
-  /** 申请/取消申请跳转占用：与安装分开，避免互相禁用。 */
-  const [ssoBusy, setSsoBusy] = useState(false);
+  /** 授权申请弹窗占用：与安装分开，避免互相禁用。 */
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authTarget, setAuthTarget] = useState<{ readonly assetId: string; readonly title: string; readonly mode: AssetApplyMode }>();
   /** 卸载确认弹窗：与技能市场一致，先弹确认再执行，不再用原生 confirm。 */
   const [confirmUninstall, setConfirmUninstall] = useState<RemoteExpertSummary>();
   /** 安装前依赖检查：计划查询中禁用该条目的安装按钮，避免重复触发。 */
@@ -334,46 +328,28 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
     } finally { setActing(undefined); }
   };
 
-  /** 点过申请/取消申请后置位：用户从后台回到本页时消费一次，强制重拉市场列表。 */
-  const pendingAuthRefresh = useRef(false);
-  /**
-   * 授权申请 / 取消申请：沿用技能市场的单点登录方式。
-   * assetType 按专家类型注入（agent → expert、team → expert_group），assetId 取后台主键。
-   */
-  const openAuth = async (action: 'apply' | 'cancel', assetId: string) => {
-    if (ssoBusy) return;
-    setSsoBusy(true); setError(''); setNotice(undefined);
-    try {
-      const target = EXPERT_AUTH_SSO[action];
-      const result = await management.adminSsoFor(EXPERT_AUTH_SSO.menuId, {
-        ...target,
-        assetType: kind === 'team' ? 'expert_group' : 'expert',
-        assetId,
-      });
-      // 申请状态要等用户在后台操作完才变化：记一个标记，回到本页时强制重拉市场列表。
-      pendingAuthRefresh.current = true;
-      if (result.degraded && onSsoPrompt) onSsoPrompt(result.url);
-      else openAdminSso(result.url);
-    } catch (cause) { setError(messageOf(cause)); }
-    finally { setSsoBusy(false); }
+  /** 授权申请 / 取消申请：桌面弹窗直提。 */
+  const openAuthApply = (mode: AssetApplyMode, item: RemoteExpertSummary) => {
+    setError(''); setNotice(undefined); setAuthError('');
+    setAuthTarget({ assetId: item.remoteId, title: item.name, mode });
   };
-
-  /**
-   * 回跳刷新：市场卡片的申请状态只来自后台列表，宿主没有索引缓存需要绕过，
-   * 但此前这条路径完全没触发重拉，导致返回后仍显示「申请」。
-   * Electron 切回窗口通常只有 window focus，没有 visibilitychange，两个信号都听。
-   */
-  useEffect(() => {
-    const onReturn = () => {
-      if (!pendingAuthRefresh.current) return;
-      pendingAuthRefresh.current = false;
-      void load();
-    };
-    const onVisible = () => { if (document.visibilityState === 'visible') onReturn(); };
-    window.addEventListener('focus', onReturn);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { window.removeEventListener('focus', onReturn); document.removeEventListener('visibilitychange', onVisible); };
-  }, [load]);
+  const submitAuthApply = async (reason: string) => {
+    if (!authTarget || authBusy) return;
+    setAuthBusy(true); setAuthError('');
+    try {
+      const assetType = kind === 'team' ? 'expert_group' : 'expert';
+      if (authTarget.mode === 'apply') {
+        await management.applyAsset({ assetType, assetId: authTarget.assetId, reason });
+      } else {
+        await management.withdrawAsset({ assetType, assetId: authTarget.assetId });
+      }
+      setAuthTarget(undefined);
+      setNotice(authTarget.mode === 'apply' ? '授权申请已提交。' : '授权申请已撤回。');
+      await load();
+      onChanged();
+    } catch (cause) { setAuthError(messageOf(cause)); }
+    finally { setAuthBusy(false); }
+  };
 
   // 数量取当前查询下面的真实条数口径（后台 total），安装状态过滤会影响可见卡片数。
   const entries = marketItemsByInstall(state.items, installFilter);
@@ -477,8 +453,8 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
             </div>
             <div className="market-card-actions">
               {/* 按钮顺序与技能市场一致：申请 → 取消申请 → 安装 → 卸载。 */}
-              {applicable ? <button type="button" className="market-action primary" aria-label={`申请${kindLabel} ${item.name}`} disabled={ssoBusy} onClick={() => void openAuth('apply', item.remoteId)}>申请</button> : null}
-              {cancelable ? <button type="button" className="market-action primary" aria-label={`取消申请 ${item.name}`} disabled={ssoBusy} onClick={() => void openAuth('cancel', item.remoteId)}>取消申请</button> : null}
+              {applicable ? <button type="button" className="market-action primary" aria-label={`申请${kindLabel} ${item.name}`} disabled={authBusy} onClick={() => openAuthApply('apply', item)}>申请</button> : null}
+              {cancelable ? <button type="button" className="market-action primary" aria-label={`取消申请 ${item.name}`} disabled={authBusy} onClick={() => openAuthApply('withdraw', item)}>取消申请</button> : null}
               {!installed ? <button type="button" className="install" disabled={working || installBlockedReason(item, authorizedOf(item)) !== undefined} title={installBlockedReason(item, authorizedOf(item)) ?? '安装到本地'} onClick={() => void install(item)}>{working ? '安装中…' : '安装'}</button> : null}
               {installed && installed.status === 'missing-dependency' ? <button type="button" className="install" disabled={working || installBlockedReason(item, authorizedOf(item)) !== undefined} title={installBlockedReason(item, authorizedOf(item)) ?? '重新发布该专家'} onClick={() => void install(item)}>{working ? '处理中…' : '重试发布'}</button> : null}
               {installed && installed.updateAvailable && installed.status !== 'missing-dependency' ? <button type="button" className="install" disabled={working || installBlockedReason(item, authorizedOf(item)) !== undefined} title={installBlockedReason(item, authorizedOf(item)) ?? '更新到最新版本'} onClick={() => void install(item)}>{working ? '更新中…' : '更新'}</button> : null}
@@ -511,8 +487,8 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
               {detail.version}{detail.domainLabel ? ` · ${detail.domainLabel}` : ''} · {detail.expertType === 'team' ? '专家团' : '专家'} · {detail.installed ? '已安装' : '未安装'}
             </p>
             <div className="detail-head-actions">
-              {gateEnforced && !authorizedOf(detail) && detail.applyStatus !== 'pending' ? <Button variant="primary" className="summon" disabled={ssoBusy} onClick={() => void openAuth('apply', detail.remoteId)}>申请</Button> : null}
-              {gateEnforced && !authorizedOf(detail) && detail.applyStatus === 'pending' ? <Button className="summon" disabled={ssoBusy} onClick={() => void openAuth('cancel', detail.remoteId)}>取消申请</Button> : null}
+              {gateEnforced && !authorizedOf(detail) && detail.applyStatus !== 'pending' ? <Button variant="primary" className="summon" disabled={authBusy} onClick={() => openAuthApply('apply', detail)}>申请</Button> : null}
+              {gateEnforced && !authorizedOf(detail) && detail.applyStatus === 'pending' ? <Button className="summon" disabled={authBusy} onClick={() => openAuthApply('withdraw', detail)}>取消申请</Button> : null}
               {!detail.installed ? <Button variant="primary" className="summon" disabled={acting === detail.remoteId || installBlockedReason(detail, authorizedOf(detail)) !== undefined}
                 title={installBlockedReason(detail, authorizedOf(detail)) ?? '安装到本地'}
                 onClick={() => void install(detail)}>{acting === detail.remoteId ? '安装中…' : '安装'}</Button> : null}
@@ -568,6 +544,15 @@ export function RemoteExperts({ management, kind, keyword, onChanged, reloadKey 
         void executeInstall(dependencyDialog.item, true, true);
       }}
     /> : null}
+    <AssetApplyModal
+      open={Boolean(authTarget)}
+      mode={authTarget?.mode ?? 'apply'}
+      assetName={authTarget?.title ?? ''}
+      busy={authBusy}
+      error={authError}
+      onClose={() => { if (!authBusy) { setAuthTarget(undefined); setAuthError(''); } }}
+      onSubmit={submitAuthApply}
+    />
     {/* 卸载确认：与技能市场同一套 confirm-dialog 结构与文案口径。 */}
     <TongyunConfirmModal
       open={Boolean(confirmUninstall)}

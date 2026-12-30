@@ -60,6 +60,13 @@ export interface ConnectorTool {
   readonly parameters: readonly ConnectorToolParameter[];
 }
 
+/** 本机自建归属：与技能安装清单、专家 ResourceOwner 同口径。 */
+export interface ConnectorOwner {
+  readonly organizationId: string;
+  readonly ownerPrincipalId: string;
+  readonly scope: 'personal';
+}
+
 export interface ConnectorInstallManifest {
   readonly assetType: 'mcp';
   /** 后台资产编号；内置与自建没有。 */
@@ -67,6 +74,11 @@ export interface ConnectorInstallManifest {
   readonly source: 'market' | 'builtin' | 'local';
   readonly installedAt: string;
   readonly version?: string;
+  /**
+   * 创建人：仅 local 自建写入；市场 / 内置不写。
+   * 缺省表示历史无归属；列表侧仍可见，新建会落盘后按登录人过滤。
+   */
+  readonly owner?: ConnectorOwner;
   /**
    * 定义摘要：对 serverName/transport/command/args/url/title 求 sha256。
    * 连接器没有文件清单，启用前只能校验定义本身；旧记录没有该字段时视为「无法校验」。
@@ -105,6 +117,11 @@ export interface ConnectorSummary {
   readonly originId?: string;
   /** 安装清单：启用判定只认它（来源 + 后台编号）；旧记录没有时由启动回填补写。 */
   readonly installManifest?: ConnectorInstallManifest;
+  /**
+   * 是否属于当前登录人创建的自建 MCP。
+   * 「我的创建」只展示该字段为真的条目；缺省/假表示未认领或非本人。
+   */
+  readonly ownedByMe?: boolean;
   /** 市场分类名称（安装时取市场 bizSceneList 文案，多值全部保留）；自建实例为空。 */
   readonly categories: readonly string[];
   /** 市场原始 serviceId：只有本地 serverName 被换算过时才有值，供卸载上报回传后台。 */

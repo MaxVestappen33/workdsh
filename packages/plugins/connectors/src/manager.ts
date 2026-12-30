@@ -5,12 +5,33 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import * as McpClient from '@deepseek-ai/dsh-mcp-client';
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain';
-import type { ConnectorAssetLookup, ConnectorConfigView, ConnectorInput, ConnectorManagementService, ConnectorState, ConnectorSummary, ConnectorTool } from './shared.js';
+import type { ActorContext, IdentityService } from 'workdsh-contracts';
+import type { ConnectorAssetLookup, ConnectorConfigView, ConnectorInput, ConnectorManagementService, ConnectorOwner, ConnectorState, ConnectorSummary, ConnectorTool } from './shared.js';
 import { requestHeadersOf } from './shared.js';
 import { forceLegacyProtocol, installMcpCompat, isProtocolEraMismatch } from './mcp-compat.js';
 import { connectorDefinitionSchema, connectorSelectionsDomainSpec, connectorsDomainSpec, type ConnectorDefinition, type ConnectorSelection } from './storage.js';
 
-declare module '@deepseek-ai/cordis' { interface Context { workdshConnectors: ConnectorManagementService; } }
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    workdshConnectors: ConnectorManagementService;
+    workdshIdentity?: IdentityService;
+  }
+}
+
+/**
+ * MCP「我的创建」归属：仅创建人是当前登录人。
+ * 已落盘 owner 严格匹配；历史无归属的自建仍可见，避免升级后列表被清空。
+ */
+const ownedByActor = (
+  manifest: ConnectorDefinition['installManifest'] | undefined,
+  actor: ActorContext | undefined,
+): boolean => {
+  if (manifest?.source === 'market' || manifest?.source === 'builtin') return false;
+  if (!manifest?.owner) return true;
+  if (!actor) return false;
+  return manifest.owner.ownerPrincipalId === actor.principalId
+    && manifest.owner.organizationId === actor.organizationId;
+};
 
 const serverPath = fileURLToPath(new URL('./example-server.mjs', import.meta.url));
 /**
@@ -143,7 +164,7 @@ export interface ConnectorManagerOptions {
 
 /** Persist connector instances here; delegate protocol, transport, discovery and reconnect to official MCP clients. */
 export class ConnectorManager extends Service implements ConnectorManagementService {
-  static inject = ['storageDomain', 'tools', 'mcpResources', 'agents', 'credentials', 'workdshSessionAccess'];
+  static inject = ['storageDomain', 'tools', 'mcpResources', 'agents', 'credentials', 'workdshSessionAccess', 'workdshIdentity'];
   private definitions?: KvTable<string, ConnectorDefinition>;
   private selections?: KvTable<string, ConnectorSelection>;
   private readonly runtimes = new Map<string, Runtime>();
@@ -191,8 +212,10 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
   }
 
   async list(signal?: AbortSignal): Promise<readonly ConnectorSummary[]> {
-    signal?.throwIfAborted(); const rows: ConnectorSummary[] = [];
-    for (const [, definition] of this.table().entries()) rows.push(await this.summary(definition, signal));
+    signal?.throwIfAborted();
+    const actor = await this.currentActor(signal);
+    const rows: ConnectorSummary[] = [];
+    for (const [, definition] of this.table().entries()) rows.push(await this.summary(definition, signal, actor));
     return rows.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
   }
 
@@ -215,15 +238,18 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
       const headers = inputHeaders(input);
       const authorizationCredentialRef = headers ? this.credentialName(normalized.serverName) : undefined;
       if (headers && authorizationCredentialRef) await this.ctx.credentials.set(refFor(authorizationCredentialRef), JSON.stringify(headers));
+      const owner = normalized.originId ? undefined : await this.localOwner();
       const definition: ConnectorDefinition = {
         id, ...normalized,
         // 连接器没有资产目录：清单写进记录值，市场装下来的把后台编号显式记在 assetId。
+        // 自建 MCP 记当前登录人，供「我的创建」按创建人过滤。
         installManifest: {
           assetType: 'mcp',
           ...(normalized.originId ? { assetId: normalized.originId } : {}),
           source: normalized.originId ? 'market' : 'local',
           installedAt: now,
           digest: definitionDigest(normalized),
+          ...(owner ? { owner } : {}),
         },
         ...(authorizationCredentialRef ? { authorizationCredentialRef } : {}), enabled: true, createdAt: now, updatedAt: now,
       };
@@ -453,13 +479,32 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
     if (child) await child.dispose(); runtime.state = remainsEnabled ? 'offline' : 'disabled';
   }
 
-  private async summary(definition: ConnectorDefinition, signal?: AbortSignal): Promise<ConnectorSummary> {
+  private async currentActor(signal?: AbortSignal): Promise<ActorContext | undefined> {
+    try {
+      const identity = this.ctx.workdshIdentity ?? this.ctx.reflect.get('workdshIdentity') as IdentityService | undefined;
+      return identity ? await identity.resolve(undefined, signal) : undefined;
+    } catch { return undefined; }
+  }
+
+  private async localOwner(signal?: AbortSignal): Promise<ConnectorOwner | undefined> {
+    const actor = await this.currentActor(signal);
+    if (!actor?.principalId?.trim() || !actor.organizationId?.trim()) return undefined;
+    return {
+      organizationId: actor.organizationId,
+      ownerPrincipalId: actor.principalId,
+      scope: 'personal',
+    };
+  }
+
+  private async summary(definition: ConnectorDefinition, signal?: AbortSignal, actor?: ActorContext): Promise<ConnectorSummary> {
     const health = await this.health(definition, signal);
     const gate = this.gateProbe();
     let authState: 'unauthorized' | 'revoked' | undefined;
     let authReason: string | undefined;
     let expiresAt: string | undefined;
     const manifest = definition.installManifest;
+    const resolvedActor = actor ?? await this.currentActor(signal);
+    const mine = ownedByActor(manifest, resolvedActor);
     if (gate?.enabled('mcp') && manifest?.source === 'market' && manifest.assetId) {
       const assetId = manifest.assetId;
       // 条目有效期：只在闸门开启且快照命中、条目带结束时间时有值。
@@ -497,6 +542,7 @@ export class ConnectorManager extends Service implements ConnectorManagementServ
       tools: health.tools, resourceCount: health.resourceCount, resourceTemplateCount: health.resourceTemplateCount, lastCheckedAt: new Date().toISOString(),
       ...(definition.originId ? { originId: definition.originId } : {}), categories: definition.categories ?? [],
       ...(definition.installManifest ? { installManifest: definition.installManifest } : {}),
+      ownedByMe: mine,
       ...(definition.marketServiceId ? { marketServiceId: definition.marketServiceId } : {}),
       ...(authState ? { authState, ...(authReason ? { authReason } : {}) } : {}),
       ...(expiresAt ? { expiresAt } : {}),

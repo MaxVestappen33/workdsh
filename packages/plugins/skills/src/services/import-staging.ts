@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { unzipSync } from 'fflate';
 import { snapshotAssetFiles, type AssetManifestFile } from 'workdsh-asset-manifest';
@@ -173,7 +173,26 @@ export class SkillImportStaging {
    */
   async read(id: string): Promise<{ readonly fileName: string; readonly bytes: Uint8Array }> {
     const receipt = await this.readReceipt(id);
-    const bytes = new Uint8Array(await readFile(join(this.root, id, `upload${extname(receipt.fileName).toLowerCase()}`)));
+    const extension = extname(receipt.fileName).toLowerCase();
+    const uploadPath = join(this.root, id, `upload${extension}`);
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await readFile(uploadPath));
+    } catch (error) {
+      // 旧版 markdown 暂存曾把 upload.md rename 成 tree/SKILL.md；兼容回退并给出可读错误。
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && extension === '.md') {
+        try {
+          bytes = new Uint8Array(await readFile(join(receipt.source, 'SKILL.md')));
+        } catch (fallback) {
+          if ((fallback as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('skill/import-expired');
+          throw fallback;
+        }
+      } else if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error('skill/import-expired');
+      } else {
+        throw error;
+      }
+    }
     if (!bytes.byteLength) throw new Error('skill/import-empty');
     return { fileName: receipt.fileName, bytes };
   }
@@ -181,7 +200,8 @@ export class SkillImportStaging {
   private async stageMarkdown(input: string, directory: string): Promise<string> {
     const target = join(directory, 'tree');
     await mkdir(target, { mode: 0o700 });
-    await rename(input, join(target, 'SKILL.md'));
+    // 保留 upload.md：上架提交 read() 要读原始上传字节；同时复制一份供预检。
+    await writeFile(join(target, 'SKILL.md'), await readFile(input), { flag: 'wx', mode: 0o600 });
     return target;
   }
 
