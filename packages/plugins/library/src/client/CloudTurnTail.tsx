@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { TongyunConfirmModal } from 'workdsh-ui'
 import { useDesktopAccount } from './cloud-account.js'
 import { cloudLibraryStore, useCloudEntry, useCloudVersion, type CloudEntry, type CloudUploadOutcome } from './cloud-store.js'
 import { cloudActionsCss } from './styles.js'
@@ -207,6 +208,8 @@ export function CloudTurnTail({ sessionId, turn }: TurnTailProps) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<UploadResult>()
+  // 上传成功后暂存的汇总：先弹「上传成功」提示，点「确定」关闭后再执行原本的结果收尾逻辑。
+  const [pendingSuccess, setPendingSuccess] = useState<UploadResult>()
   const [confirmAt, setConfirmAt] = useState<{ readonly left: number; readonly top: number }>()
   const selectAllRef = useRef<HTMLInputElement>(null)
 
@@ -238,12 +241,17 @@ export function CloudTurnTail({ sessionId, turn }: TurnTailProps) {
     setModalOpen(true)
   }
   const closeModal = (): void => { if (!running) setModalOpen(false) }
+  const confirmSuccess = (): void => {
+    if (pendingSuccess) setResult(pendingSuccess)
+    setPendingSuccess(undefined)
+  }
   const runUploads = async (targets: readonly PresentedFile[]): Promise<void> => {
     if (running || targets.length === 0) return
     const queue = targets.filter((file) => isCandidate(cloudLibraryStore.get(urlOf(file))))
     const skipped = targets.length - queue.length
     setRunning(true)
     setResult(undefined)
+    setPendingSuccess(undefined)
     let done = 0
     let failed = 0
     let cancelled = 0
@@ -253,8 +261,11 @@ export function CloudTurnTail({ sessionId, turn }: TurnTailProps) {
       else if (outcome === 'cancelled') cancelled += 1
       else failed += 1
     }
-    setResult({ done, skipped, failed, cancelled })
     setRunning(false)
+    const final: UploadResult = { done, skipped, failed, cancelled }
+    // 全部成功（无失败、无取消，且至少上传了一个）时先弹成功提示，点「确定」后再走原有的结果汇总逻辑。
+    if (done > 0 && failed === 0 && cancelled === 0) setPendingSuccess(final)
+    else setResult(final)
   }
 
   const allSelected = chosen.length === files.length && files.length > 0
@@ -361,6 +372,18 @@ export function CloudTurnTail({ sessionId, turn }: TurnTailProps) {
           </div>
         </div>
       </Modal>
+      <TongyunConfirmModal
+        open={pendingSuccess !== undefined}
+        label="上传成功"
+        title="上传成功"
+        subtitle={pendingSuccess ? `已将 ${pendingSuccess.done} 个文件上传到云端资料库${pendingSuccess.skipped ? `，跳过 ${pendingSuccess.skipped} 个已上传文件` : ''}。` : undefined}
+        width={400}
+        closable={false}
+        maskClosable={false}
+        keyboard={false}
+        onClose={confirmSuccess}
+        buttons={[{ text: '确定', tone: 'primary', onClick: confirmSuccess }]}
+      />
     </div>
   )
 }

@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { ReactElement } from 'react'
 import { FloatingBallSettingSection, type SettingJumps } from './client/section.js'
+import { WorkspaceSettingSection, WorkspaceSettingsIcon } from './client/workspace-section.js'
 import { SETTING_STYLES } from './client/styles.js'
 
 export const name = 'workdsh-tongyun-mini-assistant-setting-client'
@@ -16,6 +17,12 @@ export const SETTINGS_SECTION = 'workdsh-tongyun-mini-assistant-setting'
 export const SETTINGS_LABEL = '桌面悬浮球'
 /** 排在官方「通用设置」(0)、「模型」(10) 与「模型管理」(11) 之后、「内置插件」(15) 之前。 */
 const SETTINGS_ORDER = 12
+/** 本页在 `settings.section` 中的分区 id。 */
+export const WORKSPACE_SETTINGS_SECTION = 'workdsh-workspace-settings'
+/** 设置导航中的页面名称。 */
+export const WORKSPACE_SETTINGS_LABEL = '工作区设置'
+/** 紧随「插件设置」(100) 之后，位于设置导航末尾。 */
+const WORKSPACE_SETTINGS_ORDER = 101
 /** 模型市场插件注册的模型管理分区 id。 */
 const MODEL_MARKET_SECTION = 'workdsh-model-market'
 /** 「专家 · 技能 · 连接器」页面里技能与专家两个能力面板的 main key。 */
@@ -132,6 +139,18 @@ export function apply(ctx: Context): void {
     label: SETTINGS_LABEL,
     order: SETTINGS_ORDER,
   }, () => <SettingsSection ctx={ctx} />))
+
+  // 工作区设置：内容与登录后的「设置工作区地址」弹窗一致，排在设置导航末尾。
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: WORKSPACE_SETTINGS_SECTION,
+    label: WORKSPACE_SETTINGS_LABEL,
+    order: WORKSPACE_SETTINGS_ORDER,
+  }, () => <WorkspaceSettingSection onClose={() => { settingsShellActions(ctx)?.close?.() }} />))
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+    name: 'settings.section.icon',
+    id: WORKSPACE_SETTINGS_SECTION,
+  }, WorkspaceSettingsIcon))
 
   // 设置面板按需挂载：合并同一帧内的多次 DOM 变更后再补图标。
   ctx.effect(() => {

@@ -36,6 +36,8 @@ import type {
 export interface CloudLibraryServiceOptions {
   readonly paths?: Partial<CloudLibraryPaths>
   readonly resourcePaths?: Partial<CloudResourcePaths>
+  /** 打包期特性开关：false 时整个云端资料库在 Host 侧关闭，默认 true 兼容未注入配置的环境。 */
+  readonly enabled?: boolean
 }
 
 interface SessionQueryLike {
@@ -121,11 +123,13 @@ export class CloudLibraryService extends Service {
   private readonly jobs = new Map<string, UploadJob>()
   private readonly paths: CloudLibraryPaths
   private readonly resourcePaths: CloudResourcePaths
+  private readonly enabled: boolean
 
   constructor(ctx: Context, options: CloudLibraryServiceOptions = {}) {
     super(ctx, 'workdshCloudLibrary')
     this.paths = { ...CLOUD_LIBRARY_DEFAULT_PATHS, ...options.paths }
     this.resourcePaths = { ...CLOUD_RESOURCE_DEFAULT_PATHS, ...options.resourcePaths }
+    this.enabled = options.enabled ?? true
   }
 
   async [Service.init](): Promise<void> {
@@ -134,8 +138,9 @@ export class CloudLibraryService extends Service {
     this.ctx.effect(() => () => domain.close(), 'workdshCloudLibrary.domainClose')
   }
 
-  /** 当前是否账号登录模式；企业/本地身份不开放云端资料库入口。 */
+  /** 当前是否账号登录模式；特性开关关闭、企业/本地身份均不开放云端资料库入口。 */
   accountEnabled(): boolean {
+    if (!this.enabled) return false
     try { return this.ctx.workdshIdentity.profile().resolvedBy === CLOUD_LIBRARY_ACCOUNT_PROVIDER } catch { return false }
   }
 

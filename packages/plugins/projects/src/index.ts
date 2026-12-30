@@ -13,7 +13,7 @@ export async function apply(ctx:Context,options:ProjectOptions={}){
   await ctx.plugin(ProjectManager);
   await ctx.plugin({
     name:'workdsh-projects-integration',
-    inject:[...inject,'systemPrompt','workdshProjects','workspaceController'],
+    inject:[...inject,'systemPrompt','workdshProjects','workspaceController','agents','workingDirectory','sessionPersistence'],
     apply(integration:Context){registerProjectConnection(integration,options.workspaceRoot);registerProjectContextInjection(integration);},
   });
   await ctx.plugin({

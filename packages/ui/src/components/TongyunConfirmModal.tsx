@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 export type TongyunConfirmTone = 'primary' | 'secondary' | 'danger' | 'danger-outline';
 
@@ -133,7 +134,9 @@ export function TongyunConfirmModal({
   const anyLoading = confirmLoading || buttons.some(button => button.loading);
   const ariaLabel = label ?? (typeof title === 'string' ? title : '确认');
 
-  return (
+  // Portal to document.body so the overlay escapes any isolation/stacking context
+  // in the host panel (e.g. the right sidebar document preview) and stays on top.
+  return createPortal(
     <div
       className="wd-confirm-mask"
       data-centered={centered}
@@ -183,6 +186,7 @@ export function TongyunConfirmModal({
           </div>
         ) : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

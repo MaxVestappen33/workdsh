@@ -142,7 +142,7 @@ export function apply(ctx: Context, config: Config): void {
   const scrubbedMcpEnv = Object.fromEntries(Object.keys(process.env)
     .filter(key => key.toUpperCase().startsWith('PLAYWRIGHT_MCP_'))
     .map(key => [key, '']));
-  let resources!: SessionResources<BrowserResource>;
+  const resourcesByAgent = new Map<Agent, SessionResources<BrowserResource>>();
   const ready = new Set<Agent>();
   const active = new Set<Agent>();
   const revisions = new Map<Agent, number>();
@@ -153,6 +153,88 @@ export function apply(ctx: Context, config: Config): void {
     revisions.set(agent, (revisions.get(agent) ?? 0) + 1);
   };
 
+  /**
+   * worker 意外退出 / CDP 断开后丢弃该会话的旧资源并重新预热，重建隐藏 worker 与 MCP 客户端。
+   * 只影响失效的单个 Agent，其他会话不受牵连；重建期间 ready 先移除，避免右侧浏览器面板
+   * 命中已失效的端点而反复报 ECONNREFUSED。
+   */
+  const rebuild = (agent: Agent): void => {
+    if (stopping) return;
+    const current = resourcesByAgent.get(agent);
+    if (current === undefined) return;
+    resourcesByAgent.delete(agent);
+    ready.delete(agent);
+    active.delete(agent);
+    revisions.delete(agent);
+    void current.dispose().catch(error => {
+      if (!stopping) ctx.logger.warn(`${MCP_NAME}: browser rebuild cleanup failed: ${String(error)}`);
+    });
+    void warm(agent).catch(error => {
+      if (!stopping) ctx.logger.warn(`${MCP_NAME}: browser rebuild prewarm failed: ${String(error)}`);
+    });
+  };
+
+  const resourcesFor = (agent: Agent): SessionResources<BrowserResource> => {
+    let current = resourcesByAgent.get(agent);
+    if (current === undefined) {
+      let self: SessionResources<BrowserResource>;
+      self = new SessionResources<BrowserResource>(ctx, {
+        label: MCP_NAME,
+        exclusive: false,
+        async open(owner, signal) {
+          const browser = config.electronExecutable?.trim()
+            ? await launchManagedElectron(config.electronExecutable, signal, config.electronApplication)
+            : await launchManagedChromium(config.executablePath!, signal);
+          const scope = createScope(ctx, owner);
+          try {
+            signal.throwIfAborted();
+            scope.ctx.on('tools/execute', async (exec, next) => {
+              if (!exec.name.startsWith(TOOL_PREFIX)) return next();
+              if (exec.agent !== owner) {
+                if (ctx.tools.get(exec.name, exec.agent) !== ctx.tools.get(exec.name, owner)) return next();
+                throw new Error(`${MCP_NAME}: browser tool belongs to another Session`);
+              }
+              return next();
+            });
+            await scope.ctx.plugin(McpClient, McpClient.Config({
+              transport: 'stdio',
+              serverName: MCP_NAME,
+              command: process.execPath,
+              args: [cli, '--browser', 'chromium', '--cdp-endpoint', browser.endpoint, '--output-dir', join(outputRoot, String(owner.id))],
+              env: scrubbedMcpEnv,
+              ...owner.session.header.cwd === undefined ? {} : { cwd: owner.session.header.cwd },
+              ...config.toolCallTimeoutMs === undefined ? {} : { toolCallTimeoutMs: config.toolCallTimeoutMs },
+              failOnStartupError: true,
+              reconnect: { enabled: false },
+            }));
+            signal.throwIfAborted();
+            // worker 启动后崩溃 / CDP 断连时，重建该会话的浏览器与 MCP 客户端。
+            void browser.lost?.then(() => {
+              if (!stopping && resourcesByAgent.get(owner) === self) rebuild(owner);
+            });
+            return {
+              value: { browser, scope },
+              async close() {
+                ready.delete(owner);
+                active.delete(owner);
+                revisions.delete(owner);
+                try { await scope.dispose(); }
+                finally { await browser.close(); }
+              },
+            };
+          } catch (error) {
+            try { await scope.dispose(); }
+            finally { await browser.close(); }
+            throw error;
+          }
+        },
+      });
+      resourcesByAgent.set(agent, self);
+      current = self;
+    }
+    return current;
+  };
+
   const view = async (
     agent: Agent,
     signal: AbortSignal,
@@ -160,7 +242,7 @@ export function apply(ctx: Context, config: Config): void {
   ): Promise<BrowserFrame> => {
     if (stopping || !ready.has(agent)) throw new Error(`${MCP_NAME}: Session browser is unavailable`);
     const revision = revisions.get(agent) ?? 0;
-    return resources.run(agent, signal, async ({ browser }, combined) => {
+    return resourcesFor(agent).run(agent, signal, async ({ browser }, combined) => {
       combined.throwIfAborted();
       const page = browser.context.pages().at(-1);
       if (!page || page.isClosed()) throw new Error(`${MCP_NAME}: Session has no browser page`);
@@ -190,8 +272,8 @@ export function apply(ctx: Context, config: Config): void {
     });
   };
   ctx.provide('workdshBrowserSession', {
-    available: agent => !stopping && ready.has(agent) && resources.available(agent),
-    active: agent => !stopping && active.has(agent) && resources.available(agent),
+    available: agent => !stopping && ready.has(agent) && (resourcesByAgent.get(agent)?.available(agent) ?? false),
+    active: agent => !stopping && active.has(agent) && (resourcesByAgent.get(agent)?.available(agent) ?? false),
     revision: agent => revisions.get(agent) ?? 0,
     capture: (agent, signal) => view(agent, signal),
     click: (agent, x, y, signal) => {
@@ -233,56 +315,10 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.effect(function* () {
     yield ctx.browserUse.register(MCP_NAME as BrowserUseProviderName);
-    resources = new SessionResources(ctx, {
-      label: MCP_NAME,
-      exclusive: false,
-      async open(agent, signal) {
-        const browser = config.electronExecutable?.trim()
-          ? await launchManagedElectron(config.electronExecutable, signal, config.electronApplication)
-          : await launchManagedChromium(config.executablePath!, signal);
-        const scope = createScope(ctx, agent);
-        try {
-          signal.throwIfAborted();
-          scope.ctx.on('tools/execute', async (exec, next) => {
-            if (!exec.name.startsWith(TOOL_PREFIX)) return next();
-            if (exec.agent !== agent) {
-              if (ctx.tools.get(exec.name, exec.agent) !== ctx.tools.get(exec.name, agent)) return next();
-              throw new Error(`${MCP_NAME}: browser tool belongs to another Session`);
-            }
-            return next();
-          });
-          await scope.ctx.plugin(McpClient, McpClient.Config({
-            transport: 'stdio',
-            serverName: MCP_NAME,
-            command: process.execPath,
-            args: [cli, '--browser', 'chromium', '--cdp-endpoint', browser.endpoint, '--output-dir', join(outputRoot, String(agent.id))],
-            env: scrubbedMcpEnv,
-            ...agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd },
-            ...config.toolCallTimeoutMs === undefined ? {} : { toolCallTimeoutMs: config.toolCallTimeoutMs },
-            failOnStartupError: true,
-            reconnect: { enabled: false },
-          }));
-          signal.throwIfAborted();
-          return {
-            value: { browser, scope },
-            async close() {
-              ready.delete(agent);
-              active.delete(agent);
-              revisions.delete(agent);
-              try { await scope.dispose(); }
-              finally { await browser.close(); }
-            },
-          };
-        } catch (error) {
-          try { await scope.dispose(); }
-          finally { await browser.close(); }
-          throw error;
-        }
-      },
-    });
     yield async () => {
       stopping = true;
-      await resources.dispose();
+      await Promise.all([...resourcesByAgent.values()].map(current => current.dispose()));
+      resourcesByAgent.clear();
       ready.clear();
       active.clear();
       revisions.clear();
@@ -293,7 +329,7 @@ export function apply(ctx: Context, config: Config): void {
   // 就已快照，所以真正的保证点放在“消息准入”（prompt）与后续步骤上；这样点击新会话
   // 立即返回，而首条消息发出时浏览器工具已经注册完成。
   const warm = async (agent: Agent, signal?: AbortSignal): Promise<void> => {
-    await resources.get(agent, signal);
+    await resourcesFor(agent).get(agent, signal);
     if (!stopping && ctx.agents.get(agent.id) === agent) ready.add(agent);
   };
 
@@ -340,7 +376,7 @@ export function apply(ctx: Context, config: Config): void {
     }
     await warm(agent, exec.signal);
     const revision = revisions.get(agent) ?? 0;
-    return resources.run(agent, exec.signal, async (_resource, combined) => {
+    return resourcesFor(agent).run(agent, exec.signal, async (_resource, combined) => {
       const original = exec.signal;
       exec.signal = combined;
       try {

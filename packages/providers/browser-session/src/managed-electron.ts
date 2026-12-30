@@ -108,6 +108,11 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
   let child: ChildProcess | undefined;
   let browser: Browser | undefined;
   let workerOutput = '';
+  // 运行期 worker 崩溃 / CDP 断开时给出信号，供上层重建会话浏览器；主动 close() 不触发。
+  let closing = false;
+  let resolveLost: (() => void) | undefined;
+  const lost = new Promise<void>(resolve => { resolveLost = resolve; });
+  const markLost = (): void => { if (!closing) resolveLost?.(); };
   try {
     const port = await vacantPort();
     const env = { ...process.env };
@@ -115,6 +120,8 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
     // WorkDSH 定制：保留 worker 输出捕获用于启动失败诊断；应用路径位置跟随
     // upstream 的 electronWorkerArguments（位置路径在开关之前，与 DSH 0.2.1 配套）。
     child = spawn(executable, electronWorkerArguments(port, profileDir, applicationPath), { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child.once('exit', markLost);
+    child.once('error', markLost);
     const captureWorkerOutput = (chunk: Buffer): void => {
       workerOutput = `${workerOutput}${chunk.toString('utf8')}`.slice(-2_048);
     };
@@ -123,15 +130,18 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
     const endpoint = await readyEndpoint(port, child, () => workerOutput, signal);
     const captureEndpoint = await readCaptureEndpoint(profileDir, signal);
     browser = await chromium.connectOverCDP(endpoint);
+    browser.on('disconnected', markLost);
     const context: BrowserContext | undefined = browser.contexts()[0];
     if (!context || context.pages().length === 0) throw new Error('Electron browser worker has no page');
     const ownedWorker = child;
     const ownedBrowser = browser;
-    let closing: Promise<void> | undefined;
+    let closePromise: Promise<void> | undefined;
     return {
       endpoint, profileDir, context,
       ...captureEndpoint === undefined ? {} : { captureEndpoint },
-      close: () => closing ??= (async () => {
+      lost,
+      close: () => closePromise ??= (async () => {
+        closing = true;
         try { await ownedBrowser.close(); }
         finally {
           try { await stopWorker(ownedWorker); }
@@ -140,6 +150,7 @@ export async function launchManagedElectron(executable: string, signal?: AbortSi
       })(),
     };
   } catch (error) {
+    closing = true;
     try { await browser?.close(); }
     finally {
       try { if (child) await stopWorker(child); }

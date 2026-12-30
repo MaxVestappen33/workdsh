@@ -13,6 +13,7 @@ import { LogoMark } from 'workdsh-ui';
 import { EMPTY_CATALOG, fetchPanelCatalog, findCatalogModelBySelection, type PanelCatalog } from './client/catalog.js';
 import { ensureFloatingWorkspace, floatingWorkspaceId, installWorkspaceDeleteGuard } from './client/workspace-guard.js';
 import { MINI_STYLES } from './client/styles.js';
+import { SinglePathEditProjectDialog, setSessionRefresher, syncWorkspaceSessionDirectories } from './client/single-path-edit-dialog.js';
 import {
   PANEL_MODES, evaluateWebModeAvailability, isPanelMode, namedKeyFor, panelModeDefinition,
   readDefaultPanelMode, readWebModeConfig, sessionKeyFor, type PanelMode,
@@ -70,6 +71,8 @@ declare global {
       getFloatingBallEnabled?: () => Promise<boolean>;
       setFloatingBallEnabled?: (enabled: boolean) => Promise<boolean>;
       onOpenSession?: (callback: (sessionId: string) => void) => () => void;
+      onWorkspaceAddressApply?: (callback: (rows: Array<{ workspaceId: string, workspacePath: string, name?: string }>) => void) => () => void;
+      reportWorkspaceAddressApply?: (result: { ok: boolean, error?: string }) => Promise<void>;
     };
   }
 }
@@ -1446,14 +1449,86 @@ function WebModeIntro(): React.ReactElement | null {
   );
 }
 
+/**
+ * 用单路径版本遮蔽官方「编辑工作区」弹窗（shell.overlay 的 workspace.edit-project 座位）。
+ * 未改动任何官方文件，复用官方注入面与 saveProject；卸载插件即恢复官方弹窗。
+ */
+function installSinglePathEditDialog(ctx: Context): void {
+  const SEAT = 'shell.overlay';
+  const ID = 'workspace.edit-project';
+  let dispose: (() => void) | undefined;
+  const take = (): void => {
+    if (dispose) return;
+    const original = ctx.slots.entriesOfSlot(SEAT as never)
+      .find(entry => entry.options.id === ID && typeof entry.inject === 'function');
+    if (!original?.inject) return;
+    const sessions = ctx.sessions as unknown as { refresh?: () => Promise<void> };
+    setSessionRefresher(() => sessions.refresh?.() ?? Promise.resolve());
+    dispose = ctx.slots.register(
+      { name: SEAT, id: ID, priority: -10, inject: original.inject, locale: original.locale } as never,
+      SinglePathEditProjectDialog as never,
+    );
+  };
+  ctx.effect(() => {
+    const stop = ctx.slots.subscribe(SEAT as never, take);
+    take();
+    return () => {
+      stop();
+      dispose?.();
+      dispose = undefined;
+      setSessionRefresher(undefined);
+    };
+  }, 'workdsh.tongyun-mini.single-path-edit-dialog');
+}
+
 /* ------------------------------------------------------------------ 入口 */
 
 export function apply(ctx: Context): void {
+  installSinglePathEditDialog(ctx);
   // 工作区保护与窗口无关：主窗口负责右键菜单隐藏与删除拦截，面板窗口也要装同一套。
   const workspacePort = ctx.workspaces as unknown as Parameters<typeof ensureFloatingWorkspace>[0];
   ctx.effect(() => installWorkspaceDeleteGuard(workspacePort), 'workdsh.tongyun-mini.workspace-guard');
   void ensureFloatingWorkspace(workspacePort);
   const taskShell = window.workdshShell;
+  const onWorkspaceAddressApply = taskShell?.onWorkspaceAddressApply;
+  const reportWorkspaceAddressApply = taskShell?.reportWorkspaceAddressApply;
+  if (onWorkspaceAddressApply !== undefined) {
+    // 主窗口：地址/名称设置弹窗保存后，经由官方 updateEnvironment / rename 更新运行中的 Host 内存与落盘，
+    // 再通过官方 workingDirectory.set 把该工作区下既有会话的工作目录一并迁移。
+    ctx.effect(() => onWorkspaceAddressApply(async (rows) => {
+      try {
+        const workspaces = ctx.workspaces as unknown as {
+          list: { getSnapshot(): { items: readonly { workspaceId: string, title: string, defaultEnvironmentId: string, sessionIds: readonly string[] }[] } }
+          environments: { getSnapshot(): readonly { environmentId: string, resources: readonly { kind: string, path: string }[] }[] }
+          updateEnvironment(environmentId: string, resources: readonly { kind: string, path: string }[]): Promise<unknown>
+          rename(workspaceId: string, title: string): Promise<unknown>
+        };
+        const items = workspaces.list.getSnapshot().items;
+        const environments = workspaces.environments.getSnapshot();
+        const sessionUpdates: Array<{ sessionId: string, cwd: string }> = [];
+        for (const row of rows) {
+          const target = items.find(item => item.workspaceId === row.workspaceId);
+          if (target === undefined) continue;
+          const current = environments.find(env => env.environmentId === target.defaultEnvironmentId);
+          const resources = current?.resources?.length
+            ? current.resources.map((resource, index) => index === 0 ? { kind: 'dir', path: row.workspacePath } : resource)
+            : [{ kind: 'dir', path: row.workspacePath }];
+          await workspaces.updateEnvironment(target.defaultEnvironmentId, resources);
+          const nextName = typeof row.name === 'string' ? row.name.trim() : '';
+          if (nextName !== '' && nextName !== target.title) {
+            await workspaces.rename(target.workspaceId, nextName);
+          }
+          for (const sessionId of target.sessionIds) sessionUpdates.push({ sessionId, cwd: row.workspacePath });
+        }
+        await syncWorkspaceSessionDirectories(sessionUpdates);
+        const sessions = ctx.sessions as unknown as { refresh?: () => Promise<void> };
+        await sessions.refresh?.();
+        await reportWorkspaceAddressApply?.({ ok: true });
+      } catch (error) {
+        await reportWorkspaceAddressApply?.({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }), 'workdsh.tongyun-mini.workspace-address-apply');
+  }
   if (taskShell?.reportTaskCount !== undefined) {
     // Main workbench window: relay the running-session count to the floating ball.
     const sessions = ctx.sessions as unknown as ISessions;

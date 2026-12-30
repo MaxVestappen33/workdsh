@@ -3,7 +3,7 @@
  * 本样式不放入 @layer，避免被 workdsh-business 中的旧业务规则压制。
  */
 export const tongyunConfirmModalCss = `
-.wd-confirm-mask{position:fixed;inset:0;z-index:1250;display:flex;justify-content:center;padding:24px;overflow:auto;background:var(--dsw-alias-bg-mask-2);animation:wd-confirm-fade-in .16s ease-out}
+.wd-confirm-mask{position:fixed;inset:0;z-index:10010;display:flex;justify-content:center;padding:24px;overflow:auto;background:var(--dsw-alias-bg-mask-2);animation:wd-confirm-fade-in .16s ease-out}
 .wd-confirm-mask[hidden]{display:none!important}
 .wd-confirm-mask[data-centered="true"]{align-items:center}
 .wd-confirm-mask[data-centered="false"]{align-items:flex-start;padding-top:64px}

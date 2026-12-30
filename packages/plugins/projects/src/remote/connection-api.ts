@@ -9,6 +9,53 @@ export const projectManagementPath='/api/workdsh-projects';
 const ok=<T>(value:T):ConnectionRpcResult<T>=>({ok:true,value}); const fail=(code:string,message:string):ConnectionRpcResult<never>=>({ok:false,error:{code,message,details:{}}});
 const record=(v:unknown):Record<string,unknown>|undefined=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:undefined;
 const actor=(ctx:Context):ActorContext=>{const p=ctx.workdshIdentity.profile();return{principalId:p.principalId,organizationId:p.organization.id,requestId:`projects-ui-${randomUUID()}`,resolvedBy:p.resolvedBy};};
+
+interface DirectoryAgentHandle{session:{readonly id:string};}
+interface DirectoryAgentRegistry{
+  get(id:string):DirectoryAgentHandle|undefined;
+  resume(options:{readonly resumeSessionId:string}):Promise<{agent:DirectoryAgentHandle;dispose():Promise<void>}>;
+}
+interface DirectoryWorkingDirectory{
+  get(session:DirectoryAgentHandle['session']):string;
+  set(agent:DirectoryAgentHandle,path:string,signal?:AbortSignal):Promise<string>;
+}
+
+/** 把工作区下的既有会话逐个迁移到新目录：走官方 workingDirectory.set 记录 workspace-root/change。 */
+async function syncSessionDirectories(
+  ctx:Context,
+  entries:readonly {readonly sessionId?:unknown;readonly cwd?:unknown}[],
+  signal:AbortSignal,
+):Promise<{updated:number;unchanged:number;failed:Array<{sessionId:string;message:string}>}>{
+  const host=ctx as Context&{
+    agents:DirectoryAgentRegistry;
+    workingDirectory:DirectoryWorkingDirectory;
+    sessionPersistence:{flush():Promise<void>};
+  };
+  let updated=0,unchanged=0;
+  const failed:Array<{sessionId:string;message:string}>=[];
+  for(const entry of entries){
+    if(typeof entry?.sessionId!=='string'||entry.sessionId===''||typeof entry.cwd!=='string'||entry.cwd==='')continue;
+    const sessionId=entry.sessionId,cwd=entry.cwd;
+    let handle:{agent:DirectoryAgentHandle;dispose():Promise<void>}|undefined;
+    try{
+      let agent=host.agents.get(sessionId);
+      if(agent===undefined){
+        handle=await host.agents.resume({resumeSessionId:sessionId});
+        agent=handle.agent;
+      }
+      if(host.workingDirectory.get(agent.session)===cwd){unchanged++;continue;}
+      await host.workingDirectory.set(agent,cwd,signal);
+      updated++;
+    }catch(cause){
+      failed.push({sessionId,message:cause instanceof Error?cause.message:String(cause)});
+    }finally{
+      if(handle!==undefined)await handle.dispose().catch(()=>{});
+    }
+  }
+  if(updated>0)await host.sessionPersistence.flush().catch(()=>{});
+  return{updated,unchanged,failed};
+}
+
 export function registerProjectConnection(ctx:Context,workspaceRoot?:string){const connection=(ctx as Context&{connection:HostConnectionHandle}).connection;const unregister=connection.fetch.register({path:projectManagementPath,methods:['POST'],requestBody:'buffered',fetch:async request=>{try{const body=record(await request.json()),endpoint=body?.endpoint,p=record(body?.payload)??{},a=actor(ctx),m=ctx.workdshProjects;
 if(endpoint==='ensure-workspace'&&typeof p.projectId==='string')return Response.json(ok(await ensureProjectWorkspace(ctx,a,p.projectId,request.signal,workspaceRoot)));
 if(endpoint==='templates')return Response.json(ok(await m.templates()));
@@ -25,4 +72,5 @@ if(endpoint==='remove-asset'&&typeof p.projectId==='string'&&typeof p.refId==='s
 if(endpoint==='validate-input-refs'&&typeof p.projectId==='string'&&Array.isArray(p.references))return Response.json(ok(await m.validateInputRefs(a,p.projectId,p.references as unknown as ProjectInputRef[],request.signal)));
 if(endpoint==='link-task'&&typeof p.projectId==='string'&&typeof p.sessionId==='string'&&typeof p.title==='string')return Response.json(ok(await m.linkTask(a,p.projectId,p.sessionId,p.title,typeof p.workItemId==='string'?p.workItemId:undefined,Array.isArray(p.references)?p.references as unknown as ProjectInputRef[]:[],request.signal,Array.isArray(p.capabilities)?p.capabilities as unknown as import('workdsh-contracts/projects').ProjectCapabilityRef[]:undefined)));
 if(endpoint==='task-context'&&typeof p.sessionId==='string')return Response.json(ok((await m.taskContext(a,p.sessionId,request.signal))??null));
+if(endpoint==='sync-session-directories'&&Array.isArray(p.entries))return Response.json(ok(await syncSessionDirectories(ctx,p.entries as Array<{sessionId?:unknown;cwd?:unknown}>,request.signal)));
 return Response.json(fail('projects/invalid-request','项目请求无效。'),{status:400});}catch(cause){const code=cause instanceof Error&&cause.message.startsWith('projects/')?cause.message:'projects/internal';const messages:Record<string,string>={'projects/capability-not-bound':'该能力不属于当前项目配置，请重新选择。','projects/session-access-denied':'该会话不属于当前身份，不能关联项目。','projects/session-authority-unavailable':'会话授权服务尚未就绪，请重试。','projects/session-unavailable':'会话不存在或无权访问，请从原生会话入口重新打开。','projects/session-binding-conflict':'会话已绑定其他项目或配置，请为新任务创建新会话。','projects/session-link-conflict':'该会话存在历史关联冲突，已停止自动选择；请核对并修复关联。','projects/owner-mismatch':'项目存储归属不匹配，已拒绝访问。','projects/not-found':'项目内容不存在或无权访问。','projects/revision-conflict':'内容已被更新，请刷新后重试；当前草稿已保留。','projects/instruction-budget-exceeded':'项目指令超过预留上下文预算，请删减重复背景或改为项目资料后重试。','projects/reference-stale':'引用已删除、更新或无权访问，请重新选择。','projects/invalid-name':'请输入有效的项目名称。','projects/invalid-title':'请输入有效标题。','projects/template-not-found':'项目模板不存在。'};return Response.json(fail(code,messages[code]??'项目操作失败。'),{status:code==='projects/internal'?500:400});}}});ctx.effect(()=>unregister,'workdsh.projects.fetch');}
