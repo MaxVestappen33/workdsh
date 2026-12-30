@@ -1184,7 +1184,7 @@ function PinnedToggle(): React.ReactElement | null {
     <button
       className="tongyun-mini-icon-btn tongyun-mini-pin"
       type="button"
-      aria-label={pinned ? '取消置顶' : '置顶面板'}
+      aria-label={pinned ? '取消置顶' : '恢复置顶'}
       aria-pressed={pinned}
       data-active={pinned}
       onClick={() => {
@@ -1194,7 +1194,7 @@ function PinnedToggle(): React.ReactElement | null {
       }}
     >
       <PinIcon pinned={pinned} />
-      <span className="tongyun-mini-tooltip" role="tooltip">{pinned ? '取消置顶' : '置顶'}</span>
+      <span className="tongyun-mini-tooltip" role="tooltip">{pinned ? '取消置顶' : '恢复置顶'}</span>
     </button>
   );
 }

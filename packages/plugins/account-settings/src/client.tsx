@@ -163,46 +163,121 @@ export function apply(ctx: Context): void {
   ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher' }, AccountLauncher));
 }
 
-/** 读取当前登录账号；失败或不存在时保持 undefined，由入口退化为「设置」。
+/** 账号档案缓存：上次成功读到的姓名/组织/头像。首次读取失败时用它顶住，避免入口退回「设置」外观。 */
+const PROFILE_CACHE_KEY = 'workdsh.account.profile';
+/** 首次读取失败后的短重试节奏：覆盖启动瞬时拥塞，用完后交给 60s 轮询。 */
+const PROFILE_RETRY_DELAYS = [300, 1_000, 3_000, 5_000] as const;
+
+function readCachedProfile(): AccountProfile | undefined {
+  try {
+    const raw = window.localStorage.getItem(PROFILE_CACHE_KEY);
+    if (!raw) return undefined;
+    const value = JSON.parse(raw) as Partial<AccountProfile>;
+    if (typeof value.displayName !== 'string' || !value.displayName) return undefined;
+    return {
+      displayName: value.displayName,
+      ...(typeof value.organizationName === 'string' && value.organizationName ? { organizationName: value.organizationName } : {}),
+      ...(typeof value.avatar === 'string' && value.avatar ? { avatar: value.avatar } : {}),
+    };
+  } catch { return undefined; }
+}
+
+function writeCachedProfile(profile: AccountProfile | undefined): void {
+  try {
+    if (profile === undefined) window.localStorage.removeItem(PROFILE_CACHE_KEY);
+    else window.localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(profile));
+  } catch { /* 隐私模式等写失败不影响展示 */ }
+}
+
+/** 读取当前登录账号；失败按 300ms/1s/3s/5s 短重试，仍未成功则保持缓存或骨架、等 60s 轮询。
  *  首次在挂载时读取，之后可由调用方（打开菜单）触发刷新，避免后端改了头像/组织名却要重启才生效。 */
 function useAccountProfile(): { profile?: AccountProfile, desktop: boolean, refresh: (force?: boolean) => void } {
-  const [profile, setProfile] = useState<AccountProfile>();
+  const [profile, setProfile] = useState<AccountProfile | undefined>(readCachedProfile);
   // 桌面身份提供方在 /api/auth/me 里带 desktop: true；浏览器形态没有这条路由。
   const [desktop, setDesktop] = useState(false);
-  const pending = useRef<AbortController | undefined>(undefined);
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  const retryTimer = useRef<number | undefined>(undefined);
+  const retryIndex = useRef(0);
+  const mounted = useRef(true);
   const read = useCallback((force = false): void => {
     // 已有请求在途时忽略本次触发，避免连点菜单产生并发请求。
-    if (pending.current) {
+    if (inFlight.current) {
       // 强制刷新（「刷新缓存」）：中断在途读取，确保读到刚被宿主回源刷新过的快照。
       if (!force) return;
-      pending.current.abort();
-      pending.current = undefined;
+      inFlight.current.abort();
+      inFlight.current = undefined;
     }
+    window.clearTimeout(retryTimer.current);
     const controller = new AbortController();
-    pending.current = controller;
+    inFlight.current = controller;
+    const startedAt = Date.now();
+    const source = force ? 'refresh' : 'mount';
+    /** 失败后进入短重试；短重试用完只保留轮询，不再堆积定时器。 */
+    const scheduleRetry = (reason: string): void => {
+      if (!mounted.current) return;
+      const index = retryIndex.current;
+      const delay = PROFILE_RETRY_DELAYS[index];
+      if (delay === undefined) {
+        console.warn(`[account] profile unavailable (${source}: ${reason}): fall back to 60s poll`);
+        return;
+      }
+      retryIndex.current = index + 1;
+      console.warn(`[account] profile retry in ${delay}ms (${source}: ${reason})`);
+      retryTimer.current = window.setTimeout(() => { read(); }, delay);
+    };
     void (async () => {
+      let status = 0;
       try {
         const response = await fetch(ACCOUNT_PATH, {
           credentials: 'same-origin',
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(ACCOUNT_TIMEOUT_MS)]),
         });
-        if (!response.ok) return;
+        status = response.status;
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          // 以前这里静默 return，入口只能等 60s 轮询才自愈；现在记录状态码并立即短重试。
+          scheduleRetry(`HTTP ${status} in ${Date.now() - startedAt}ms`);
+          return;
+        }
         const value = await response.json() as { displayName?: unknown, organizationName?: unknown, avatar?: unknown, backendUrl?: unknown, desktop?: unknown };
         if (controller.signal.aborted) return;
         setDesktop(value?.desktop === true);
-        // 身份显示是可选信息：字段不完整时不猜、不降级成假账号，直接保持「设置」形态。
-        if (typeof value?.displayName !== 'string' || !value.displayName) return;
+        // 身份显示是可选信息：字段不完整时不猜、不降级成假账号，保持骨架/缓存。
+        if (typeof value?.displayName !== 'string' || !value.displayName) {
+          scheduleRetry(`incomplete profile in ${Date.now() - startedAt}ms`);
+          return;
+        }
         const organizationName = organizationLabel(value.organizationName, value.backendUrl);
-        setProfile({
+        const next: AccountProfile = {
           displayName: value.displayName,
           ...(organizationName === undefined ? {} : { organizationName }),
           ...(typeof value.avatar === 'string' && value.avatar ? { avatar: absoluteUrl(value.avatar, value.backendUrl) } : {}),
-        });
-      } catch { /* 账号身份可选：读取失败不阻断界面，也不重试。 */ }
-      finally { if (pending.current === controller) pending.current = undefined; }
+        };
+        setProfile(next);
+        writeCachedProfile(next);
+        retryIndex.current = 0;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // 超时（宿主 generation 未就绪、回环桥短暂不可用）走同一条短重试，不直接判失败。
+        const reason = error instanceof Error && error.name === 'TimeoutError'
+          ? `timeout after ${Date.now() - startedAt}ms`
+          : `error after ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`;
+        scheduleRetry(status === 0 ? reason : `HTTP ${status} ${reason}`);
+      } finally {
+        if (inFlight.current === controller) inFlight.current = undefined;
+      }
     })();
   }, []);
-  useEffect(() => { read(); return () => { pending.current?.abort(); pending.current = undefined; }; }, [read]);
+  useEffect(() => {
+    mounted.current = true;
+    read();
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(retryTimer.current);
+      inFlight.current?.abort();
+      inFlight.current = undefined;
+    };
+  }, [read]);
   // 主进程后台刷新了用户信息快照，渲染层不会自动感知；这里叠加 60s 轮询保持展示同步。
   // 同源 loopback 请求，成本可忽略；打开菜单时的即时刷新仍保留。
   useEffect(() => {
@@ -422,6 +497,10 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const pointsWarning = stage === 'watch' ? '积分余量偏低，请留意使用'
     : stage === 'low' ? '积分不足，请及时联系管理员' : '';
   const version = brandVersion();
+  // Desktop 载体在主窗注入 workdshShell 桥；浏览器形态没有。Desktop 下身份未就绪时用骨架占位，
+  // 任何情况下都不能回退成官方的齿轮+「设置」外观（会被当成“登录后还在设置页”）。
+  const desktopShell = typeof window !== 'undefined' && 'workdshShell' in window;
+  const showSkeleton = profile === undefined && desktopShell;
 
   /**
    * 刷新缓存：先让宿主回源后台刷新用户信息快照（姓名/头像/组织），再重读账号档案，
@@ -572,15 +651,21 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
             type="button"
             className="wd-account-trigger"
             data-collapsed={!wide}
-            aria-label={profile ? '账号' : '设置'}
+            aria-label={profile ? '账号' : showSkeleton ? '账号加载中' : '设置'}
             aria-haspopup="menu"
             aria-expanded={open}
             onClick={toggle}
           >
             {profile
               ? <AccountAvatar profile={profile} size={20} />
-              : <span className="wd-account-glyph"><GearIcon /></span>}
-            {wide && <span className="wd-account-name">{profile?.displayName ?? '设置'}</span>}
+              : showSkeleton
+                ? <span className="wd-account-glyph" aria-hidden="true" data-skeleton="true"><span style={{ display: 'block', width: 18, height: 18, borderRadius: '50%', background: 'rgba(148,163,184,.45)' }} /></span>
+                : <span className="wd-account-glyph"><GearIcon /></span>}
+            {wide && (profile
+              ? <span className="wd-account-name">{profile.displayName}</span>
+              : showSkeleton
+                ? <span className="wd-account-name" aria-hidden="true" style={{ display: 'inline-block', width: 52, height: 10, borderRadius: 5, background: 'rgba(148,163,184,.35)' }} />
+                : <span className="wd-account-name">设置</span>)}
           </button>
         )}
       >
