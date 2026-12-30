@@ -389,6 +389,21 @@ export function desktopPromptPatch(home: string, server: ServerConfig): string |
 }
 
 /**
+ * 知识库列表接口路径的注入层。knowledge 与 prompts 一样是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置，因此由这里把 workdsh-app.json 的 server.knowledgeListPath 作为插件选项注入；
+ * 缺失或取值非法时不写这一层，插件回退到内置默认值。
+ */
+export function desktopKnowledgePatch(home: string, server: ServerConfig): string | undefined {
+  const list = typeof server.knowledgeListPath === 'string' && /^\//u.test(server.knowledgeListPath) ? server.knowledgeListPath : undefined
+  if (!list) return undefined
+  // 选择态跟随当前 Profile 家目录，避免跨账号串写；路径仍可缺省回退到插件内置默认值。
+  const stateDir = join(home, 'knowledge')
+  const patch = join(home, '.knowledge-list.patch.yml')
+  writeFileSync(patch, `- id: workdsh-knowledge\n  config:\n    paths:\n      list: ${JSON.stringify(list)}\n    stateDir: ${JSON.stringify(stateDir)}\n`, { mode: 0o600 })
+  return patch
+}
+
+/**
  * 模型市场接口路径的注入层。模型查询与安装/卸载上报都走 desktop-client 命名空间；
  * 安装动作本身在 Host 侧写官方 llm-pi-ai 配置，这里只提供路径。
  * `stateDir` 让安装记录与默认模型完成标记跟随登录账号；未给出时插件沿用 DSH_HOME 下的共享目录。

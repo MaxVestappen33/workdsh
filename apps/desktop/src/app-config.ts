@@ -113,6 +113,8 @@ export interface ServerConfig {
   feedbackAddPath: string
   /** 授权提示词列表接口路径（会话输入框「提示词」入口）。 */
   promptListPath: string
+  /** 授权知识库列表接口路径（会话输入框「知识库」入口）。 */
+  knowledgeListPath: string
   /** 正在使用的客户端发布接口路径（相对 baseUrl）。 */
   latestVersionPath: string
   /** 后台管理系统单点登录地址（不含查询参数），客户端跳转时追加 `?params=`。 */
@@ -264,6 +266,8 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     feedbackAddPath: '/desktop-client/feedback/add',
     /** 授权提示词列表：会话输入框的「提示词」入口按 keyword / pageNo / pageSize 查询。 */
     promptListPath: '/desktop-client/prompt/queryAuthorizedPromptList',
+    /** 授权知识库列表：会话输入框的「知识库」入口按 keyword / pageNo / pageSize 查询已上架项。 */
+    knowledgeListPath: '/desktop-client/knowledge/queryAuthorizedKnowledgeList',
     /** 客户端版本检查与后台版本管理表共用 desktop-client 命名空间。 */
     latestVersionPath: '/desktop-client/queryLatestVersionApp',
     /** 后台管理系统单点登录入口：换端口部署时由 workdsh-app.json 覆盖。 */
@@ -321,6 +325,7 @@ export const SERVER_PATH_FIELDS = [
   'expertListingOfflineAgentPath', 'expertListingOfflineTeamPath',
   'feedbackAddPath',
   'promptListPath',
+  'knowledgeListPath',
   'latestVersionPath',
   'adminSsoParamsPath',
   'assetGatePolicyPath', 'assetGateSnapshotPath', 'assetGateReportPath', 'assetGateSignaturePath',

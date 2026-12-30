@@ -11,6 +11,7 @@ export const PRODUCT_SERVICES = Object.freeze({
   'workdsh-plugin-model-market': 'workdshModelMarket',
   'workdsh-plugin-profile-sync': 'workdshProfileSync',
   'workdsh-plugin-projects': 'workdshProjects',
+  'workdsh-plugin-knowledge': 'workdshKnowledge',
   'workdsh-plugin-prompts': 'workdshPrompts',
   'workdsh-plugin-session-recycle': 'workdshSessionRecycle',
   'workdsh-plugin-session-transfer': 'workdshSessionTransfer',

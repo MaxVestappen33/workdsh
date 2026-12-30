@@ -15,6 +15,7 @@
     {"name":"workdsh-plugin-tongyun-mini-assistant-setting","directory":"packages/plugins/tongyun-mini-assistant-setting"},
     {"name":"workdsh-plugin-model-market","directory":"packages/plugins/model-market"},
     {"name":"workdsh-plugin-prompts","directory":"packages/plugins/prompts"},
+    {"name":"workdsh-plugin-knowledge","directory":"packages/plugins/knowledge"},
     {"name":"workdsh-plugin-office","directory":"packages/plugins/office"},
     {"name":"workdsh-plugin-library","directory":"packages/plugins/library"},
     {"name":"workdsh-plugin-profile-sync","directory":"packages/plugins/profile-sync"},
