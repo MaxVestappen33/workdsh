@@ -104,6 +104,8 @@ export interface ConnectorListingItem {
    * 展示侧仅在 status=已驳回 时作为「驳回原因」露出（与技能同口径）。
    */
   readonly comments?: string;
+  /** 下架原因：后台 `offlineReason`；展示侧仅在 status=已下架 时露出。 */
+  readonly offlineReason?: string;
   /** 创建人：后台 createBy / create_by。 */
   readonly createBy?: string;
   readonly createdAt?: string;
@@ -312,6 +314,9 @@ const itemOf = (row: unknown): ConnectorListingItem | undefined => {
     ...(text(box.status_dictText) ? { statusText: text(box.status_dictText) } : {}),
     ...(text(box.listingReason) ?? text(box.reason) ? { reason: text(box.listingReason) ?? text(box.reason) } : {}),
     ...((comment => comment ? { comments: comment } : {})(listingCommentOf(box))),
+    ...(text(box.offlineReason) ?? text(box.offline_reason)
+      ? { offlineReason: text(box.offlineReason) ?? text(box.offline_reason) }
+      : {}),
     ...((owner => owner ? { createBy: owner } : {})(text(box.createBy) ?? text(box.create_by))),
     ...(text(box.createTime) ? { createdAt: text(box.createTime) } : {}),
   };

@@ -391,6 +391,31 @@ export function SkillListingModal({ open, management, options, optionsError, see
       {seed?.comments?.trim() && (String(seed.status ?? '') === '4' || /驳回|拒绝|不通过/u.test(seed.statusText ?? ''))
         ? <p className="error listing-reject-reason" role="status">驳回原因：{seed.comments.trim()}</p>
         : null}
+      {seed?.offlineReason?.trim() && String(seed.status ?? '') === '5'
+        ? <p className="error listing-reject-reason" role="status">下架原因：{seed.offlineReason.trim()}</p>
+        : null}
+      <section className="listing-section">
+        <h3><i aria-hidden />配置</h3>
+        <div className="listing-field">
+          <span><em>*</em>Skill 文件</span>
+          {staged ? <div className="listing-file" data-testid="skill-listing-review">
+            <div className="listing-file-main"><strong>{staged.fileName}</strong><small>{staged.inspection.files.length} 个文件 · {sizeOf(staged.inspection.totalBytes)}</small><small className="slug">{staged.inspection.name}</small></div>
+            <Button onClick={() => { fileInput.current?.click(); }} disabled={busy || fileBusy}>重新选择</Button>
+          </div> : <button type="button" className={`listing-dropzone${dragging ? ' dragging' : ''}`} disabled={fileBusy || busy}
+            onClick={() => fileInput.current?.click()}
+            onDragEnter={event => { event.preventDefault(); setDragging(true); }}
+            onDragOver={event => event.preventDefault()}
+            onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false); }}
+            onDrop={event => { event.preventDefault(); setDragging(false); void inspect(event.dataTransfer.files); }}>
+            <span className="upload-glyph" aria-hidden>↥</span>
+            <strong>{fileBusy ? '正在上传并预检…' : '拖拽文件或点击上传'}</strong>
+            <small>仅可上传 1 个 .md 或 .zip 文件</small>
+          </button>}
+          <input ref={fileInput} className="visually-hidden" type="file" accept=".zip,.md,text/markdown,application/zip" onChange={event => { if (event.currentTarget.files) void inspect(event.currentTarget.files); event.currentTarget.value = ''; }} />
+          {!staged && fileBusy ? <div className="listing-file-actions"><Button onClick={() => operationAbort.current?.abort()}>取消上传</Button></div> : null}
+          <small>压缩包内必须且只能包含一个 SKILL.md；最多 50 MiB、400 个文件、6 层资源目录。</small>
+        </div>
+      </section>
       <section className="listing-section">
         <h3><i aria-hidden />基础信息</h3>
         <div className="listing-icon-field">
@@ -482,28 +507,6 @@ export function SkillListingModal({ open, management, options, optionsError, see
             </div>
           </div>
           <label className="listing-field listing-field-wide"><span><em>*</em>上架原因</span><Textarea aria-label="上架原因" className="listing-textarea" maxLength={reasonMax} placeholder="请说明上架理由、适用范围与测试情况" value={reason} onChange={event => setReason(event.currentTarget.value)} /><small className="listing-counter">{reason.length} / {reasonMax}</small></label>
-        </div>
-      </section>
-      <section className="listing-section">
-        <h3><i aria-hidden />配置</h3>
-        <div className="listing-field">
-          <span><em>*</em>Skill 文件</span>
-          {staged ? <div className="listing-file" data-testid="skill-listing-review">
-            <div className="listing-file-main"><strong>{staged.fileName}</strong><small>{staged.inspection.files.length} 个文件 · {sizeOf(staged.inspection.totalBytes)}</small><small className="slug">{staged.inspection.name}</small></div>
-            <Button onClick={() => { fileInput.current?.click(); }} disabled={busy || fileBusy}>重新选择</Button>
-          </div> : <button type="button" className={`listing-dropzone${dragging ? ' dragging' : ''}`} disabled={fileBusy || busy}
-            onClick={() => fileInput.current?.click()}
-            onDragEnter={event => { event.preventDefault(); setDragging(true); }}
-            onDragOver={event => event.preventDefault()}
-            onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false); }}
-            onDrop={event => { event.preventDefault(); setDragging(false); void inspect(event.dataTransfer.files); }}>
-            <span className="upload-glyph" aria-hidden>↥</span>
-            <strong>{fileBusy ? '正在上传并预检…' : '拖拽文件或点击上传'}</strong>
-            <small>仅可上传 1 个 .md 或 .zip 文件</small>
-          </button>}
-          <input ref={fileInput} className="visually-hidden" type="file" accept=".zip,.md,text/markdown,application/zip" onChange={event => { if (event.currentTarget.files) void inspect(event.currentTarget.files); event.currentTarget.value = ''; }} />
-          {!staged && fileBusy ? <div className="listing-file-actions"><Button onClick={() => operationAbort.current?.abort()}>取消上传</Button></div> : null}
-          <small>压缩包内必须且只能包含一个 SKILL.md；最多 50 MiB、400 个文件、6 层资源目录。</small>
         </div>
       </section>
       {optionsError ? <p className="error" role="alert">表单字典加载失败：{optionsError}<Button onClick={onReloadOptions}>重试</Button></p> : null}

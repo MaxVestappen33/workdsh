@@ -325,6 +325,8 @@ export interface SkillListingItem {
   readonly sourceNodeText?: string;
   readonly createdAt?: string;
   readonly comments?: string;
+  /** 下架原因：后台 `offlineReason`；展示侧仅在 status=已下架 时露出。 */
+  readonly offlineReason?: string;
   readonly files: readonly SkillListingFile[];
 }
 

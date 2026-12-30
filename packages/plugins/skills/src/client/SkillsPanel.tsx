@@ -760,7 +760,8 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     skills.some(skill => skill.name === item.slug)
     || market.items.some(entry => entry.id === item.id && entry.installed === true);
   /** 已上架且本机未安装时可下架；已装需先卸载（对齐市场装卸）。 */
-  const listingOfflinable = (item: SkillListingItem) => listingInstallable(item) && !listingInstalledLocally(item);
+  /** 已上架即可下架；本机已装时与「卸载」并列，不互相遮蔽。 */
+  const listingOfflinable = (item: SkillListingItem) => listingInstallable(item);
   /** 把申请台账条目转成市场安装入参：优先复用已加载的市场条目（含 mcpIds）。 */
   const marketEntryFromListing = (item: SkillListingItem): SkillMarketItem => {
     const fromMarket = market.items.find(entry => entry.id === item.id);
@@ -962,20 +963,20 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     window.clearTimeout(queryTimerRef.current);
     if (!marketOn) return;
     if (tab === 'market') {
-      void loadMarket({ scenes: activeScenes, keyword: query, builtin: value, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+      void loadMarket({ scenes: next, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
       return;
     }
-    if (tab === 'created') void loadApplications({ keyword: query, status: '', builtin: value, scenes: activeScenes });
+    if (tab === 'created') void loadApplications({ keyword: query, status: '', builtin: builtinFilter, scenes: next });
   };
   const changeQuery = (next: string) => {
     setQuery(next);
     // 「我的技能 / 资产申请」关键词即时本地过滤；「我的创建」上架档案与市场 /「上架申请」交给服务端。
     if (tab === 'mine' || (tab === 'applications' && applyKind === 'asset')) return;
-    if (!marketOn) return;
     window.clearTimeout(queryTimerRef.current);
     queryTimerRef.current = window.setTimeout(() => {
-        void loadMarket({ scenes, keyword: query, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
-      } else if (tab === 'applications' && applyKind === 'listing') {
+      if (tab === 'market' && marketOn) void loadMarket({ scenes: activeScenes, keyword: next, builtin: builtinFilter, install: installFilter, showClientBuiltin, auth: authFilter, apply: applyFilter });
+      else if (tab === 'created' && marketOn) void loadApplications({ keyword: next, status: '', builtin: builtinFilter, scenes: activeScenes });
+      else if (tab === 'applications' && applyKind === 'listing' && marketOn) void loadApplications({ keyword: next, status: applicationStatus });
     }, MARKET_QUERY_DEBOUNCE_MS);
   };
   /** 审批状态是明确的一次点击，立即取数，并让页签数字跟着新的查询条件更新。 */
@@ -1202,7 +1203,6 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
   });
   /** 「我的申请」一级计数：上架申请 + 资产授权申请。 */
   const myApplicationsCount = (applications.total || 0) + assetApplyTotal;
-  const localList = visibleLocal;
   const createdTotal = createdListings.length;
   const createdBusy = applicationBusy;
   const mineBusy = tab === 'applications' && applyKind === 'listing'
@@ -1349,6 +1349,9 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       {sceneText ? <span className="skill-scene" title={sceneText}>{sceneText}</span> : null}
       <p className="card-summary">{item.description || '（暂无简介）'}</p>
       {listingRejected(item) && item.comments?.trim() ? <small className="auth-reason" title={item.comments}>驳回原因：{item.comments.trim()}</small> : null}
+      {String(item.status ?? '') === '5' && item.offlineReason?.trim()
+        ? <small className="auth-reason" title={item.offlineReason}>下架原因：{item.offlineReason.trim()}</small>
+        : null}
       <div className="market-card-foot">
         <div className="market-card-tags">
           {item.version ? <TongyunTagSingle>{formatTagVersion(item.version)}</TongyunTagSingle> : null}
@@ -1471,22 +1474,83 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
     {tab === 'mine' && batchMode ? batchBar : null}
     {countsLine}
 
-  /** 本地技能：开关关闭时隐藏客户端内置技能。 */
-  const visibleLocal = skills.filter(skill => matchesLocalFilter(skill) && (showClientBuiltin || !clientBuiltinOf(skill)));
-  const localList = visibleLocal;
-  /** 当前筛选条件下被开关隐藏的本地客户端内置技能数量：用于空状态引导。 */
-  const hiddenLocalClientBuiltin = showClientBuiltin ? 0 : skills.filter(skill => clientBuiltinOf(skill) && matchesLocalFilter(skill)).length;
-  /** 标题行开关旁的数量角标：随当前页签展示对应的客户端内置技能数量。 */
-  const clientBuiltinCount = tab === 'mine'
-    ? skills.filter(skill => clientBuiltinOf(skill)).length
-    : tab === 'market' && authorizedReady
-      ? authorized.filter(row => row.clientBuiltin === true).length
-      : undefined;
-  /**
-   * 「我的创建」：只展示当前账号 create_by 的后台档案；是否内置 / 业务场景已由服务端筛选。
-   * 本机未入账自建不进此页签。
-   */
-  const createdListings = applications.items;
+    {tab === 'mine' ? <>
+      {localSkeleton ? <div className="grid"><CardSkeleton /></div> : <>
+        {!busy && !localList.length ? <div className="empty">
+          <span className="empty-text">{hiddenLocalClientBuiltin > 0 ? '当前筛选下没有可显示的技能' : normalizedQuery || activeScenes.length ? '没有找到与查询条件匹配的技能' : '还没有本机技能'}</span>
+          {hiddenLocalClientBuiltin > 0 ? <>
+            <span className="muted">还有 {hiddenLocalClientBuiltin} 个客户端内置技能已隐藏，打开右上角「查看客户端内置技能」后可查看。</span>
+            <div className="empty-action"><Button variant="primary" onClick={toggleShowClientBuiltin}>打开「查看客户端内置技能」</Button></div>
+          </> : normalizedQuery || activeScenes.length
+            ? <span className="empty-text muted">换个关键词或筛选条件再试。</span>
+            : <span className="empty-text muted">点「创建技能」做好后，可在卡片上发起上架申请。</span>}
+        </div> : null}
+        {localList.length ? <div className="grid">{localList.map(renderSkillCard)}</div> : null}
+      </>}
+    </> : tab === 'created' ? <>
+      {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query, status: '', builtin: builtinFilter, scenes: activeScenes })}>重试</Button></p> : null}
+      {createdSkeleton ? <div className="grid"><CardSkeleton /></div> : null}
+      {!createdBusy && !createdTotal ? <div className="empty">
+        <span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length ? '没有匹配的创建' : '还没有我上架创建的技能'}</span>
+        <span className="empty-text muted">{normalizedQuery || builtinFilter !== undefined || activeScenes.length ? '换个关键词或筛选条件再试。' : '点顶部「上架申请」或本机自建卡片上的「申请上架」提交后，当前账号创建的上架档案会出现在这里。'}</span>
+      </div> : null}
+      {createdTotal ? <div className="grid">{createdListings.map(renderApplicationCard)}</div> : null}
+      {createdListings.length && !applicationBusy ? <div className="market-foot" role="status">{applicationMore ? <span className="muted">正在加载更多…</span> : applications.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {applications.total} 条我上架创建的</span>}</div> : null}
+    </> : tab === 'applications' && applyKind === 'listing' ? <>
+      {applicationError ? <p className="error" role="alert">{applicationError}<Button className="secondary" disabled={applicationBusy} onClick={() => void loadApplications({ keyword: query, status: applicationStatus })}>重试</Button></p> : null}
+      {applicationMoreError ? <p className="error" role="alert">{applicationMoreError}<Button className="secondary" disabled={applicationMore} onClick={() => void loadMoreApplications()}>重试</Button></p> : null}
+      {applicationBusy && !applications.items.length ? <div className="market-foot" role="status"><span className="muted">正在读取我的申请…</span></div> : null}
+      {applicationVisible ? <div className="grid">{applications.items.map(renderApplicationCard)}</div> : null}
+      {applicationVisible && !applicationBusy ? <div className="market-foot" role="status">{applicationMore ? <span className="muted">正在加载更多…</span> : applications.hasMore ? <span className="muted">继续向下滚动加载更多</span> : <span className="muted">已加载全部 {applications.total} 条申请</span>}</div> : null}
+      {applicationEmpty ? <div className="empty"><strong>{applications.total ? '没有匹配的申请' : '还没有上架申请'}</strong><span className="muted">{applications.total ? '换个关键词或审批状态再试。' : '在「我的创建」点「申请上架」，或点顶部「上架申请」提交；审批通过后可在技能市场安装。'}</span></div> : null}
+    </> : tab === 'applications' && applyKind === 'asset' ? <>
+      {assetApplications.length ? <div className="grid">{assetApplications.map(item => {
+        const status = item.applyStatus ?? 'none';
+        const pending = status === 'pending';
+        const sceneText = (item.sceneLabels ?? []).join(' · ');
+        const statusLabel = status === 'pending' ? '待审批' : status === 'approved' ? '已通过' : status === 'rejected' ? '已驳回' : APPLY_LABEL[status];
+        const installed = skills.some(skill => skill.assetId === item.id || skill.name === item.slug);
+        const installing = marketInstalling === item.id;
+        const preparing = marketPreparing === item.id;
+        return <article className={`card local-card${installing ? ' is-installing' : ''}`} key={item.id}>
+          <div className="card-top">
+            <button type="button" className="card-open" aria-label={`查看资产申请 ${item.title}`} onClick={() => void openMarketDetail(marketEntryFromAuthorized(item))}>
+              <SkillMark name={item.slug} title={item.title} iconUrl={item.icon} />
+              <span className="card-title">
+                <strong title={item.title}>{item.title}</strong>
+                <small className="market-slug" title={item.slug}>{item.slug}</small>
+              </span>
+            </button>
+          </div>
+          {sceneText ? <span className="skill-scene" title={sceneText}>{sceneText}</span> : null}
+          <p className="card-summary">（暂无简介）</p>
+          <div className="market-card-foot">
+            <div className="market-card-tags">
+              <TongyunTagSingle tone={applyStatusTone(status)}>{statusLabel}</TongyunTagSingle>
+              <TongyunTagSingle auth={item.authorized}>{item.authorized ? '已授权' : '未授权'}</TongyunTagSingle>
+            </div>
+            <div className="market-card-actions">
+              {item.authorized
+                ? (!installed
+                  ? (installing || preparing
+                    ? <span className="plus installing" role="status" aria-label={preparing ? `正在检查 ${item.title}` : `正在安装 ${item.title}`}><i className="spinner" /></span>
+                    : <button type="button" className="market-action primary" aria-label={`安装 ${item.title}`} disabled={Boolean(marketInstalling) || Boolean(marketPreparing) || busy} onClick={() => void installFromMarket(marketEntryFromAuthorized(item))}>安装</button>)
+                  : (item.clientBuiltin !== true
+                    ? <button type="button" className="market-action danger" aria-label={`卸载 ${item.title}`} disabled={busy} onClick={() => void uninstallFromMarket(marketEntryFromAuthorized(item))}>卸载</button>
+                    : null))
+                : (pending
+                  ? <button type="button" className="market-action danger" disabled={authBusy} onClick={() => openAuthApply('withdraw', item)}>撤回</button>
+                  : status === 'rejected' || status === 'approved'
+                    ? <button type="button" className="market-action primary" disabled={authBusy} onClick={() => openAuthApply('apply', item)}>再次申请</button>
+                    : null)}
+            </div>
+          </div>
+          {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.title}`}><i className="install-bar-fill" /></div> : null}
+        </article>;
+      })}</div> : <div className="empty"><span className="empty-text">{normalizedQuery || assetApplyStatus ? '没有匹配的资产申请' : '还没有资产申请'}</span>
+        <span className="empty-text muted">{normalizedQuery || assetApplyStatus ? '换个关键词或审批状态再试。' : '在技能市场对未授权条目发起授权申请后，记录会出现在这里。'}</span>
+      </div>}
+    </> : <>
       {marketError ? <p className="error" role="alert">{marketError}<Button className="secondary" disabled={marketBusy} onClick={() => void loadMarket(filter)}>重试</Button></p> : null}
       {marketMoreError ? <p className="error" role="alert">{marketMoreError}<Button className="secondary" disabled={marketMore} onClick={() => void loadMoreMarket()}>重试</Button></p> : null}
       {/* 首次加载用骨架占位；已有卡片时后台静默重取，列表原地保留直到新结果替换它。 */}
@@ -1532,7 +1596,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
       {applicationEntry && <article data-testid="skill-listing-detail"><div className="detail-hero"><SkillMark large name={applicationEntry.slug} title={applicationEntry.title} iconUrl={applicationEntry.icon} /><div className="detail-title"><h1>{applicationEntry.title}</h1><p className="slug">{applicationEntry.slug}</p><div className="detail-actions"><TongyunTagSingle tone={statusToneOf(statusTextOf(applicationEntry))}>{statusTextOf(applicationEntry)}</TongyunTagSingle>{listingInstallable(applicationEntry) && listingInstalledLocally(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy || busy} onClick={() => void uninstallFromMarket(marketEntryFromListing(applicationEntry))}>卸载</Button> : null}{listingInstallable(applicationEntry) && !listingInstalledLocally(applicationEntry) ? <Button variant="primary" className="try" disabled={listingActionBusy || Boolean(marketInstalling) || Boolean(marketPreparing)} onClick={() => void installFromMarket(marketEntryFromListing(applicationEntry))}>{marketInstalling === applicationEntry.id ? '正在安装…' : marketPreparing === applicationEntry.id ? '检查依赖…' : '安装到本机'}</Button> : null}{listingOfflinable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingOffline(applicationEntry); }}>下架</Button> : null}{listingEditable(applicationEntry) ? <Button className="relist" disabled={listingActionBusy || listingOptionsBusy} onClick={() => { setApplicationId(undefined); void openListingApply(applicationEntry); }}>编辑</Button> : null}{listingRelistable(applicationEntry) ? <Button variant="primary" className="relist" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setRelistTarget(applicationEntry); }}>再次上传</Button> : null}{listingWithdrawable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingWithdraw(applicationEntry); }}>撤销申请</Button> : null}{listingDeletable(applicationEntry) ? <Button tone="danger" className="danger withdraw" disabled={listingActionBusy} onClick={() => { setListingActionError(''); setPendingDelete(applicationEntry); }}>删除</Button> : null}</div></div></div>
         <p className="detail-summary">{applicationEntry.description}</p>
         <h2 className="detail-section-title">{icon('library')}申请信息</h2>
-        <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>技能类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd>{listingRejected(applicationEntry) ? <><dt>驳回原因</dt><dd>{applicationEntry.comments?.trim() || '暂无'}</dd></> : null}<dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
+        <div className="detail-body"><dl><dt>名称</dt><dd>{applicationEntry.title}</dd><dt>英文名称</dt><dd>{applicationEntry.slug}</dd><dt>版本</dt><dd>{applicationEntry.version ?? '未标注'}</dd><dt>技能类型</dt><dd>{applicationEntry.skillTypeText ?? applicationEntry.skillType ?? '未标注'}</dd><dt>业务场景</dt><dd>{applicationEntry.sceneLabels.join(' · ') || '未标注'}</dd><dt>来源节点</dt><dd>{applicationEntry.sourceNodeText ?? applicationEntry.sourceNode ?? '未标注'}</dd><dt>自定义标签</dt><dd>{applicationEntry.tags.join(' · ') || '未标注'}</dd><dt>审批状态</dt><dd>{statusTextOf(applicationEntry)}</dd><dt>提交时间</dt><dd>{applicationEntry.createdAt ?? '未标注'}</dd><dt>上架原因</dt><dd>{applicationEntry.reason ?? '未填写'}</dd>{listingRejected(applicationEntry) ? <><dt>驳回原因</dt><dd>{applicationEntry.comments?.trim() || '暂无'}</dd></> : null}{String(applicationEntry.status ?? '') === '5' ? <><dt>下架原因</dt><dd>{applicationEntry.offlineReason?.trim() || '暂无'}</dd></> : null}<dt>附件</dt><dd>{applicationEntry.files.length ? applicationEntry.files.map(file => `${file.fileName}${file.size ? `（${sizeOf(file.size)}）` : ''}`).join('、') : '无'}</dd></dl></div>
       </article>}
     </Modal>
     {dependencyInstall ? <SkillDependencyDialog

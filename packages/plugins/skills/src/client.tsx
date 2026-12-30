@@ -20,7 +20,7 @@ import { createSkillManagementClient } from './client/management.js';
 import { SkillNavigationIcon } from './client/SkillNavigationIcon.js';
 
 export const name = 'workdsh-skills-client';
-export const inject = ['slots', 'layout', 'sessions', 'workspaces', 'remote', 'remote.session', 'remote.desktopFiles', 'connection', 'uiWorkspace'];
+export const inject = ['slots', 'layout', 'sessions', 'workspaces', 'remote', 'remote.session', 'connection', 'uiWorkspace'];
 
 export function apply(ctx: Context): void {
   const lifetime = new AbortController();

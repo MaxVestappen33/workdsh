@@ -253,6 +253,9 @@ export function McpListingModal({
       {listingSeed?.comments?.trim() && (String(listingSeed.status ?? '') === '4' || /驳回|拒绝|不通过/u.test(listingSeed.statusText ?? ''))
         ? <p className="error listing-reject-reason" role="status">驳回原因：{listingSeed.comments.trim()}</p>
         : null}
+      {listingSeed?.offlineReason?.trim() && String(listingSeed.status ?? '') === '5'
+        ? <p className="error listing-reject-reason" role="status">下架原因：{listingSeed.offlineReason.trim()}</p>
+        : null}
       <section className="listing-section">
         <h3><i aria-hidden />基础信息</h3>
         <div className="listing-icon-field">

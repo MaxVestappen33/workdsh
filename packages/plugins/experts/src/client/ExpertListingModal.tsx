@@ -334,6 +334,39 @@ export function ExpertListingModal({
       {listingSeed?.comments?.trim() && (String(listingSeed.status ?? '') === '4' || /驳回|拒绝|不通过/u.test(listingSeed.statusLabel ?? ''))
         ? <p className="error listing-reject-reason" role="status">驳回原因：{listingSeed.comments.trim()}</p>
         : null}
+      {listingSeed?.offlineReason?.trim() && String(listingSeed.status ?? '') === '5'
+        ? <p className="error listing-reject-reason" role="status">下架原因：{listingSeed.offlineReason.trim()}</p>
+        : null}
+      <section className="listing-section">
+        <h3><i aria-hidden />文件</h3>
+        <div className="listing-field">
+          <span>{seedExpertId && !stagedId ? null : <em>*</em>}{kindLabel}文件</span>
+          {stagedId ? <div className="listing-file" data-testid="expert-listing-file">
+            <div className="listing-file-main">
+              <strong>{stagedFileName}</strong>
+              <small>{sizeOf(stagedBytes)} · {preview?.candidate.name || kindLabel}</small>
+              <small className="slug">{stagedId}</small>
+            </div>
+            <Button onClick={() => fileInput.current?.click()} disabled={busy || fileBusy}>重新选择</Button>
+          </div> : <button type="button" className={`listing-dropzone${dragging ? ' dragging' : ''}`} disabled={fileBusy || busy}
+            onClick={() => fileInput.current?.click()}
+            onDragEnter={event => { event.preventDefault(); setDragging(true); }}
+            onDragOver={event => event.preventDefault()}
+            onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false); }}
+            onDrop={event => { event.preventDefault(); setDragging(false); void inspect(event.dataTransfer.files); }}>
+            <span className="upload-glyph" aria-hidden>↥</span>
+            <strong>{fileBusy ? '正在上传并预检…' : '拖拽文件或点击上传'}</strong>
+            <small>{isTeam
+              ? '仅可上传 1 个专家团发布包（.expert.zip），需含 manifest.json、expert.json、team.md、agents/'
+              : '仅可上传 1 个单专家发布包（.expert.zip），需含 manifest.json、expert.json、.workdsh-expert/plugin.json、agents/'}</small>
+          </button>}
+          <input ref={fileInput} className="visually-hidden" type="file" accept=".zip,application/zip"
+            onChange={event => { if (event.currentTarget.files) void inspect(event.currentTarget.files); event.currentTarget.value = ''; }} />
+          {seedExpertId && !stagedId ? <small>未上传时将使用本机草稿「{name || seedExpertId}」自动打包；也可直接上传包文件替换。</small> : null}
+          {!seedExpertId ? <small>压缩包须为标准 workdsh-expert 格式；{isTeam ? '勿上传单专家包' : '勿上传专家团包'}。</small> : null}
+        </div>
+      </section>
+
       <section className="listing-section">
         <h3><i aria-hidden />基础信息</h3>
         <div className="listing-icon-field">
@@ -482,36 +515,6 @@ export function ExpertListingModal({
             <Textarea aria-label="上架原因" className="listing-textarea" maxLength={REASON_MAX} placeholder="请说明上架理由、适用范围与测试情况" value={reason} onChange={event => setReason(event.currentTarget.value)} />
             <small className="listing-counter">{reason.length} / {REASON_MAX}</small>
           </label>
-        </div>
-      </section>
-
-      <section className="listing-section">
-        <h3><i aria-hidden />文件</h3>
-        <div className="listing-field">
-          <span>{seedExpertId && !stagedId ? null : <em>*</em>}{kindLabel}文件</span>
-          {stagedId ? <div className="listing-file" data-testid="expert-listing-file">
-            <div className="listing-file-main">
-              <strong>{stagedFileName}</strong>
-              <small>{sizeOf(stagedBytes)} · {preview?.candidate.name || kindLabel}</small>
-              <small className="slug">{stagedId}</small>
-            </div>
-            <Button onClick={() => fileInput.current?.click()} disabled={busy || fileBusy}>重新选择</Button>
-          </div> : <button type="button" className={`listing-dropzone${dragging ? ' dragging' : ''}`} disabled={fileBusy || busy}
-            onClick={() => fileInput.current?.click()}
-            onDragEnter={event => { event.preventDefault(); setDragging(true); }}
-            onDragOver={event => event.preventDefault()}
-            onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false); }}
-            onDrop={event => { event.preventDefault(); setDragging(false); void inspect(event.dataTransfer.files); }}>
-            <span className="upload-glyph" aria-hidden>↥</span>
-            <strong>{fileBusy ? '正在上传并预检…' : '拖拽文件或点击上传'}</strong>
-            <small>{isTeam
-              ? '仅可上传 1 个专家团发布包（.expert.zip），需含 manifest.json、expert.json、team.md、agents/'
-              : '仅可上传 1 个单专家发布包（.expert.zip），需含 manifest.json、expert.json、.workdsh-expert/plugin.json、agents/'}</small>
-          </button>}
-          <input ref={fileInput} className="visually-hidden" type="file" accept=".zip,application/zip"
-            onChange={event => { if (event.currentTarget.files) void inspect(event.currentTarget.files); event.currentTarget.value = ''; }} />
-          {seedExpertId && !stagedId ? <small>未上传时将使用本机草稿「{name || seedExpertId}」自动打包；也可直接上传包文件替换。</small> : null}
-          {!seedExpertId ? <small>压缩包须为标准 workdsh-expert 格式；{isTeam ? '勿上传单专家包' : '勿上传专家团包'}。</small> : null}
         </div>
       </section>
 

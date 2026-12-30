@@ -291,7 +291,9 @@ function toMyListing(row: Record<string, unknown>, expertType: RemoteExpertType)
     ...(str(row.department) ? { department: str(row.department) } : {}),
     ...(str(row.listingReason) ? { listingReason: str(row.listingReason) } : {}),
     ...(comments ? { comments } : {}),
-    ...(str(row.offlineReason) ? { offlineReason: str(row.offlineReason) } : {}),
+    ...(str(row.offlineReason) ?? str(row.offline_reason)
+      ? { offlineReason: str(row.offlineReason) ?? str(row.offline_reason) }
+      : {}),
     ...(createBy ? { createBy } : {}),
     ...(builtin === undefined ? {} : { builtin }),
     scenes: scenesOf(row),

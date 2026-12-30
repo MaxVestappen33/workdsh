@@ -160,7 +160,10 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     },
     openDirectory: async (path: string) => {
       lifetime?.throwIfAborted();
-      const result = await ctx.remote.desktopFiles.open({ path, action: 'reveal' });
+      // desktopFiles 由 dsh-api-workspace-files 提供；不硬注入 remote.desktopFiles，避免 Profile 未就绪时卡死插件启动。
+      const desktopFiles = (ctx.remote as { desktopFiles?: { open: (request: { path: string; action?: 'reveal' }, signal?: AbortSignal) => Promise<{ ok: boolean; error?: unknown }> } }).desktopFiles;
+      if (!desktopFiles) throw Object.assign(new Error('当前运行时不支持打开本地目录。'), { code: 'skill/desktop-files-unavailable' });
+      const result = await desktopFiles.open({ path, action: 'reveal' });
       if (!result.ok) throw failure(result.error);
     },
   };
