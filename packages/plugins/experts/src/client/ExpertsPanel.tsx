@@ -413,10 +413,10 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
         ? listed.items.filter(item => Boolean(item.applyStatus) && item.applyStatus !== 'none')
         : [];
       setAssetIndex(rows);
-      setAssetApplyTotals(current => ({ ...current, [kind]: rows.length }));
+      setAssetApplyTotals(current => (current[kind] === rows.length ? current : { ...current, [kind]: rows.length }));
     } catch {
       setAssetIndex([]);
-      setAssetApplyTotals(current => ({ ...current, [kind]: 0 }));
+      setAssetApplyTotals(current => (current[kind] === 0 ? current : { ...current, [kind]: 0 }));
     } finally {
       setAssetIndexBusy(false);
     }
@@ -742,7 +742,7 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
               scenes={sceneFilter}
               sceneOptions={createdSceneOptions}
               reloadKey={remoteReload}
-              onTotal={total => setListingTotals(current => ({ ...current, [kind]: total }))}
+              onTotal={total => setListingTotals(current => (current[kind] === total ? current : { ...current, [kind]: total }))}
               onScenes={mergeCreatedScenes}
               isInstalled={listingInstalled}
               onEdit={editListing}
@@ -758,7 +758,7 @@ export function ExpertsPanel({ toggleNavigation, management, openCapability, has
               keyword={debounced}
               mode="applications"
               reloadKey={remoteReload}
-              onTotal={total => setListingTotals(current => ({ ...current, [kind]: total }))}
+              onTotal={total => setListingTotals(current => (current[kind] === total ? current : { ...current, [kind]: total }))}
               isInstalled={listingInstalled}
               onEdit={editListing}
               onInstall={installFromListing}

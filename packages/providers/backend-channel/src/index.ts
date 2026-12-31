@@ -1,6 +1,10 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
-import { BackendClient, type BackendBinding, type BackendBindingProvider, type BackendChannelClient, type BackendQuery } from './backend-client.js';
+import { BackendClient, type BackendBinding, type BackendBindingProvider, type BackendChannelClient, type BackendQuery, type BackendRequestOptions } from './backend-client.js';
 
+/** 错误转成可落日志的简短原因；不包含令牌等凭据。 */
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? '');
+}
 export * from './backend-client.js';
 
 /** 后台管理系统单点跳转结果：degraded 为 true 时只拿到纯登录地址。 */
@@ -54,6 +58,8 @@ export const inject = ['workdshIdentity'];
  */
 export class BackendChannelService extends Service implements BackendChannel {
   private readonly backend: BackendClient;
+  /** 最近一次不可用原因，用于去重后写入 Host 日志。 */
+  private unavailableReason: string | undefined;
 
   constructor(ctx: Context) {
     super(ctx, 'workdshBackend');
@@ -69,12 +75,12 @@ export class BackendChannelService extends Service implements BackendChannel {
     try { return (await this.binding()) !== undefined; } catch { return false; }
   }
 
-  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.backend.get<T>(path, query, signal);
+  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.backend.get<T>(path, query, signal, options);
   }
 
-  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.backend.post<T>(path, body, query, signal);
+  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.backend.post<T>(path, body, query, signal, options);
   }
 
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
@@ -98,8 +104,32 @@ export class BackendChannelService extends Service implements BackendChannel {
   /** 不缓存凭据，也不把绑定写入任何 Host 状态；身份提供方未实现该能力时视为没有绑定。 */
   private binding(signal?: AbortSignal): Promise<BackendBinding | undefined> {
     const identity = this.ctx.reflect.get('workdshIdentity') as BackendBindingIdentity | undefined;
-    if (typeof identity?.backendBinding !== 'function') return Promise.resolve(undefined);
-    return identity.backendBinding(signal);
+    if (typeof identity?.backendBinding !== 'function') {
+      this.reportUnavailable('身份服务 workdshIdentity 不存在或未实现 backendBinding()');
+      return Promise.resolve(undefined);
+    }
+    let pending: Promise<BackendBinding>;
+    try {
+      pending = identity.backendBinding(signal);
+    } catch (error) {
+      this.reportUnavailable(`workdshIdentity.backendBinding() 抛错: ${reasonOf(error)}`);
+      return Promise.reject(error);
+    }
+    return pending.then(binding => {
+      if (binding === undefined) this.reportUnavailable('workdshIdentity.backendBinding() 返回空绑定');
+      else this.unavailableReason = undefined;
+      return binding;
+    }, error => {
+      this.reportUnavailable(`workdshIdentity.backendBinding() 失败: ${reasonOf(error)}`);
+      throw error;
+    });
+  }
+
+  /** 失败原因去重后写入 Host 原始输出日志（host-output），避免每个产物重复刷屏。 */
+  private reportUnavailable(reason: string): void {
+    if (this.unavailableReason === reason) return;
+    this.unavailableReason = reason;
+    console.warn(`[workdsh-backend] 后台绑定不可用: ${reason}`);
   }
 
   /** 身份侧未实现 backendUnauthorized() 时静默返回；它的失败由通道吞掉，不影响原始错误。 */

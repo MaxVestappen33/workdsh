@@ -64,17 +64,23 @@ const MESSAGES: Readonly<Record<string, string>> = {
 /** 把任意异常归类成可展示的云端错误；后台原文 message 优先透传。 */
 export function mapCloudError(cause: unknown): CloudError {
   const raw = cause instanceof Error ? cause.message : ''
-  const backendCode = typeof (cause as { code?: unknown } | undefined)?.code === 'string'
+  const causeCode = typeof (cause as { code?: unknown } | undefined)?.code === 'string'
     ? (cause as { code: string }).code
     : ''
-  if (backendCode === 'backend/unavailable') return { code: 'cloud/backend-unavailable', message: MESSAGES['cloud/backend-unavailable']! }
-  if (backendCode === 'backend/unreachable') return { code: 'cloud/backend-unreachable', message: MESSAGES['cloud/backend-unreachable']! }
-  if (backendCode === 'backend/unauthorized') return { code: 'cloud/backend-unauthorized', message: MESSAGES['cloud/backend-unauthorized']! }
-  if (backendCode === 'backend/response-invalid' || backendCode === 'backend/path-invalid' || backendCode === 'backend/address-invalid' || backendCode === 'backend/authority-invalid') {
+  if (causeCode === 'backend/unavailable') return { code: 'cloud/backend-unavailable', message: MESSAGES['cloud/backend-unavailable']! }
+  if (causeCode === 'backend/unreachable') return { code: 'cloud/backend-unreachable', message: MESSAGES['cloud/backend-unreachable']! }
+  if (causeCode === 'backend/unauthorized') return { code: 'cloud/backend-unauthorized', message: MESSAGES['cloud/backend-unauthorized']! }
+  if (causeCode === 'backend/response-invalid' || causeCode === 'backend/path-invalid' || causeCode === 'backend/address-invalid' || causeCode === 'backend/authority-invalid') {
     return { code: 'cloud/backend-response-invalid', message: MESSAGES['cloud/backend-response-invalid']! }
   }
   // backend/rejected 的 message 是后台中文原文，原样展示。
-  if (backendCode === 'backend/rejected' && raw) return { code: 'cloud/backend-rejected', message: raw }
+  if (causeCode === 'backend/rejected' && raw) return { code: 'cloud/backend-rejected', message: raw }
+  // 官方会话事件/工作区文件错误：会话事件或产物文件已不存在、移出工作区时，按产物文件缺失展示。
+  if (causeCode === 'SESSION_QUERY_EVENT_NOT_FOUND' || causeCode === 'SESSION_QUERY_SESSION_NOT_FOUND'
+    || causeCode === 'workspace-file/not-found' || causeCode === 'workspace-file/not-regular-file'
+    || causeCode === 'workspace-file/outside-workspace' || causeCode === 'workspace-file/host-not-authorized') {
+    return { code: 'cloud/file-not-found', message: MESSAGES['cloud/file-not-found']! }
+  }
   const code = raw.startsWith('cloud/') && MESSAGES[raw] ? raw : 'cloud/internal'
   return { code, message: MESSAGES[code] ?? MESSAGES['cloud/internal']! }
 }

@@ -50,6 +50,8 @@ export class DesktopAuthority {
   private binding?: Readonly<AuthorityFile>;
   private cachedBackendBinding?: { value: { url: string, authorization: string }, expires: number };
   private inflightBackendBinding?: Promise<{ url: string, authorization: string }>;
+  /** 最近一次绑定失败原因，用于去重后写入 Host 日志。 */
+  private lastBindingFailure: string | undefined;
   private readonly lifetime = new AbortController();
   constructor(readonly config: Readonly<AccountDesktopConfig>) {
     if (!isAbsolute(config.authFile) || !identifier(config.principalId) || !identifier(config.organizationId) || !identifier(config.deviceId))
@@ -84,7 +86,8 @@ export class DesktopAuthority {
       return value;
     } catch (error) {
       if (error instanceof DesktopAuthorityError) throw error;
-      throw new DesktopAuthorityError('Account Desktop authority unavailable or changed');
+      const detail = error instanceof Error && error.message ? `: ${error.message}` : '';
+      throw new DesktopAuthorityError(`Account Desktop authority unavailable or changed${detail}`);
     }
   }
   async account(signal?: AbortSignal): Promise<AccountAt> {
@@ -92,8 +95,16 @@ export class DesktopAuthority {
     if (value.principalId !== this.config.principalId || value.organizationId !== this.config.organizationId ||
         typeof value.backendUrl !== 'string' || value.backendUrl !== this.binding?.backendUrl || value.mustChangePassword !== false ||
         typeof value.displayName !== 'string' || !value.displayName || typeof value.organizationName !== 'string' || !value.organizationName ||
-        typeof value.role !== 'string' || !['owner', 'admin', 'member'].includes(value.role))
-      throw new DesktopAuthorityError('Account user changed or authentication expired');
+        typeof value.role !== 'string' || !['owner', 'admin', 'member'].includes(value.role)) {
+      const field = value.principalId !== this.config.principalId ? 'principalId'
+        : value.organizationId !== this.config.organizationId ? 'organizationId'
+          : typeof value.backendUrl !== 'string' || value.backendUrl !== this.binding?.backendUrl ? 'backendUrl'
+            : value.mustChangePassword !== false ? 'mustChangePassword'
+              : typeof value.displayName !== 'string' || !value.displayName ? 'displayName'
+                : typeof value.organizationName !== 'string' || !value.organizationName ? 'organizationName'
+                  : 'role';
+      throw new DesktopAuthorityError(`Account user changed or authentication expired (${field})`);
+    }
     return {
       id: this.config.principalId, organizationId: this.config.organizationId, organizationName: value.organizationName,
       displayName: value.displayName,
@@ -145,27 +156,41 @@ export class DesktopAuthority {
   }
   private async fetchBackendBinding(signal?: AbortSignal): Promise<{ url: string; authorization: string }> {
     signal?.throwIfAborted();
-    // 先确认绑定记录本身仍然完好：受保护文件被替换或绑定变更时，报错必须指向绑定而不是令牌通道。
-    const binding = await this.credentials();
-    let value: unknown;
     try {
-      // 再复验登录态，最后才取令牌：Main 只在登录态有效时下发绑定。
-      await this.account(signal);
-      value = await this.request('/auth/backend-binding', 'GET', undefined, signal);
+      // 先确认绑定记录本身仍然完好：受保护文件被替换或绑定变更时，报错必须指向绑定而不是令牌通道。
+      const binding = await this.credentials();
+      let value: unknown;
+      try {
+        // 再复验登录态，最后才取令牌：Main 只在登录态有效时下发绑定。
+        await this.account(signal);
+        value = await this.request('/auth/backend-binding', 'GET', undefined, signal);
+      } catch (error) {
+        // 401 表示 Main 判定登录态已失效：给出明确失败，而不是把过期令牌当成可用绑定。
+        if (error instanceof DesktopAuthorityError && error.status === 401)
+          throw new DesktopAuthorityError('Account Desktop sign-in expired; sign in again', 401);
+        throw error;
+      }
+      const record = (value ?? {}) as { url?: unknown, authorization?: unknown };
+      const url = typeof record.url === 'string' ? record.url : undefined;
+      // 后台地址必须与绑定记录一致；授权值必须是非空字符串。错误消息只描述结论，不回显令牌或地址。
+      if (url === undefined || url !== binding.backendUrl || typeof record.authorization !== 'string' || !record.authorization)
+        throw new DesktopAuthorityError('Account Desktop backend binding is invalid');
+      const result = { url, authorization: record.authorization };
+      this.cachedBackendBinding = { value: result, expires: Date.now() + BACKEND_BINDING_TTL_MS };
+      this.lastBindingFailure = undefined;
+      return result;
     } catch (error) {
-      // 401 表示 Main 判定登录态已失效：给出明确失败，而不是把过期令牌当成可用绑定。
-      if (error instanceof DesktopAuthorityError && error.status === 401)
-        throw new DesktopAuthorityError('Account Desktop sign-in expired; sign in again', 401);
+      this.reportBindingFailure(error);
       throw error;
     }
-    const record = (value ?? {}) as { url?: unknown, authorization?: unknown };
-    const url = typeof record.url === 'string' ? record.url : undefined;
-    // 后台地址必须与绑定记录一致；授权值必须是非空字符串。错误消息只描述结论，不回显令牌或地址。
-    if (url === undefined || url !== binding.backendUrl || typeof record.authorization !== 'string' || !record.authorization)
-      throw new DesktopAuthorityError('Account Desktop backend binding is invalid');
-    const result = { url, authorization: record.authorization };
-    this.cachedBackendBinding = { value: result, expires: Date.now() + BACKEND_BINDING_TTL_MS };
-    return result;
+  }
+
+  /** 失败原因去重后写入 Host 原始输出日志（host-output），不记录令牌。 */
+  private reportBindingFailure(error: unknown): void {
+    const reason = error instanceof Error ? error.message : String(error ?? '');
+    if (this.lastBindingFailure === reason) return;
+    this.lastBindingFailure = reason;
+    console.warn(`[workdsh-account-desktop] 后台绑定失败: ${reason}`);
   }
   /**
    * 通知 Main：一次成员身份的请求被后台判定为未授权（HTTP 401 或信封 code 401）。

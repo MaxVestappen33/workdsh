@@ -17,9 +17,10 @@ export function registerCloudLibraryConnection(ctx: Context): void {
   const unregister = connection.fetch.register({
     path: CLOUD_LIBRARY_PATH, methods: ['POST'], requestBody: 'buffered',
     fetch: async request => {
+      let action = 'unknown'
       try {
         const body = record(await request.json())
-        const action = body?.action
+        if (typeof body?.action === 'string') action = body.action
         const service = ctx.workdshCloudLibrary
         const current = await ctx.workdshIdentity.resolve(undefined, request.signal)
         if (action === 'status' && typeof body?.actionUrl === 'string') return Response.json(ok(await service.status(current, body.actionUrl, request.signal)))
@@ -38,6 +39,13 @@ export function registerCloudLibraryConnection(ctx: Context): void {
         return Response.json(fail('cloud/invalid-request', '云端资料库请求无效。'), { status: 400 })
       } catch (cause) {
         const error = mapCloudError(cause)
+        // 未知原因统一归为 cloud/internal，附带原始原因便于现场定位。
+        const rawCode = typeof (cause as { code?: unknown } | undefined)?.code === 'string' ? (cause as { code: string }).code : ''
+        const rawMessage = cause instanceof Error ? cause.message : String(cause ?? '')
+        const detail = error.code === 'cloud/internal' && (rawCode || rawMessage)
+          ? ` detail=${rawCode ? `${rawCode}: ` : ''}${rawMessage}`
+          : ''
+        console.warn(`[workdsh-cloud-library] 接口失败 action=${action} code=${error.code} message=${error.message}${detail}`)
         return Response.json(fail(error.code, error.message), { status: cloudErrorStatus(error.code) })
       }
     },
@@ -59,6 +67,7 @@ export function registerCloudLibraryConnection(ctx: Context): void {
         return Response.json(ok(value))
       } catch (cause) {
         const error = mapCloudError(cause)
+        console.warn(`[workdsh-cloud-library] 文件上传接口失败 code=${error.code} message=${error.message}`)
         return Response.json(fail(error.code, error.message), { status: cloudErrorStatus(error.code) })
       }
     },

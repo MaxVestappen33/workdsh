@@ -61,6 +61,10 @@ function sceneCodesOf(scenes: readonly string[], options: readonly RemoteExpertS
   }).join(',');
 }
 
+/** 缺省 props 必须稳定引用：`scenes = []` 每次渲染都是新数组，会拖垮 queryArgs → load → effect 循环。 */
+const EMPTY_SCENES: readonly string[] = [];
+const EMPTY_SCENE_OPTIONS: readonly RemoteExpertScene[] = [];
+
 /** 审批状态筛选项：与后台台账的 status 码一致。 */
 const STATUS_OPTIONS = [
   ['1', '草稿'], ['2', '待审批'], ['3', '已上架'], ['4', '已驳回'], ['5', '已下架'],
@@ -97,13 +101,15 @@ function statusTextOf(item: MyListingSummary): string {
 }
 
 export function MyApplications({
-  management, kind, keyword, mode = 'applications', builtin, scenes = [], sceneOptions = [],
+  management, kind, keyword, mode = 'applications', builtin, scenes = EMPTY_SCENES, sceneOptions = EMPTY_SCENE_OPTIONS,
   reloadKey = 0, onTotal, onScenes, isInstalled, onEdit, onInstall, onUninstall, installingId, actionBusy,
 }: MyApplicationsProps) {
   const [list, setList] = useState<ExpertListingListState>(emptyExpertListingList);
   const [available, setAvailable] = useState(true);
   const [reason, setReason] = useState<string>();
   const [busy, setBusy] = useState(true);
+  /** 是否已完成过至少一次首屏拉取；刷新中保留旧列表，避免空台账反复闪「正在读取…」。 */
+  const [loaded, setLoaded] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState('');
   const [error, setError] = useState('');
@@ -127,14 +133,18 @@ export function MyApplications({
   onScenesRef.current = onScenes;
   const sceneOptionsRef = useRef(sceneOptions);
   sceneOptionsRef.current = sceneOptions;
+  const scenesRef = useRef(scenes);
+  scenesRef.current = scenes;
   const kindLabel = kind === 'team' ? '专家团' : '专家';
   const isApplications = mode === 'applications';
   const isCreated = mode === 'created';
   const opsBusy = listingActionBusy || Boolean(actionBusy);
   const items = list.items;
   const total = list.total;
+  /** 按内容签名，避免父级传入同值新数组时重复拉列表。 */
+  const scenesKey = isCreated ? scenes.join('\0') : '';
   const queryArgs = useCallback(() => {
-    const bizScene = isCreated ? sceneCodesOf(scenes, sceneOptionsRef.current) : '';
+    const bizScene = isCreated ? sceneCodesOf(scenesRef.current, sceneOptionsRef.current) : '';
     return {
       expertType: kind,
       pageSize: EXPERT_LISTING_PAGE_SIZE,
@@ -142,7 +152,7 @@ export function MyApplications({
       ...(bizScene ? { bizScene } : {}),
       ...(isCreated && builtin !== undefined ? { builtin } : {}),
     } as const;
-  }, [kind, keyword, isCreated, builtin, scenes]);
+  }, [kind, keyword, isCreated, builtin, scenesKey]);
   /**
    * 「我的创建 / 我的申请」：后台 queryMyListing* 已按登录 token 的 create_by 收窄，
    * 不再额外传 createBy（避免 QueryGenerator 二次条件把同账号档案滤丢）。
@@ -157,6 +167,7 @@ export function MyApplications({
       setReason(result.reason);
       const next = startExpertListingList(result);
       setList(next);
+      setLoaded(true);
       onTotalRef.current?.(next.total);
       const discovered = next.items.flatMap(item => item.scenes ?? []);
       if (discovered.length) onScenesRef.current?.(discovered);
@@ -165,6 +176,7 @@ export function MyApplications({
       setAvailable(false);
       setReason(messageOf(cause));
       setList(emptyExpertListingList);
+      setLoaded(true);
       onTotalRef.current?.(0);
     } finally {
       if (current === sequence.current) setBusy(false);
@@ -195,7 +207,12 @@ export function MyApplications({
   loadMoreRef.current = () => { void loadMore(); };
 
   useEffect(() => { void load(); }, [load, reloadKey]);
-  useEffect(() => { setStatusFilter(''); setStatusFilterOpen(false); }, [kind, mode]);
+  useEffect(() => {
+    setStatusFilter('');
+    setStatusFilterOpen(false);
+    setLoaded(false);
+    setList(emptyExpertListingList);
+  }, [kind, mode]);
   useEffect(() => {
     const node = sentinel.current;
     if (!node || typeof IntersectionObserver === 'undefined') return;
@@ -260,15 +277,15 @@ export function MyApplications({
   const statusLabel = STATUS_OPTIONS.find(([value]) => value === statusFilter)?.[1];
 
   const summary = useMemo(() => {
-    // 与技能页 counts 同口径：加载中只显示短提示，不再追加「正在读取我的申请…」脚注。
-    if (busy && !items.length) return '正在读取…';
+    // 仅首屏未就绪时显示「正在读取…」；已加载过的刷新保持计数/空态，避免闪烁。
+    if (busy && !loaded) return '正在读取…';
     if (items.length === 0) return '';
     if (isApplications) {
       const scope = statusLabel ? `（审批状态：${statusLabel}）` : '';
       return `共 ${total} 条上架申请 · 当前显示 ${visible.length} 条${scope}`;
     }
     return `共 ${total} 条我上架创建的 · 当前显示 ${visible.length} 个`;
-  }, [busy, items.length, total, visible.length, statusLabel, isApplications]);
+  }, [busy, loaded, items.length, total, visible.length, statusLabel, isApplications]);
 
   if (!available && !busy) {
     return <div className="empty">
