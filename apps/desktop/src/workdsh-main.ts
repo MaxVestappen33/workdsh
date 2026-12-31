@@ -3022,7 +3022,7 @@ function installMiniAssistantHandlers(): void {
     if (typeof scale !== 'number' || !Number.isFinite(scale)) return getMiniAssistantBallScale()
     return setMiniAssistantBallScale(scale)
   })
-  // 面板置顶：默认开启，可从面板 header 切换。
+  // 面板置顶：默认关闭，可从面板 header 切换并记住用户选择。
   ipcMain.handle('workdsh:mini-assistant-panel-pinned', () => getMiniAssistantPanelPinned())
   ipcMain.handle('workdsh:mini-assistant-panel-set-pinned', (_event, pinned: unknown) => {
     if (typeof pinned !== 'boolean') return getMiniAssistantPanelPinned()

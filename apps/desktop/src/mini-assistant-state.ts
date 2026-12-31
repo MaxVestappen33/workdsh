@@ -20,11 +20,11 @@ export interface Bounds {
 export interface MiniAssistantState {
   readonly ball?: Point
   readonly panel?: Point
-  /** 用户是否启用悬浮球；缺省视为启用，兼容旧版状态文件。 */
+  /** 用户是否启用悬浮球；缺省关闭，首次安装不显示，只有用户显式开启后才记住。 */
   readonly ballEnabled?: boolean
   /** 可见白底圆形的显示比例（百分比）；缺省为 100%。 */
   readonly ballScale?: number
-  /** 面板是否置顶；缺省为置顶，保持旧行为。 */
+  /** 面板是否置顶；缺省不置顶，只有用户显式点击置顶后才记住。 */
   readonly panelPinned?: boolean
   /** 上次使用的面板模式，用于按模式还原窗口宽度。 */
   readonly panelMode?: PanelMode
@@ -76,9 +76,9 @@ export function readBallScale(state: MiniAssistantState): number {
   return normalizeBallScale(state.ballScale)
 }
 
-/** 面板置顶开关：默认置顶，只有用户显式关闭过才取消置顶。 */
+/** 面板置顶开关：默认不置顶，只有用户显式开启过才置顶。 */
 export function readPanelPinned(state: MiniAssistantState): boolean {
-  return state.panelPinned !== false
+  return state.panelPinned === true
 }
 
 /** 上次使用的面板模式，缺省按任务面板处理（旧版本只有任务面板）。 */
@@ -143,8 +143,9 @@ export function updateMiniAssistantState(directory: string, patch: MiniAssistant
   writeMiniAssistantState(directory, { ...readMiniAssistantState(directory), ...patch })
 }
 
+/** 悬浮球开关：默认关闭，只有用户显式开启过才显示。 */
 export function isMiniAssistantBallEnabled(state: MiniAssistantState): boolean {
-  return state.ballEnabled !== false
+  return state.ballEnabled === true
 }
 
 /** 无保存位置时的悬浮球默认位置：右侧边缘、垂直居中。 */

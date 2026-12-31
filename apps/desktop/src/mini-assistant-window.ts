@@ -57,7 +57,7 @@ function clearMiniAssistantHeaderFocus(page: BrowserWindow): void {
   ).catch(() => {})
 }
 
-/** 悬浮球默认开启；只有用户明确关闭过才隐藏。 */
+/** 悬浮球默认关闭；只有用户显式开启过才显示。 */
 export function isMiniAssistantBallEnabled(): boolean {
   return readBallEnabled(readMiniAssistantState(miniAssistantUserData()))
 }
@@ -588,7 +588,7 @@ export function endMiniAssistantBallDrag(): void {
   rememberPosition('ball', { x, y })
 }
 
-/** 打开或聚焦悬浮面板；默认置顶，面板存在但被遮挡时重新 show/focus/moveTop 置前。 */
+/** 打开或聚焦悬浮面板；默认不置顶（用户开启过置顶才保持），面板存在但被遮挡时重新 show/focus/moveTop 置前。 */
 export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssistantWindowOptions): void {
   ensureAppRegular()
   miniAssistantLog = options.log
@@ -637,7 +637,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   miniAssistantWindow = page
   const savedState = readMiniAssistantState(miniAssistantUserData())
   const savedPanel = savedState.panel
-  // 三种模式共用同一默认尺寸；面板默认置顶，可由用户显式取消。
+  // 三种模式共用同一默认尺寸；面板默认不置顶，用户点击置顶后才保持置顶。
   page.setAlwaysOnTop(readPanelPinned(savedState))
   if (savedPanel !== undefined) {
     const position = clampPanelToWorkArea(savedPanel, size.width, size.height)

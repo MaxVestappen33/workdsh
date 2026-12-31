@@ -137,13 +137,13 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
 
   React.useEffect(() => {
     if (shell?.getFloatingBallEnabled === undefined) {
-      setEnabled(true)
+      setEnabled(false)
       return undefined
     }
     let alive = true
     void shell.getFloatingBallEnabled()
       .then((value) => { if (alive) setEnabled(value) })
-      .catch(() => { if (alive) setEnabled(true) })
+      .catch(() => { if (alive) setEnabled(false) })
     return () => { alive = false }
   }, [shell])
 
@@ -181,7 +181,7 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
 
   const availability = evaluateWebModeAvailability(webConfig, catalog)
   // 悬浮球未开启（或状态未读到时）不展示任何配置，避免配置了却不生效。
-  const ballOff = enabled === false
+  const ballOff = enabled !== true
   const patchWeb = (patch: Partial<WebModeConfig>): void => {
     setWebConfig(writeWebModeConfig(window.localStorage, patch))
   }
@@ -209,7 +209,7 @@ export function FloatingBallSettingSection(props: { readonly jumps?: SettingJump
           <div className="tset-row-desc">开启后显示悬浮球，可随时打开悬浮助手面板</div>
         </div>
         <Switch
-          checked={enabled !== false}
+          checked={enabled === true}
           disabled={busy || enabled === undefined}
           label="悬浮球"
           onChange={(next) => {

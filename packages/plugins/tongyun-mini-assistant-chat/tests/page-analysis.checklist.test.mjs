@@ -60,11 +60,14 @@ test('[1.4] 三个模式各自绑定独立会话，切换不会串会话', () =>
   assert.match(CLIENT, /await ensureAssistantSessionWith\(assistantSessionPort\(ctx, sessions, mode\)\)/u)
 })
 
-test('[1.1] 悬浮球缺省为开启，只有用户明确关闭过才隐藏', async () => {
+test('[1.1] 悬浮球缺省为关闭，只有用户明确开启过才显示', async () => {
   const window = await read('../../../../apps/desktop/src/mini-assistant-window.ts')
   assert.match(window, /export function isMiniAssistantBallEnabled\(\): boolean \{\s*\n\s*return readBallEnabled/u)
   const main = await read('../../../../apps/desktop/src/workdsh-main.ts')
   assert.match(main, /function showMiniAssistantBallIfEnabled\(\): void \{\s*\n\s*if \(!isMiniAssistantBallEnabled\(\)\) return/u)
+  const state = await read('../../../../apps/desktop/src/mini-assistant-state.ts')
+  assert.match(state, /export function isMiniAssistantBallEnabled\(state: MiniAssistantState\): boolean \{\s*\n\s*return state\.ballEnabled === true/u)
+  assert.match(state, /export function readPanelPinned\(state: MiniAssistantState\): boolean \{\s*\n\s*return state\.panelPinned === true/u)
 })
 
 test('[1.5] 面板可缩放，最小尺寸 400×480', async () => {
