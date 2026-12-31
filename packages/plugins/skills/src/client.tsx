@@ -15,6 +15,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type {} from '@deepseek-ai/dsh-client-ui-slots';
 import { PendingSkillDraft, pendingDraftKey, skillManagementDraft, skillTaskDrafts, type SkillTaskKind } from './client/drafts.js';
 import { SkillDenialNotice } from './client/SkillDenialNotice.js';
+import { DeliverableListingAction } from './client/DeliverableListingAction.js';
+import { requestDeliverableListing } from './client/deliverable-listing.js';
 import { SkillsPanel } from './client/SkillsPanel.js';
 import { createSkillManagementClient } from './client/management.js';
 import { SkillNavigationIcon } from './client/SkillNavigationIcon.js';
@@ -94,6 +96,22 @@ export function apply(ctx: Context): void {
   const openCapability = (key: string): void => { ctx.layout.selectPanel(key as Parameters<typeof ctx.layout.selectPanel>[0]); };
   const hasCapability = (key: string): boolean => ctx.slots.entriesOfSlot('main').some(entry => entry.options.key === key);
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'workdsh-skills', inject: () => ({ toggleNavigation: () => ctx.layout.toggleSidebar(), management, startSkillTask, startSkillTrial, openCapability, hasCapability }) }, SkillsPanel));
+  // 对话产物卡片：覆盖官方 open-in-app 动作，在下拉菜单追加「上架申请」项（仅技能包 .zip 或 SKILL.md）。
+  // 与官方注册同 id、更低 priority 以遮蔽原条目；官方插槽由 deliverables 插件声明，用最小接口注册。
+  const openDeliverableListing = (actionUrl: string): void => {
+    requestDeliverableListing(actionUrl);
+    ctx.layout.selectPanel('workdsh-skills' as Parameters<typeof ctx.layout.selectPanel>[0]);
+  };
+  const deliverablesSlots = ctx.slots as unknown as {
+    inject(name: string, factory: () => () => void): () => void;
+    register(options: Record<string, unknown>, component: unknown): () => void;
+  };
+  deliverablesSlots.inject('deliverables.file.actions', () => deliverablesSlots.register({
+    name: 'deliverables.file.actions',
+    id: 'open-in-app',
+    priority: -10,
+    inject: () => ({ management, openDeliverableListing }),
+  }, DeliverableListingAction as never));
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist', id: 'workdsh-skills', label: '专家 · 技能 · 连接器', order: 30,
   }, SkillNavigationIcon));

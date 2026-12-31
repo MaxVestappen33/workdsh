@@ -4,9 +4,10 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type {} from '@deepseek-ai/dsh-api-session-controller/client';
 import type { SkillDependencyPlan, SkillMarketAuthorized, SkillMarketDocument, SkillMarketInstallResult, SkillMarketPage, SkillMarketQuery, SkillScene } from '../market.js';
 import type { AssetGateClientState } from 'workdsh-contracts';
-import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillBatchAction, SkillBatchResult, SkillCatalogSummary, SkillDependencyImpact, SkillInstallScope, SkillListingOptions, SkillListingPage, SkillListingQuery, SkillListingRequest, SkillMutationReceipt, SkillResourceWriteRequest, SkillWriteRequest, StagedSkillImport, TrashedSkillSummary } from '../shared.js';
+import type { ManagedSkillDetail, ManagedSkillResource, ManagedSkillSummary, SkillBatchAction, SkillBatchResult, SkillCatalogSummary, SkillDeliverableInfo, SkillDependencyImpact, SkillInstallScope, SkillListingOptions, SkillListingPage, SkillListingQuery, SkillListingRequest, SkillMutationReceipt, SkillResourceWriteRequest, SkillWriteRequest, StagedSkillImport, TrashedSkillSummary } from '../shared.js';
 
 const path = '/api/workdsh-skills';
+const deliverableFilePath = '/api/workdsh-skills/deliverable-file';
 
 /** 后台管理系统的技能上架菜单与登录后动作；按业务固定，保存在客户端。 */
 export const SKILL_ADMIN_SSO = { menuId: '1990270000000000002', bizParams: { postLoginAction: 'addSkill' } } as const;
@@ -126,6 +127,29 @@ export function createSkillManagementClient(ctx: Context, lifetime?: AbortSignal
     listingList: (input: SkillListingQuery) => invoke<SkillListingPage>('listing-list', input),
     /** 本机技能上架预检：宿主打包已安装技能并写入暂存区，弹窗自动回显英文名与技能包。 */
     stageListingPackage: (name: string, signal?: AbortSignal) => invoke<StagedSkillImport>('listing-stage-local', { name }, signal),
+    /** 对话产物信息：按官方 present.open 动作地址解析文件名并判定是否可上架（.zip 或 SKILL.md）。 */
+    deliverableInfo: (actionUrl: string, signal?: AbortSignal) => invoke<SkillDeliverableInfo>('deliverable-info', { actionUrl }, signal),
+    /** 对话产物附件：宿主读取产物原始字节交给渲染层，再走弹窗上传功能（与手动选择文件同一链路）。 */
+    fetchDeliverable: async (actionUrl: string, signal?: AbortSignal) => {
+      const timeout = AbortSignal.timeout(120_000);
+      const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      try {
+        const response = await fetch(`${deliverableFilePath}?${new URLSearchParams({ actionUrl })}`, {
+          method: 'GET', credentials: 'same-origin', signal: requestSignal,
+        });
+        if (!response.ok) {
+          let error: unknown;
+          try { error = (await response.json() as { error?: unknown }).error; } catch { error = undefined; }
+          throw failure(error);
+        }
+        const blob = await response.blob();
+        const encoded = response.headers.get('x-workdsh-file-name');
+        const name = encoded ? decodeURIComponent(encoded) : 'skill.zip';
+        return new File([blob], name, { type: blob.type || 'application/octet-stream' });
+      } catch (cause) {
+        throw transportFailure(cause);
+      }
+    },
     /** 提交上架申请：宿主读取本地预检暂存文件上传后台后再调申请接口。 */
     submitListing: (input: SkillListingRequest, signal?: AbortSignal) => invoke<string>('listing-submit', input, signal),
     /** 资产授权申请：桌面弹窗直提。 */

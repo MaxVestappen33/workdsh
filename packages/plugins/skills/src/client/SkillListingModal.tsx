@@ -15,6 +15,8 @@ type SkillListingModalProps = {
   readonly seed?: SkillListingItem;
   /** 本机自建申请上架：自动打包暂存并回显英文名 / 描述，其余字段手填。 */
   readonly localSeed?: ManagedSkillSummary;
+  /** 对话产物申请上架：宿主按产物动作地址读取并暂存，自动回显英文名 / 描述，其余字段手填。 */
+  readonly deliverableActionUrl?: string;
   readonly onReloadOptions: () => void;
   readonly onClose: () => void;
   /** 提交成功：由面板刷新「我的申请」并切换页签。 */
@@ -66,7 +68,7 @@ function labelIndex(nodes: readonly SkillSceneNode[], into = new Map<string, str
   return into;
 }
 
-export function SkillListingModal({ open, management, options, optionsError, seed, localSeed, onReloadOptions, onClose, onSubmitted }: SkillListingModalProps) {
+export function SkillListingModal({ open, management, options, optionsError, seed, localSeed, deliverableActionUrl, onReloadOptions, onClose, onSubmitted }: SkillListingModalProps) {
   const [staged, setStaged] = useState<StagedSkillImport>();
   const [dragging, setDragging] = useState(false);
   const [fileBusy, setFileBusy] = useState(false);
@@ -157,6 +159,22 @@ export function SkillListingModal({ open, management, options, optionsError, see
       setIsPublic(options?.publicOptions[0]?.value ?? '');
       return;
     }
+    if (deliverableActionUrl) {
+      const current = stagedRef.current;
+      setSkillName('');
+      setSkillNameEn(current?.inspection.name ?? '');
+      setSkillVersion('v1.0.0');
+      setSkillType('');
+      setSceneIds([]);
+      setSourceNode(defaultNode?.value ?? '');
+      setSkillDescr(current?.inspection.description ?? '');
+      setTags([]);
+      setMcpIds([]);
+      setReason('');
+      setIconUrl(undefined);
+      setIsPublic(options?.publicOptions[0]?.value ?? '');
+      return;
+    }
     setSkillName('');
     setSkillNameEn('');
     setSkillVersion('v1.0.0');
@@ -169,10 +187,10 @@ export function SkillListingModal({ open, management, options, optionsError, see
     setReason('');
     setIconUrl(undefined);
     setIsPublic(options?.publicOptions[0]?.value ?? '');
-  }, [open, seed, localSeed, defaultNode, options]);
-  /** 本机自建：打开后自动打包暂存，回显技能包与英文名。 */
+  }, [open, seed, localSeed, deliverableActionUrl]);
+  /** 本机自建 / 对话产物：打开后自动打包或读取产物并调用上传功能，回显技能包与英文名。 */
   useEffect(() => {
-    if (!open || !localSeed || seed) return;
+    if (!open || seed || (!localSeed && !deliverableActionUrl)) return;
     let cancelled = false;
     const controller = new AbortController();
     operationAbort.current?.abort();
@@ -181,7 +199,15 @@ export function SkillListingModal({ open, management, options, optionsError, see
     setError('');
     void (async () => {
       try {
-        const next = await management.stageListingPackage(localSeed.name, controller.signal);
+        let next;
+        if (localSeed) {
+          next = await management.stageListingPackage(localSeed.name, controller.signal);
+        } else {
+          // 对话产物附件：先取回文件，再调用弹窗「Skill 文件」的上传功能（与手动选择文件同一链路）。
+          const file = await management.fetchDeliverable(deliverableActionUrl!, controller.signal);
+          if (file.size > maximumBytes) throw new Error('技能包不得超过 50 MiB。');
+          next = await management.stageImport(file, controller.signal);
+        }
         if (cancelled) {
           await management.discardImport(next.id).catch(() => {});
           return;
@@ -205,7 +231,7 @@ export function SkillListingModal({ open, management, options, optionsError, see
       cancelled = true;
       controller.abort();
     };
-  }, [open, localSeed, seed, management]);
+  }, [open, localSeed, deliverableActionUrl, seed, management]);
   useEffect(() => {
     if (!open || !defaultNode) return;
     setSourceNode(current => current || defaultNode.value);
@@ -379,12 +405,15 @@ export function SkillListingModal({ open, management, options, optionsError, see
   const skillTypeOptions = options?.skillTypes ?? [];
   const skillTypeLabel = skillTypeOptions.find(option => option.value === skillType)?.label;
   const sourceNodeLabel = nodes.find(node => node.value === sourceNode)?.label;
-  const dialogTitle = seed ? '编辑上架申请' : localSeed ? '申请上架' : '技能上架申请';
+  const local = Boolean(localSeed || deliverableActionUrl);
+  const dialogTitle = seed ? '编辑上架申请' : local ? '申请上架' : '技能上架申请';
   const dialogHint = seed
     ? '已回填原申请信息，请重新选择技能包后提交；将按原技能档案更新，审批通过后可在「技能市场」安装。'
-    : localSeed
-      ? '已自动带入本机技能包与英文名称，请补全其余必填项后提交。'
-      : '提交后进入审批流程，审批通过后可在「技能市场」安装到本机。';
+    : deliverableActionUrl
+      ? '已自动带入对话产物与英文名称，请补全其余必填项后提交。'
+      : localSeed
+        ? '已自动带入本机技能包与英文名称，请补全其余必填项后提交。'
+        : '提交后进入审批流程，审批通过后可在「技能市场」安装到本机。';
   return <Modal open={open} label={dialogTitle} className="skill-listing-dialog" onClose={close}>
     <header className="listing-header"><h2>{dialogTitle}</h2><p>{dialogHint}</p></header>
     <div className="listing-content">

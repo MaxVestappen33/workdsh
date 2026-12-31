@@ -7,10 +7,12 @@ import { SkillListingRequestError, type SkillListing } from './listing-entry.js'
 import type { SkillBatchItemResult, SkillInstallScope, SkillManagementEndpoint, SkillManagementService } from '../shared.js';
 import { skillCatalogIconPath } from './catalog.js';
 import { SIGNATURE_REINSTALL_MESSAGE } from './asset-signatures.js';
+import { inspectDeliverable, readDeliverableFile } from './deliverable-import.js';
 
 export const skillManagementPath = '/api/workdsh-skills';
 export const skillImportPath = '/api/workdsh-skills/import';
 export const skillListingUploadPath = '/api/workdsh-skills/listing-upload';
+export const skillDeliverablePath = '/api/workdsh-skills/deliverable-file';
 const maximumBodyBytes = 1024 * 1024 + 64 * 1024;
 const maximumUploadBytes = 50 * 1024 * 1024;
 /** 图标上传上限：与表单约定保持一致（≤2 MiB 的 png/jpeg）。 */
@@ -312,6 +314,9 @@ function publicFailure(error: unknown): ConnectionRpcResult<never> {
     'skill/listing-rejected': '上架申请被后台拒绝。',
     'skill/listing-invalid-request': '上架申请参数无效。',
     'skill/invalid-request': '技能请求无效。',
+    'skill/deliverable-not-found': '找不到这次产物对应的文件，可能已被移动或删除。',
+    'skill/deliverable-unavailable': '当前环境无法读取产物文件。',
+    'skill/deliverable-changed': '产物文件在处理过程中发生变化，请重试。',
   };
   const mapped = messages[code];
   const raw = error instanceof Error ? error.message.trim() : '';
@@ -680,6 +685,10 @@ async function dispatch(ctx: Context, manager: SkillManagementService, marketSer
     if (endpoint === 'market-document' && typeof record(payload)?.id === 'string' && (record(payload)?.id as string).trim()) {
       return ok(await market().document(record(payload)?.id as string, signal));
     }
+    // 对话产物上架：只接受官方 present.open 动作地址；仅技能包（.zip）或 SKILL.md 可上架。
+    if (endpoint === 'deliverable-info') {
+      return ok(await inspectDeliverable(ctx, record(payload)?.actionUrl, signal));
+    }
     const name = nameFrom(payload);
     if (!name) return fail('skill/invalid-request', '请求缺少有效的技能名称。');
     if (endpoint === 'detail') {
@@ -868,6 +877,31 @@ export function registerSkillManagementConnection(ctx: Context): void {
         return json(ok(await service.upload(fileName, await readBounded(request.body, maximumIconBytes), request.signal)));
       } catch (error) {
         return json(publicFailure(error));
+      }
+    }),
+  }));
+  unregister.push(connection.fetch.register({
+    // 对话产物附件：按官方 present.open 动作地址读取技能包/SKILL.md 原始字节，
+    // 渲染层拿到文件后再走弹窗上传功能（与手动选择文件同一链路）。
+    path: skillDeliverablePath,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: handle(async request => {
+      const actionUrl = new URL(request.url).searchParams.get('actionUrl');
+      try {
+        const file = await readDeliverableFile(ctx, actionUrl, request.signal);
+        const bytes = new Uint8Array(file.bytes);
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-length': String(bytes.byteLength),
+            'x-workdsh-file-name': encodeURIComponent(file.name),
+            'cache-control': 'no-store',
+          },
+        });
+      } catch (error) {
+        return json(publicFailure(error), 400);
       }
     }),
   }));

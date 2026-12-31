@@ -341,7 +341,17 @@ export interface SkillListingUpload {
   readonly size: number;
 }
 
-export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'restore-client-builtin' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-stage-local' | 'listing-withdraw' | 'listing-relist' | 'listing-delete' | 'listing-offline' | 'listing-sso' | 'asset-apply' | 'asset-withdraw';
+/** 对话产物卡片动作：按 present.open 动作地址解析出的产物文件信息。 */
+export interface SkillDeliverableInfo {
+  /** 产物文件名（basename）。 */
+  readonly name: string;
+  /** zip 视为技能包候选；skill.md 为单文件技能文档；other 不提供上架入口。 */
+  readonly kind: 'zip' | 'markdown' | 'other';
+  /** 是否可发起上架申请（技能包或 SKILL.md）。 */
+  readonly eligible: boolean;
+}
+
+export type SkillManagementEndpoint = 'list' | 'root-path' | 'refresh-cache' | 'skill-denials' | 'detail' | 'update' | 'resource' | 'write-resource' | 'set-enabled' | 'dependency-impact' | 'uninstall' | 'batch' | 'trash-list' | 'restore' | 'restore-client-builtin' | 'commit-import' | 'discard-import' | 'catalog' | 'install-catalog' | 'asset-gate-state' | 'market-available' | 'market-list' | 'market-categories' | 'market-index' | 'market-dependency-plan' | 'market-install' | 'market-uninstall' | 'market-document' | 'listing-options' | 'listing-list' | 'listing-submit' | 'listing-stage-local' | 'listing-withdraw' | 'listing-relist' | 'listing-delete' | 'listing-offline' | 'listing-sso' | 'asset-apply' | 'asset-withdraw' | 'deliverable-info';
 export interface SkillManagementFailure { readonly code: string; readonly message: string; }
 export type SkillManagementResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: SkillManagementFailure };
 
