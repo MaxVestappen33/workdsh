@@ -7,7 +7,7 @@ import {
 /** 通用业务后台通道（由 workdsh-provider-backend-channel 提供）的最小结构。 */
 export interface KnowledgeBackend {
   available(): Promise<boolean>;
-  get<T = unknown>(path: string, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>;
+  get<T = unknown>(path: string, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal, options?: { readonly quietUnauthorized?: boolean }): Promise<T>;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -102,7 +102,9 @@ export class KnowledgeClient {
     if (keyword) query.keyword = keyword;
     let raw: unknown;
     try {
-      raw = await this.config.backend.get(this.listPath, query, signal);
+      // 知识库是可选功能：即使后台暂未放行该接口返回 401，也只由本功能提示失败，
+      // 不能把整个登录态判成失效而把用户踢回登录页。
+      raw = await this.config.backend.get(this.listPath, query, signal, { quietUnauthorized: true });
     } catch (cause) {
       throw knowledgeError(cause);
     }

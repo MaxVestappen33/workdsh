@@ -74,14 +74,6 @@ export function KnowledgePicker({ knowledge, sessionId }: Props) {
   const [changingAll, setChangingAll] = useState(false);
   const [error, setError] = useState('');
 
-  const loadSelection = useCallback(async (): Promise<void> => {
-    try {
-      setSelectedIds(await knowledge.selection(String(sessionId)));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法加载知识库选择，请重试。');
-    }
-  }, [knowledge, sessionId]);
-
   const load = useCallback(async (nextPage: number, nextKeyword: string, append: boolean): Promise<void> => {
     const current = ++ticket.current;
     setLoading(true); setError('');
@@ -106,10 +98,9 @@ export function KnowledgePicker({ knowledge, sessionId }: Props) {
     }
   }, [knowledge, sessionId]);
 
-  // 会话切换时刷新有效选择（含新会话的默认全选），但不写死成显式记录。
-  useEffect(() => { void loadSelection(); }, [loadSelection]);
-
   // 打开弹层或关键词变化：回到第一页重新取数；关键词走服务端筛选，输入停顿后再发请求。
+  // 不再在会话输入框挂载时自动请求后台：知识库是可选功能，后台未部署该接口时避免登录后
+  // 立即发起业务请求；真正需要时（用户打开弹层或发送消息组装上下文）才访问。
   useEffect(() => {
     if (!open) return;
     const timer = window.setTimeout(() => { void load(1, keyword, false); }, keyword ? QUERY_DEBOUNCE_MS : 0);

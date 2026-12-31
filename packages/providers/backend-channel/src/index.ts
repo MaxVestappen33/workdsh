@@ -1,5 +1,5 @@
 import { Service, type Context } from '@deepseek-ai/cordis';
-import { BackendClient, type BackendBinding, type BackendBindingProvider, type BackendChannelClient, type BackendQuery } from './backend-client.js';
+import { BackendClient, type BackendBinding, type BackendBindingProvider, type BackendChannelClient, type BackendQuery, type BackendRequestOptions } from './backend-client.js';
 
 export * from './backend-client.js';
 
@@ -69,12 +69,12 @@ export class BackendChannelService extends Service implements BackendChannel {
     try { return (await this.binding()) !== undefined; } catch { return false; }
   }
 
-  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.backend.get<T>(path, query, signal);
+  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.backend.get<T>(path, query, signal, options);
   }
 
-  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.backend.post<T>(path, body, query, signal);
+  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.backend.post<T>(path, body, query, signal, options);
   }
 
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T> {

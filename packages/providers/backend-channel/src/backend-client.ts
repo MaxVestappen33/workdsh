@@ -61,10 +61,20 @@ export class BackendRequestError extends Error {
 
 export type BackendQuery = URLSearchParams | Readonly<Record<string, string | number | undefined>>;
 
+/** 单次请求的附加选项。 */
+export interface BackendRequestOptions {
+  /**
+   * 为 true 时，即使后台返回 HTTP 401 / code 401 也不向身份侧发送全局失效通知，
+   * 只把 `backend/unauthorized` 作为本次调用错误抛给调用方。
+   * 仅用于可选功能（如知识库）的探测/列表请求，避免接口未放行时反复触发全局退出登录。
+   */
+  readonly quietUnauthorized?: boolean;
+}
+
 /** 功能插件依赖注入面：只声明路径、查询参数与请求体，不接触请求头与信封。 */
 export interface BackendChannelClient {
-  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal): Promise<T>;
-  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal): Promise<T>;
+  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T>;
+  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T>;
   /**
    * multipart 上传：用于附件与图标这类二进制提交。
    * 不设置 Content-Type，交给 fetch 生成带 boundary 的头；超时可单独放宽。
@@ -145,19 +155,19 @@ export class BackendClient implements BackendChannelClient {
     this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
   }
 
-  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.request('GET', path, query, undefined, signal) as Promise<T>;
+  get<T = unknown>(path: string, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.request('GET', path, query, undefined, signal, undefined, options) as Promise<T>;
   }
 
-  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal): Promise<T> {
-    return this.request('POST', path, query, body, signal) as Promise<T>;
+  post<T = unknown>(path: string, body?: unknown, query?: BackendQuery, signal?: AbortSignal, options?: BackendRequestOptions): Promise<T> {
+    return this.request('POST', path, query, body, signal, undefined, options) as Promise<T>;
   }
 
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
     return this.request('POST', path, undefined, form, signal, timeoutMs) as Promise<T>;
   }
 
-  private async request(method: 'GET' | 'POST', path: string, query: BackendQuery | undefined, body: unknown, signal?: AbortSignal, timeoutMs?: number): Promise<unknown> {
+  private async request(method: 'GET' | 'POST', path: string, query: BackendQuery | undefined, body: unknown, signal?: AbortSignal, timeoutMs?: number, options?: BackendRequestOptions): Promise<unknown> {
     signal?.throwIfAborted();
     // 凭据不缓存：每次都重新向绑定提供者索取。绑定取不到（未实现、未登录、已失效）一律
     // 归一为 unavailable，既不静默继续，也不把身份侧的原始错误文本带到上层。
@@ -199,7 +209,8 @@ export class BackendClient implements BackendChannelClient {
     try { envelope = record(await response.json()); } catch { /* 非 JSON 回包：交由下面的分类处理 */ }
     if (response.status === 401 || envelope?.code === 401) {
       // 先通知宿主（尽力而为，失败被吞掉，不覆盖原始错误），再抛出与轮询一致的失效错误。
-      await this.notifyUnauthorized();
+      // 可选功能的静默请求只把错误交给调用方，不触发全局登录失效。
+      if (options?.quietUnauthorized !== true) await this.notifyUnauthorized();
       throw new BackendRequestError('backend/unauthorized', text(envelope?.message) ?? '登录已过期，请重新登录。', response.status);
     }
     if (!envelope) throw new BackendRequestError('backend/response-invalid', '业务后台返回的数据无法识别，请稍后重试。');
