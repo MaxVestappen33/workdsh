@@ -47,6 +47,8 @@ let miniAssistantBallTopmostFailureLoggedAt = 0
 /** 球最近一次悬停/按下的时间：只用于日志现场，不参与任何自动修复。 */
 let miniAssistantBallLastHoverAt = 0
 let miniAssistantBallLastPressAt = 0
+/** 当前这次拖拽里收到的 moveDrag 次数：用于诊断「球不跟手、松开才到终点」是 IPC 没到还是合成被节流。 */
+let miniAssistantBallMoveCount = 0
 
 function miniAssistantUserData(): string {
   return app.getPath('userData')
@@ -477,10 +479,10 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       nodeIntegration: false,
       sandbox: true,
       preload: options.ballPreloadPath,
-      // 注意：这里绝不能设 backgroundThrottling:false。透明窗口配合它会（即使 focusable:true）
-      // 在 hide/show 后收不到鼠标事件（Electron #56379），表现为「球点不动、拖不动」。
-      // 首次拖拽失效的根因是拖拽移动依赖 rAF、被遮挡时被降频；已改为在 pointermove 里
-      // 同步上报（见 ballHtml），input 事件不受 backgroundThrottling 影响，无需关闭节流。
+      // backgroundThrottling:false 让球在被遮挡时（内网环境把 topmost 摘掉、球落到主窗口后面）
+      // 渲染进程仍照常合成。否则透明窗口被遮挡时 DWM 不重绘，拖拽会「球不跟手、松开才闪现到终点」。
+      // 这里 focusable 已是 true，不会触发 Electron #56379（该 bug 需 focusable:false 同时成立）。
+      backgroundThrottling: false,
     },
   })
   miniAssistantBall = ball
@@ -592,6 +594,7 @@ export function setMiniAssistantBallScale(scale: number): number {
 export function beginMiniAssistantBallDrag(point: { x: number, y: number }): void {
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed()) return
+  miniAssistantBallMoveCount = 0
   const { x: windowX, y: windowY } = ball.getBounds()
   miniAssistantBallDrag = { pointerX: point.x, pointerY: point.y, windowX, windowY }
 }
@@ -600,6 +603,7 @@ export function moveMiniAssistantBallDrag(point: { x: number, y: number }): void
   const ball = miniAssistantBall
   const drag = miniAssistantBallDrag
   if (ball === undefined || ball.isDestroyed() || drag === undefined) return
+  miniAssistantBallMoveCount += 1
   const windowBounds = ball.getBounds()
   const displayBounds = screen.getDisplayNearestPoint({ x: point.x, y: point.y }).bounds
   const nextX = Math.round(drag.windowX + point.x - drag.pointerX)
@@ -617,6 +621,7 @@ export function endMiniAssistantBallDrag(): void {
   miniAssistantBallDrag = undefined
   if (drag === undefined || ball === undefined || ball.isDestroyed()) return
   const { x, y } = ball.getBounds()
+  ballLog()('mini-assistant-ball', `drag-moves=${miniAssistantBallMoveCount}`)
   raiseMiniAssistantBallOverTaskbar()
   const saved = readMiniAssistantState(miniAssistantUserData()).ball
   if (saved?.x === x && saved?.y === y) return
