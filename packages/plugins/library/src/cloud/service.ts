@@ -8,7 +8,7 @@
  * - 后台不可达时返回明确的未连接错误码，绝不伪造成功。
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { ActorContext } from 'workdsh-contracts'
@@ -48,13 +48,16 @@ interface SessionQueryLike {
 }
 
 interface WorkspaceFileScopeLike {
-  readonly sessionId: string
-  readonly workspaceRoot: string
+  readonly roots: readonly {
+    readonly host: { readonly kind: string }
+    readonly rootDir: string
+  }[]
 }
 
 interface WorkspaceFilesLike {
-  stat(scope: WorkspaceFileScopeLike, path: string, signal: AbortSignal): Promise<{ absolutePath: string; version: string; bytes?: number }>
-  readBytes(scope: WorkspaceFileScopeLike, path: string, options: { range?: { offset?: number; length?: number } }, signal: AbortSignal): Promise<{
+  scopeOf(sessionId: string, signal?: AbortSignal): Promise<WorkspaceFileScopeLike | undefined>
+  stat(scope: WorkspaceFileScopeLike, location: { path: string }, signal: AbortSignal): Promise<{ absolutePath: string; version: string; bytes?: number }>
+  readBytes(scope: WorkspaceFileScopeLike, location: { path: string }, options: { range?: { offset?: number; length?: number } }, signal: AbortSignal): Promise<{
     absolutePath: string; version: string; bytes?: number; offset: number; data: Uint8Array; eof: boolean
   }>
 }
@@ -65,8 +68,6 @@ interface BackendChannelLike {
   post<T = unknown>(path: string, body?: unknown, query?: Readonly<Record<string, string | number | undefined>>, signal?: AbortSignal): Promise<T>
   postForm<T = unknown>(path: string, form: FormData, signal?: AbortSignal, timeoutMs?: number): Promise<T>
 }
-
-interface SandboxPolicyLike { readonly workspaceRoot?: string }
 
 interface ResolvedTarget {
   readonly sessionId: string
@@ -475,10 +476,14 @@ export class CloudLibraryService extends Service {
     const entry = record(files[coordinates.index])
     const path = text(entry?.path)
     if (!path) throw new Error('cloud/file-not-found')
-    const sandbox = this.ctx.reflect.get('sandboxPolicy') as SandboxPolicyLike | undefined
-    const workspaceRoot = text(window.session.cwd) ?? text(sandbox?.workspaceRoot) ?? process.cwd()
-    const scope: WorkspaceFileScopeLike = { sessionId: coordinates.sessionId, workspaceRoot }
-    const stat = await this.files().stat(scope, path, signal ?? new AbortController().signal)
+    const workspaceFiles = this.files()
+    const scope = await workspaceFiles.scopeOf(coordinates.sessionId, signal)
+    if (!scope) throw new Error('cloud/file-not-found')
+    const locals = scope.roots.filter(root => root.host.kind === 'local')
+    const local = locals[0]
+    if (!local) throw new Error('cloud/not-ready')
+    if (locals.length > 1 && !isAbsolute(path)) throw new Error('cloud/file-not-found')
+    const stat = await workspaceFiles.stat(scope, { path: resolve(local.rootDir, path) }, signal ?? new AbortController().signal)
     return {
       sessionId: coordinates.sessionId, scope, absolutePath: stat.absolutePath,
       name: basename(stat.absolutePath), size: stat.bytes ?? 0, version: stat.version,
@@ -526,7 +531,7 @@ export class CloudLibraryService extends Service {
     let offset = 0
     for (;;) {
       signal.throwIfAborted()
-      const chunk = await files.readBytes(target.scope, target.absolutePath, { range: { offset, length: CLOUD_LIBRARY_CHUNK_BYTES } }, signal)
+      const chunk = await files.readBytes(target.scope, { path: target.absolutePath }, { range: { offset, length: CLOUD_LIBRARY_CHUNK_BYTES } }, signal)
       if (chunk.version !== target.version) throw new Error('cloud/file-changed')
       if (!chunk.data.byteLength) {
         if (chunk.eof) break
