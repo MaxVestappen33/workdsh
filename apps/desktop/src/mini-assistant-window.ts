@@ -33,9 +33,9 @@ let destroyingMiniAssistant = false
  * 一、`focusable:false` 与 `backgroundThrottling:false` 同时启用时，窗口 hide/show 之后
  *     顶层仍可见、动画仍在跑，但鼠标按下不再投递到渲染进程（Electron #56379）；
  *     因此球改用可聚焦窗口 + `showInactive()` 显示，两者都不再触发该缺陷。
- * 二、本进程不在前台或前台切到其它应用时，topmost 标记会被系统/安全软件摘掉，`moveTop()`
- *     只改普通 z 序救不回来，球会整颗被盖住；所以除了显示、窗口激活变化、显示器变化时
- *     重声明置顶，还在每秒定时器里巡检 `isAlwaysOnTop()`，丢失就立即重建置顶。
+ * 二、本进程不在前台或前台切到其它应用时，topmost 标记可能被系统/内网安全策略摘掉；
+ *     此时只能重新调用 `setAlwaysOnTop(true)` 声明置顶，禁止用 `moveTop()` 或先关后开兜底：
+ *     内网环境下 `moveTop()` 会反手摘掉 topmost，`setAlwaysOnTop(false)` 会把球压到主窗口后面。
  */
 let miniAssistantBallHooksInstalled = false
 /** 置顶丢失后重建失败日志的节流时间戳，避免每秒刷屏。 */
@@ -103,21 +103,18 @@ function raiseMiniAssistantPanel(page: BrowserWindow): void {
 }
 
 /**
- * Windows 的任务栏本身也是 topmost 窗口，悬浮球拖到屏幕底部时会被任务栏盖住。
- * 这里在显示和拖动后重新抢占 topmost 队列首位；moveTop 只调整 z 序，不抢焦点。
+ * 置顶状态巡检。注意这里绝不调用 `moveTop()`：
+ * 公安内网等环境的安全策略下，`moveTop()` 的普通 z 序调整会把刚设置的 `WS_EX_TOPMOST`
+ * 摘掉，且 `setAlwaysOnTop(false)` 会把悬浮球压到主窗口后面（表现为球彻底看不到）。
+ * 因此只在 `isAlwaysOnTop()` 为 false 时用 `setAlwaysOnTop(true)` 重新声明，已置顶时不碰窗口。
  */
 function raiseMiniAssistantBallOverTaskbar(): void {
   if (process.platform !== 'win32') return
   const pill = miniAssistantTaskPill
-  if (pill !== undefined && !pill.isDestroyed() && pill.isVisible()) pill.moveTop()
+  if (pill !== undefined && !pill.isDestroyed() && pill.isVisible() && !pill.isAlwaysOnTop()) pill.setAlwaysOnTop(true)
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed() || !ball.isVisible()) return
-  // 前台切到其它应用后 topmost 可能已被系统摘掉：每秒的 moveTop 抢不回来，这里巡检并重建置顶。
-  if (!ball.isAlwaysOnTop()) {
-    reapplyMiniAssistantBallTopmost(ball, 'raise-timer')
-    return
-  }
-  ball.moveTop()
+  if (!ball.isAlwaysOnTop()) reapplyMiniAssistantBallTopmost(ball, 'raise-timer')
 }
 
 function startMiniAssistantBallRaiseTimer(): void {
@@ -135,29 +132,14 @@ function stopMiniAssistantBallRaiseTimer(): void {
 const ballLog = (): MiniAssistantLog => miniAssistantLog ?? (() => {})
 
 /**
- * 重新应用置顶并校验结果。
+ * 重新声明置顶并校验结果。
  *
- * `moveTop()` 只把窗口移到同层 z 序首位，不会重新设置 `WS_EX_TOPMOST`；一旦系统在前台切换时
- * 把 topmost 标记摘掉，光靠 moveTop 是抢不回来的（表现为球整颗消失）。
- * 部分环境下 `moveTop()` 还会把刚设置的 topmost 再摘掉，且摘掉后单次 `setAlwaysOnTop(true)`
- * 可能不生效，这里按需先关后开强制重建原生 topmost 样式，并在最后以 `isAlwaysOnTop()` 校验。
+ * 只调用 `setAlwaysOnTop(true)`：不再调用 `moveTop()`（内网环境下会把 topmost 摘掉），
+ * 也不调用 `setAlwaysOnTop(false)`（会把球降回普通窗口层，压到主窗口后面）。
  */
 function reapplyMiniAssistantBallTopmost(ball: BrowserWindow, reason: string): boolean {
   const wasTopmost = ball.isAlwaysOnTop()
-  ball.setAlwaysOnTop(true)
-  if (process.platform === 'win32') {
-    ball.moveTop()
-    if (!ball.isAlwaysOnTop()) ball.setAlwaysOnTop(true)
-  }
-  if (!ball.isAlwaysOnTop()) {
-    // 同一 tick 内完成，不会产生可见闪烁。
-    ball.setAlwaysOnTop(false)
-    ball.setAlwaysOnTop(true)
-    if (process.platform === 'win32') {
-      ball.moveTop()
-      if (!ball.isAlwaysOnTop()) ball.setAlwaysOnTop(true)
-    }
-  }
+  if (!wasTopmost) ball.setAlwaysOnTop(true)
   const restored = ball.isAlwaysOnTop()
   if (!wasTopmost) {
     if (restored) {
@@ -183,7 +165,6 @@ function assertMiniAssistantBallTopmost(reason: string): void {
     return
   }
   reapplyMiniAssistantBallTopmost(ball, reason)
-  ballLog()('mini-assistant-ball', `reassert topmost (${reason})`)
 }
 
 /**
@@ -525,8 +506,6 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     assertMiniAssistantBallTopmost('show:ready-to-show')
     syncMiniAssistantTaskPill()
   })
-  ball.on('focus', () => scheduleMiniAssistantBallTopmostCheck('ball-focus'))
-  ball.on('blur', () => scheduleMiniAssistantBallTopmostCheck('ball-blur'))
   ball.on('closed', () => {
     if (miniAssistantBall === ball) {
       miniAssistantBall = undefined
