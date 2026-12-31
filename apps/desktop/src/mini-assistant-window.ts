@@ -2,6 +2,7 @@
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { clampToBounds, ballMetrics, defaultBallPosition, fitPanelSize, isMiniAssistantBallEnabled as readBallEnabled, normalizeBallScale, normalizePanelMode, placeTaskPill, readBallScale, readMiniAssistantState, readPanelMode, readPanelPinned, updateMiniAssistantState, type BallMetrics, type PanelMode, type Point, type Size } from './mini-assistant-state.ts'
+import { ensureWindowsBallTopmostWatchdog, startWindowsBallTopmostWatchdog, stopWindowsBallTopmostWatchdog } from './windows-ball-topmost.ts'
 
 export type MiniAssistantLog = (scope: string, detail: unknown) => void
 
@@ -36,6 +37,9 @@ let destroyingMiniAssistant = false
  * 二、本进程不在前台或前台切到其它应用时，topmost 标记可能被系统/内网安全策略摘掉；
  *     此时只能重新调用 `setAlwaysOnTop(true)` 声明置顶，禁止用 `moveTop()` 或先关后开兜底：
  *     内网环境下 `moveTop()` 会反手摘掉 topmost，`setAlwaysOnTop(false)` 会把球压到主窗口后面。
+ * 三、内网机器上 Electron 的 `setAlwaysOnTop(true)` 调用后 `isAlwaysOnTop()` 仍可能是 false
+ *     （缓存与原生位不一致），因此 Windows 上另起一个原生看门狗直接对 HWND 调 SetWindowPos，
+ *     见 windows-ball-topmost.ts；它同时回读 GWL_EXSTYLE 输出 TOP_INIT/TOP_LOST/TOP_RECOVERED。
  */
 let miniAssistantBallHooksInstalled = false
 /** 置顶丢失后重建失败日志的节流时间戳，避免每秒刷屏。 */
@@ -114,7 +118,9 @@ function raiseMiniAssistantBallOverTaskbar(): void {
   if (pill !== undefined && !pill.isDestroyed() && pill.isVisible() && !pill.isAlwaysOnTop()) pill.setAlwaysOnTop(true)
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed() || !ball.isVisible()) return
+  // Electron 层的置顶声明（isAlwaysOnTop 为 false 才重设），以及原生看门狗自愈。
   if (!ball.isAlwaysOnTop()) reapplyMiniAssistantBallTopmost(ball, 'raise-timer')
+  ensureWindowsBallTopmostWatchdog(ball, ballLog())
 }
 
 function startMiniAssistantBallRaiseTimer(): void {
@@ -504,9 +510,11 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     ball.showInactive()
     startMiniAssistantBallRaiseTimer()
     assertMiniAssistantBallTopmost('show:ready-to-show')
+    startWindowsBallTopmostWatchdog(ball, options.log)
     syncMiniAssistantTaskPill()
   })
   ball.on('closed', () => {
+    stopWindowsBallTopmostWatchdog()
     if (miniAssistantBall === ball) {
       miniAssistantBall = undefined
       stopMiniAssistantBallRaiseTimer()
@@ -850,6 +858,7 @@ export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog):
   miniAssistantPanelVisible = false
   miniAssistantPanelBlurredAt = 0
   stopMiniAssistantBallRaiseTimer()
+  stopWindowsBallTopmostWatchdog()
   const ball = miniAssistantBall
   miniAssistantBall = undefined
   if (ball !== undefined && !ball.isDestroyed()) ball.destroy()
