@@ -29,14 +29,17 @@ let miniAssistantBallDrag: { pointerX: number, pointerY: number, windowX: number
 let miniAssistantBallRaiseTimer: NodeJS.Timeout | undefined
 let destroyingMiniAssistant = false
 /**
- * Windows 上「透明 + 置顶」窗口的原生脆弱点（只做状态声明，不做自愈）：
+ * Windows 上「透明 + 置顶」窗口的原生脆弱点：
  * 一、`focusable:false` 与 `backgroundThrottling:false` 同时启用时，窗口 hide/show 之后
  *     顶层仍可见、动画仍在跑，但鼠标按下不再投递到渲染进程（Electron #56379）；
  *     因此球改用可聚焦窗口 + `showInactive()` 显示，两者都不再触发该缺陷。
- * 二、本进程不在前台时 topmost 标记可能丢失，`moveTop()` 只改普通 z 序救不回来，球会整颗被盖住；
- *     所以显示、窗口激活变化、显示器变化时都显式重声明置顶。
+ * 二、本进程不在前台或前台切到其它应用时，topmost 标记会被系统/安全软件摘掉，`moveTop()`
+ *     只改普通 z 序救不回来，球会整颗被盖住；所以除了显示、窗口激活变化、显示器变化时
+ *     重声明置顶，还在每秒定时器里巡检 `isAlwaysOnTop()`，丢失就立即重建置顶。
  */
 let miniAssistantBallHooksInstalled = false
+/** 置顶丢失后重建失败日志的节流时间戳，避免每秒刷屏。 */
+let miniAssistantBallTopmostFailureLoggedAt = 0
 /** 球最近一次悬停/按下的时间：只用于日志现场，不参与任何自动修复。 */
 let miniAssistantBallLastHoverAt = 0
 let miniAssistantBallLastPressAt = 0
@@ -109,6 +112,11 @@ function raiseMiniAssistantBallOverTaskbar(): void {
   if (pill !== undefined && !pill.isDestroyed() && pill.isVisible()) pill.moveTop()
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed() || !ball.isVisible()) return
+  // 前台切到其它应用后 topmost 可能已被系统摘掉：每秒的 moveTop 抢不回来，这里巡检并重建置顶。
+  if (!ball.isAlwaysOnTop()) {
+    reapplyMiniAssistantBallTopmost(ball, 'raise-timer')
+    return
+  }
   ball.moveTop()
 }
 
@@ -127,11 +135,45 @@ function stopMiniAssistantBallRaiseTimer(): void {
 const ballLog = (): MiniAssistantLog => miniAssistantLog ?? (() => {})
 
 /**
- * 显式重断言置顶。
+ * 重新应用置顶并校验结果。
  *
- * `moveTop()` 只把窗口移到同层 z 序首位，不会重新设置 `WS_EX_TOPMOST`；一旦系统在前台切换、
- * 显示器变化时把 topmost 标记摘掉，光靠每秒 moveTop 是抢不回来的（表现为球整颗消失）。
+ * `moveTop()` 只把窗口移到同层 z 序首位，不会重新设置 `WS_EX_TOPMOST`；一旦系统在前台切换时
+ * 把 topmost 标记摘掉，光靠 moveTop 是抢不回来的（表现为球整颗消失）。
+ * 部分环境下 `moveTop()` 还会把刚设置的 topmost 再摘掉，且摘掉后单次 `setAlwaysOnTop(true)`
+ * 可能不生效，这里按需先关后开强制重建原生 topmost 样式，并在最后以 `isAlwaysOnTop()` 校验。
  */
+function reapplyMiniAssistantBallTopmost(ball: BrowserWindow, reason: string): boolean {
+  const wasTopmost = ball.isAlwaysOnTop()
+  ball.setAlwaysOnTop(true)
+  if (process.platform === 'win32') {
+    ball.moveTop()
+    if (!ball.isAlwaysOnTop()) ball.setAlwaysOnTop(true)
+  }
+  if (!ball.isAlwaysOnTop()) {
+    // 同一 tick 内完成，不会产生可见闪烁。
+    ball.setAlwaysOnTop(false)
+    ball.setAlwaysOnTop(true)
+    if (process.platform === 'win32') {
+      ball.moveTop()
+      if (!ball.isAlwaysOnTop()) ball.setAlwaysOnTop(true)
+    }
+  }
+  const restored = ball.isAlwaysOnTop()
+  if (!wasTopmost) {
+    if (restored) {
+      ballLog()('mini-assistant-ball', `topmost lost (${reason}) -> restored`)
+    } else {
+      const now = Date.now()
+      if (now - miniAssistantBallTopmostFailureLoggedAt >= 5000) {
+        miniAssistantBallTopmostFailureLoggedAt = now
+        ballLog()('mini-assistant-ball', `topmost lost (${reason}) -> restore failed`)
+      }
+    }
+  }
+  return restored
+}
+
+/** 显式重断言置顶（显示、激活变化、显示器变化以及延迟复查时调用）。 */
 function assertMiniAssistantBallTopmost(reason: string): void {
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed()) return
@@ -140,9 +182,17 @@ function assertMiniAssistantBallTopmost(reason: string): void {
     ball.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     return
   }
-  ball.setAlwaysOnTop(true)
-  if (process.platform === 'win32') ball.moveTop()
+  reapplyMiniAssistantBallTopmost(ball, reason)
   ballLog()('mini-assistant-ball', `reassert topmost (${reason})`)
+}
+
+/**
+ * 激活状态切换后 Windows 可能在本轮原生激活处理结束后才摘掉 topmost，
+ * 因此立即断言之外再延后复查一次，配合每秒定时器兜底。
+ */
+function scheduleMiniAssistantBallTopmostCheck(reason: string): void {
+  assertMiniAssistantBallTopmost(reason)
+  setTimeout(() => assertMiniAssistantBallTopmost(`${reason}+150ms`), 150)
 }
 
 /** 记录球页面的指针链路心跳，只用于日志现场：不据此触发任何自动修复。 */
@@ -178,13 +228,12 @@ export function miniAssistantBallHealth(): string {
 
 /**
  * 球窗口的进程级环境钩子：应用内窗口激活切换与显示器变化时重新声明置顶。
- *
- * 这是正常的窗口状态声明（topmost 是窗口属性，不会因为本进程失活自动保持），不是周期性自愈。
  */
 function installMiniAssistantBallEnvironmentHooks(): void {
   if (miniAssistantBallHooksInstalled) return
   miniAssistantBallHooksInstalled = true
-  app.on('browser-window-focus', () => assertMiniAssistantBallTopmost('window-focus'))
+  app.on('browser-window-focus', () => scheduleMiniAssistantBallTopmostCheck('window-focus'))
+  app.on('browser-window-blur', () => scheduleMiniAssistantBallTopmostCheck('window-blur'))
   screen.on('display-added', () => assertMiniAssistantBallTopmost('display-added'))
   screen.on('display-removed', () => assertMiniAssistantBallTopmost('display-removed'))
   screen.on('display-metrics-changed', () => assertMiniAssistantBallTopmost('display-metrics-changed'))
@@ -476,6 +525,8 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     assertMiniAssistantBallTopmost('show:ready-to-show')
     syncMiniAssistantTaskPill()
   })
+  ball.on('focus', () => scheduleMiniAssistantBallTopmostCheck('ball-focus'))
+  ball.on('blur', () => scheduleMiniAssistantBallTopmostCheck('ball-blur'))
   ball.on('closed', () => {
     if (miniAssistantBall === ball) {
       miniAssistantBall = undefined
