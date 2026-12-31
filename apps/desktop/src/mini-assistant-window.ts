@@ -277,7 +277,7 @@ stage.addEventListener('pointerenter',()=>{lastHover=Date.now();note('hover');})
 stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;active=true;moved=false;startX=e.screenX;startY=e.screenY;lastX=e.screenX;lastY=e.screenY;note('press');stage.setPointerCapture(e.pointerId);window.workdshMiniBall.beginDrag(e.screenX,e.screenY);});
 // 拖动移动直接同步上报（16ms 节流），不依赖 requestAnimationFrame：
 // 球被遮挡时 rAF 会被 backgroundThrottling 降频，导致第一次拖拽窗口不动。
-stage.addEventListener('pointermove',e=>{const now=Date.now();if(now-lastHover>3000){lastHover=now;note('hover');}if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(now-lastMove>=16){lastMove=now;window.workdshMiniBall.moveDrag(lastX,lastY);}});
+stage.addEventListener('pointermove',e=>{const now=Date.now();if(now-lastHover>3000){lastHover=now;note('hover');}if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(moved&&now-lastMove>=16){lastMove=now;window.workdshMiniBall.moveDrag(lastX,lastY);}});
 const finish=()=>{if(!active)return;active=false;note('release');window.workdshMiniBall.endDrag(moved);};
 stage.addEventListener('pointerup',finish);stage.addEventListener('pointercancel',finish);
 </script></body></html>`
@@ -477,10 +477,10 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       nodeIntegration: false,
       sandbox: true,
       preload: options.ballPreloadPath,
-      // 球被遮挡（topmost 被内网环境摘掉）时仍需正常响应拖拽：关闭后台节流，
-      // 让 requestAnimationFrame/定时器在非前台也照常跑，否则第一次拖拽会因
-      // 渲染进程被降频而「窗口不动」。这里 focusable 已是 true，不会触发 Electron #56379。
-      backgroundThrottling: false,
+      // 注意：这里绝不能设 backgroundThrottling:false。透明窗口配合它会（即使 focusable:true）
+      // 在 hide/show 后收不到鼠标事件（Electron #56379），表现为「球点不动、拖不动」。
+      // 首次拖拽失效的根因是拖拽移动依赖 rAF、被遮挡时被降频；已改为在 pointermove 里
+      // 同步上报（见 ballHtml），input 事件不受 backgroundThrottling 影响，无需关闭节流。
     },
   })
   miniAssistantBall = ball
