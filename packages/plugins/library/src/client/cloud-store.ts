@@ -99,10 +99,14 @@ class CloudLibraryStore {
       if (entry.verifying) this.scheduleVerify()
       return entry
     } catch (cause) {
+      const code = errorCode(cause)
+      const message = errorMessage(cause)
+      // 写入渲染器 console.warn（载体把 warning/error 收进 carrier 日志），便于现场定位 status 为何失败。
+      console.warn(`[workdsh-cloud-library] 读取云端状态失败: code=${code ?? 'unknown'} message=${message}`)
       const entry: CloudEntry = {
         ...previous, phase: 'ready', progress: 0,
-        connected: disconnected(errorCode(cause)) ? false : previous.connected,
-        error: errorMessage(cause), errorCode: errorCode(cause),
+        connected: disconnected(code) ? false : previous.connected,
+        error: message, errorCode: code,
         verifying: false, pendingUploaded: false,
       }
       this.set(actionUrl, entry)

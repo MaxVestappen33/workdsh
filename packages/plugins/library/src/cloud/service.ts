@@ -124,6 +124,8 @@ export class CloudLibraryService extends Service {
   private readonly paths: CloudLibraryPaths
   private readonly resourcePaths: CloudResourcePaths
   private readonly enabled: boolean
+  /** 最近一次未连接原因，用于去重后写入 Host 日志。 */
+  private disconnectedReason: string | undefined
 
   constructor(ctx: Context, options: CloudLibraryServiceOptions = {}) {
     super(ctx, 'workdshCloudLibrary')
@@ -147,8 +149,26 @@ export class CloudLibraryService extends Service {
   /** 后台绑定是否可用；未接入后台时界面显示「未连接」。 */
   async connected(): Promise<boolean> {
     const backend = this.backend()
-    if (!backend) return false
-    try { return await backend.available() } catch { return false }
+    if (!backend) {
+      this.reportDisconnected('workdshBackend 服务未注册（workdsh-provider-backend-channel 未加载）')
+      return false
+    }
+    try {
+      const available = await backend.available()
+      if (!available) this.reportDisconnected('workdshBackend.available() 返回 false（后台绑定不可用）')
+      else this.disconnectedReason = undefined
+      return available
+    } catch (error) {
+      this.reportDisconnected(`workdshBackend.available() 抛错: ${error instanceof Error ? error.message : String(error ?? '')}`)
+      return false
+    }
+  }
+
+  /** 失败原因去重后写入 Host 原始输出日志（host-output），避免每次 status 重复刷屏。 */
+  private reportDisconnected(reason: string): void {
+    if (this.disconnectedReason === reason) return
+    this.disconnectedReason = reason
+    console.warn(`[workdsh-cloud-library] 未连接: ${reason}`)
   }
 
   async status(actor: ActorContext, actionUrl: unknown, signal?: AbortSignal): Promise<CloudStatusValue> {
