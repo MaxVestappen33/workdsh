@@ -23,9 +23,23 @@ export default class AccountDesktopIdentity extends Service implements IdentityS
         `workdsh.account-desktop.${path}`);
     };
     const denied = () => Response.json({ local: true, error: '账号认证未确认，请在桌面端重新登录。' }, { status: 401, headers: { 'cache-control': 'no-store' } });
+    /**
+     * Host 连接 generation 尚未就绪时 `resolve` 会抛瞬时错误。启动阶段这类失败很常见，
+     * 直接返回 503 会让渲染层经历一次「账号不可用」；这里先退避重试一次，再决定是否降级。
+     */
+    const resolveIdentity = async (signal?: AbortSignal): Promise<void> => {
+      try {
+        await this.resolve(undefined, signal);
+      } catch (error) {
+        if (isDefinitiveIdentityFailure(error)) throw error;
+        signal?.throwIfAborted();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        await this.resolve(undefined, signal);
+      }
+    };
     register('/api/auth/me', ['GET'], async request => {
       try {
-        await this.resolve(undefined, request.signal);
+        await resolveIdentity(request.signal);
         const account = await this.authority.account(request.signal);
         return Response.json({ ...account, desktop: true }, { headers: { 'cache-control': 'no-store' } });
       } catch (error) {

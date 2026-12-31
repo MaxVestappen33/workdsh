@@ -18,12 +18,28 @@ let miniAssistantBallOptions: { ballPreloadPath: string, log: MiniAssistantLog }
 let miniAssistantTaskPill: BrowserWindow | undefined
 /** 面板逻辑可见状态：用于同步显示/隐藏生命周期；是否处于前台仍以窗口 isVisible/isFocused 为准。 */
 let miniAssistantPanelVisible = false
+/** 面板最近一次失焦时间：球可聚焦后，点球会先把焦点从面板转走，这里用来识别「刚才是面板在前台」。 */
+let miniAssistantPanelBlurredAt = 0
+/** 面板失焦到判定之间的宽限：覆盖一次点击内 mousedown→IPC 的耗时。 */
+const PANEL_BLUR_GRACE_MS = 600
 let miniAssistantTaskCount = 0
 let miniAssistantTaskCountSeen = false
 let miniAssistantLog: MiniAssistantLog | undefined
 let miniAssistantBallDrag: { pointerX: number, pointerY: number, windowX: number, windowY: number } | undefined
 let miniAssistantBallRaiseTimer: NodeJS.Timeout | undefined
 let destroyingMiniAssistant = false
+/**
+ * Windows 上「透明 + 置顶」窗口的原生脆弱点（只做状态声明，不做自愈）：
+ * 一、`focusable:false` 与 `backgroundThrottling:false` 同时启用时，窗口 hide/show 之后
+ *     顶层仍可见、动画仍在跑，但鼠标按下不再投递到渲染进程（Electron #56379）；
+ *     因此球改用可聚焦窗口 + `showInactive()` 显示，两者都不再触发该缺陷。
+ * 二、本进程不在前台时 topmost 标记可能丢失，`moveTop()` 只改普通 z 序救不回来，球会整颗被盖住；
+ *     所以显示、窗口激活变化、显示器变化时都显式重声明置顶。
+ */
+let miniAssistantBallHooksInstalled = false
+/** 球最近一次悬停/按下的时间：只用于日志现场，不参与任何自动修复。 */
+let miniAssistantBallLastHoverAt = 0
+let miniAssistantBallLastPressAt = 0
 
 function miniAssistantUserData(): string {
   return app.getPath('userData')
@@ -41,7 +57,7 @@ function clearMiniAssistantHeaderFocus(page: BrowserWindow): void {
   ).catch(() => {})
 }
 
-/** 悬浮球默认开启；只有用户明确关闭过才隐藏。 */
+/** 悬浮球默认关闭；只有用户显式开启过才显示。 */
 export function isMiniAssistantBallEnabled(): boolean {
   return readBallEnabled(readMiniAssistantState(miniAssistantUserData()))
 }
@@ -108,6 +124,108 @@ function stopMiniAssistantBallRaiseTimer(): void {
   miniAssistantBallRaiseTimer = undefined
 }
 
+const ballLog = (): MiniAssistantLog => miniAssistantLog ?? (() => {})
+
+/**
+ * 显式重断言置顶。
+ *
+ * `moveTop()` 只把窗口移到同层 z 序首位，不会重新设置 `WS_EX_TOPMOST`；一旦系统在前台切换、
+ * 显示器变化时把 topmost 标记摘掉，光靠每秒 moveTop 是抢不回来的（表现为球整颗消失）。
+ */
+function assertMiniAssistantBallTopmost(reason: string): void {
+  const ball = miniAssistantBall
+  if (ball === undefined || ball.isDestroyed()) return
+  if (process.platform === 'darwin') {
+    ball.setAlwaysOnTop(true, 'screen-saver')
+    ball.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    return
+  }
+  ball.setAlwaysOnTop(true)
+  if (process.platform === 'win32') ball.moveTop()
+  ballLog()('mini-assistant-ball', `reassert topmost (${reason})`)
+}
+
+/** 记录球页面的指针链路心跳，只用于日志现场：不据此触发任何自动修复。 */
+export function noteMiniAssistantBallPointer(kind: unknown): void {
+  if (kind !== 'hover' && kind !== 'press' && kind !== 'release') return
+  const now = Date.now()
+  if (kind === 'hover') {
+    miniAssistantBallLastHoverAt = now
+    return
+  }
+  if (kind === 'press') miniAssistantBallLastPressAt = now
+  ballLog()('mini-assistant-ball', `pointer ${kind}`)
+}
+
+/** 球的健康快照：只记录能直接区分「不可见 / 丢了 topmost / 移出屏幕」的字段。 */
+export function miniAssistantBallHealth(): string {
+  const ball = miniAssistantBall
+  if (ball === undefined || ball.isDestroyed()) return 'ball=absent'
+  const bounds = ball.getBounds()
+  const display = screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y })
+  return [
+    `visible=${String(ball.isVisible())}`,
+    `topmost=${String(ball.isAlwaysOnTop())}`,
+    `focused=${String(ball.isFocused())}`,
+    `minimized=${String(ball.isMinimized())}`,
+    `bounds=${bounds.x},${bounds.y},${bounds.width}x${bounds.height}`,
+    `display=${display.bounds.width}x${display.bounds.height}@${display.scaleFactor}`,
+    `displays=${screen.getAllDisplays().length}`,
+    `hoverAgo=${miniAssistantBallLastHoverAt === 0 ? 'never' : `${Date.now() - miniAssistantBallLastHoverAt}ms`}`,
+    `pressAgo=${miniAssistantBallLastPressAt === 0 ? 'never' : `${Date.now() - miniAssistantBallLastPressAt}ms`}`,
+  ].join(' ')
+}
+
+/**
+ * 球窗口的进程级环境钩子：应用内窗口激活切换与显示器变化时重新声明置顶。
+ *
+ * 这是正常的窗口状态声明（topmost 是窗口属性，不会因为本进程失活自动保持），不是周期性自愈。
+ */
+function installMiniAssistantBallEnvironmentHooks(): void {
+  if (miniAssistantBallHooksInstalled) return
+  miniAssistantBallHooksInstalled = true
+  app.on('browser-window-focus', () => assertMiniAssistantBallTopmost('window-focus'))
+  screen.on('display-added', () => assertMiniAssistantBallTopmost('display-added'))
+  screen.on('display-removed', () => assertMiniAssistantBallTopmost('display-removed'))
+  screen.on('display-metrics-changed', () => assertMiniAssistantBallTopmost('display-metrics-changed'))
+}
+
+/**
+ * 球窗口的诊断监听：补齐面板已有、球缺失的一整套事件。
+ *
+ * 输入失效时最关键的判据是「`pointer hover` 有日志、`before-input-event` 与 `pointer press` 都没有」，
+ * 说明按下事件在浏览器层就没进来，而不是面板/IPC 逻辑的问题。
+ */
+function installMiniAssistantBallDiagnostics(ball: BrowserWindow, log: MiniAssistantLog): void {
+  const contents = ball.webContents
+  contents.on('before-input-event', (_event, input) => {
+    if (input.type !== 'mouseDown') return
+    log('mini-assistant-ball', 'before-input-event mouseDown')
+  })
+  contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (!isMainFrame) return
+    log('mini-assistant-ball', `did-fail-load ${code} ${description} ${url}`)
+  })
+  contents.on('preload-error', (_event, path, error) => {
+    log('mini-assistant-ball', `preload-error ${path} ${error.stack ?? error.message}`)
+  })
+  contents.on('unresponsive', () => log('mini-assistant-ball', 'unresponsive'))
+  contents.on('responsive', () => log('mini-assistant-ball', 'responsive'))
+  contents.on('render-process-gone', (_event, details) => {
+    log('mini-assistant-ball', `render-process-gone ${JSON.stringify(details)}`)
+    // 渲染进程已死，内容不会自己回来：走与改尺寸相同的重建路径。
+    if (destroyingMiniAssistant || miniAssistantBall !== ball) return
+    setTimeout(() => {
+      if (destroyingMiniAssistant || miniAssistantBall !== ball || ball.isDestroyed()) return
+      const saved = miniAssistantBallOptions
+      if (saved === undefined) return
+      miniAssistantBall = undefined
+      ball.destroy()
+      showMiniAssistantBall(saved)
+    }, 500)
+  })
+}
+
 /** 应用内品牌标识（packages/ui LogoMark），不依赖安装包 logo 文件。 */
 const LOGO_MARK = `<svg viewBox="22 22 214 214" width="30" height="30" aria-hidden="true" focusable="false"><defs><linearGradient id="mini-cool" x1="0.12" y1="0.02" x2="0.5" y2="1"><stop offset="0" stop-color="#D6F8FE"/><stop offset="0.26" stop-color="#8FDBFA"/><stop offset="0.58" stop-color="#3E82F8"/><stop offset="1" stop-color="#2138CE"/></linearGradient><linearGradient id="mini-warm" x1="0.85" y1="0.06" x2="0.22" y2="0.94"><stop offset="0" stop-color="#FBB8F7"/><stop offset="0.38" stop-color="#D97BF7"/><stop offset="0.72" stop-color="#9B3FEE"/><stop offset="1" stop-color="#6B27D6"/></linearGradient><linearGradient id="mini-warm-top" x1="0.55" y1="0.2" x2="1" y2="0.8"><stop offset="0" stop-color="#F9AEF6"/><stop offset="0.6" stop-color="#C86BF4"/><stop offset="1" stop-color="#7B34E4"/></linearGradient></defs><circle cx="128" cy="128" r="106" fill="url(#mini-cool)"/><path d="M174 126C178 130 188 136 191 152C194 174 178 200 152 216C138 226 122 230 116 226C100 224 76 214 56 198C40 185 30 168 31 166C45 178 68 192 90 195C116 197 142 184 158 165C170 150 173 133 174 126Z" fill="url(#mini-warm)"/><path d="M177 63C196 62 218 72 228 90C238 108 238 132 227 142C218 149 204 148 201 158C199 148 196 128 180 106C168 90 160 88 157 88C162 82 170 72 177 63Z" fill="url(#mini-warm-top)"/><path d="M148 53C170 48 196 54 210 68C198 61 178 59 166 61C150 64 134 76 127 88C140 92 166 96 178 107C189 118 185 142 175 158C165 174 146 183 129 184C109 185 88 171 78 149C68 127 72 101 90 81C108 61 128 56 148 53Z" fill="#050B22"/></svg>`
 
@@ -123,10 +241,13 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 @keyframes mini-spin{to{transform:rotate(360deg)}}
 </style></head><body><div class="stage"><div class="tile"><div class="icon">${LOGO_MARK}</div></div></div><script>
 const stage=document.querySelector('.stage');
-let active=false,startX=0,startY=0,moved=false,frame=0,lastX=0,lastY=0;
-stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;active=true;moved=false;startX=e.screenX;startY=e.screenY;lastX=e.screenX;lastY=e.screenY;stage.setPointerCapture(e.pointerId);window.workdshMiniBall.beginDrag(e.screenX,e.screenY);});
-stage.addEventListener('pointermove',e=>{if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(!frame)frame=requestAnimationFrame(()=>{frame=0;window.workdshMiniBall.moveDrag(lastX,lastY);});});
-const finish=()=>{if(!active)return;active=false;if(frame){cancelAnimationFrame(frame);frame=0;}window.workdshMiniBall.endDrag(moved);};
+let active=false,startX=0,startY=0,moved=false,frame=0,lastX=0,lastY=0,lastHover=0;
+// 指针链路心跳：悬停能到、按下到不了，就是窗口输入失效的现场证据。
+const note=kind=>{console.log('[ball] '+kind);try{window.workdshMiniBall.pointer(kind);}catch(e){}};
+stage.addEventListener('pointerenter',()=>{lastHover=Date.now();note('hover');});
+stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;active=true;moved=false;startX=e.screenX;startY=e.screenY;lastX=e.screenX;lastY=e.screenY;note('press');stage.setPointerCapture(e.pointerId);window.workdshMiniBall.beginDrag(e.screenX,e.screenY);});
+stage.addEventListener('pointermove',e=>{const now=Date.now();if(now-lastHover>3000){lastHover=now;note('hover');}if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(!frame)frame=requestAnimationFrame(()=>{frame=0;window.workdshMiniBall.moveDrag(lastX,lastY);});});
+const finish=()=>{if(!active)return;active=false;if(frame){cancelAnimationFrame(frame);frame=0;}note('release');window.workdshMiniBall.endDrag(moved);};
 stage.addEventListener('pointerup',finish);stage.addEventListener('pointercancel',finish);
 </script></body></html>`
 }
@@ -182,11 +303,13 @@ function ensureMiniAssistantTaskPill(log: MiniAssistantLog): BrowserWindow | und
     resizable: false,
     hasShadow: false,
     roundedCorners: false,
-    focusable: false,
+    // 与悬浮球同一套根因修复：可聚焦 + 不设 backgroundThrottling:false，
+    // 避免 Windows 上 `focusable:false` 与它同时启用导致窗口在非前台时整块不呈现（Electron #56379）。
+    // 胶囊用 setIgnoreMouseEvents(true) 点击穿透、用 showInactive() 显示，所以仍然不抢焦点、不可点击。
+    focusable: true,
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    webPreferences: { backgroundThrottling: false },
   })
   miniAssistantTaskPill = pill
   if (process.platform === 'darwin') {
@@ -198,11 +321,13 @@ function ensureMiniAssistantTaskPill(log: MiniAssistantLog): BrowserWindow | und
     if (miniAssistantTaskPill === pill) miniAssistantTaskPill = undefined
   })
   pill.webContents.on('did-finish-load', () => {
+    log('mini-assistant', 'task pill did-finish-load')
     if (!pill.isDestroyed()) syncMiniAssistantTaskPillText()
   })
   void pill.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(taskPillHtml())}`).catch(error => {
     log('mini-assistant', `task pill load failed ${error instanceof Error ? error.message : String(error)}`)
   })
+  log('mini-assistant', `task pill created focusable=${String(pill.isFocusable())} topmost=${String(pill.isAlwaysOnTop())}`)
   return pill
 }
 
@@ -242,7 +367,11 @@ function syncMiniAssistantTaskPill(): void {
   if (pill === undefined || pill.isDestroyed()) return
   updateMiniAssistantTaskPillPosition()
   syncMiniAssistantTaskPillText()
-  if (!pill.isVisible()) pill.showInactive()
+  if (!pill.isVisible()) {
+    pill.showInactive()
+    const bounds = pill.getBounds()
+    log('mini-assistant', `task pill shown count=${miniAssistantTaskCount} bounds=${bounds.x},${bounds.y},${bounds.width}x${bounds.height} topmost=${String(pill.isAlwaysOnTop())}`)
+  }
   raiseMiniAssistantBallOverTaskbar()
 }
 
@@ -288,7 +417,7 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
   if (existing !== undefined && !existing.isDestroyed()) {
     existing.showInactive()
     startMiniAssistantBallRaiseTimer()
-    raiseMiniAssistantBallOverTaskbar()
+    assertMiniAssistantBallTopmost('show:existing')
     syncMiniAssistantTaskPill()
     return
   }
@@ -301,8 +430,14 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     resizable: false,
     hasShadow: false,
     roundedCorners: false,
-    // 球只响应指针事件，不抢面板/其他应用焦点，保证「面板在前台」状态可判断。
-    focusable: false,
+    // alpha=1 的近透明底：视觉上等同全透明，但让窗口保持一个非空 surface，
+    // 避免 DWM 在非前台时把它判成「空窗口」而整颗不呈现。
+    backgroundColor: '#01000000',
+    // 球可以聚焦，但显示走 showInactive()，所以出现时不抢当前前台应用的输入焦点；
+    // 只有用户主动点击球时才激活它。
+    // 这是「点击/拖拽失效」的根因修复：Windows 上 focusable:false 与 backgroundThrottling:false
+    // 同时启用会让窗口在 hide/show 后收不到鼠标按下（Electron #56379），去掉任一即可消除。
+    focusable: true,
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
@@ -311,11 +446,18 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       nodeIntegration: false,
       sandbox: true,
       preload: options.ballPreloadPath,
-      // Windows 上透明置顶窗口可能被判定为后台页面，禁用节流才能保持旋转动画。
-      backgroundThrottling: false,
+      // 注意：这里不能再设 backgroundThrottling:false（见上）。
+      // 代价是球被完全遮挡时旋转动画可能被降频，属于可接受的取舍。
     },
   })
   miniAssistantBall = ball
+  installMiniAssistantBallEnvironmentHooks()
+  installMiniAssistantBallDiagnostics(ball, options.log)
+  // 指针基线：以创建时刻为起点，仅用于日志里换算「距上次按下多久」。
+  miniAssistantBallLastPressAt = Date.now()
+  ball.webContents.on('did-finish-load', () => {
+    options.log('mini-assistant', 'ball did-finish-load')
+  })
   if (process.platform === 'darwin') {
     // screen-saver 级别高于菜单栏和程序坞，悬浮球才能像 Trae 一样移动到它们上方。
     ball.setAlwaysOnTop(true, 'screen-saver')
@@ -331,7 +473,7 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
     if (ball.isDestroyed()) return
     ball.showInactive()
     startMiniAssistantBallRaiseTimer()
-    raiseMiniAssistantBallOverTaskbar()
+    assertMiniAssistantBallTopmost('show:ready-to-show')
     syncMiniAssistantTaskPill()
   })
   ball.on('closed', () => {
@@ -357,7 +499,13 @@ export function getMiniAssistantPanelPinned(): boolean {
 export function setMiniAssistantPanelPinned(pinned: boolean): boolean {
   updateMiniAssistantState(miniAssistantUserData(), { panelPinned: pinned })
   const page = miniAssistantWindow
-  if (page !== undefined && !page.isDestroyed()) page.setAlwaysOnTop(pinned)
+  if (page !== undefined && !page.isDestroyed()) {
+    page.setAlwaysOnTop(pinned)
+    // 取消置顶不能让面板立刻掉到主窗口后面：那看起来像窗口消失了。
+    // 这里把面板保持在同层 z 序首位，用户点主窗口后它才会正常被盖住。
+    raiseMiniAssistantPanel(page)
+    miniAssistantLog?.('mini-assistant', `panel pinned ${pinned ? 'on' : 'off'}`)
+  }
   return pinned
 }
 
@@ -440,7 +588,7 @@ export function endMiniAssistantBallDrag(): void {
   rememberPosition('ball', { x, y })
 }
 
-/** 打开或聚焦悬浮面板；默认置顶，面板存在但被遮挡时重新 show/focus/moveTop 置前。 */
+/** 打开或聚焦悬浮面板；默认不置顶（用户开启过置顶才保持），面板存在但被遮挡时重新 show/focus/moveTop 置前。 */
 export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssistantWindowOptions): void {
   ensureAppRegular()
   miniAssistantLog = options.log
@@ -489,7 +637,7 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
   miniAssistantWindow = page
   const savedState = readMiniAssistantState(miniAssistantUserData())
   const savedPanel = savedState.panel
-  // 三种模式共用同一默认尺寸；面板默认置顶，可由用户显式取消。
+  // 三种模式共用同一默认尺寸；面板默认不置顶，用户点击置顶后才保持置顶。
   page.setAlwaysOnTop(readPanelPinned(savedState))
   if (savedPanel !== undefined) {
     const position = clampPanelToWorkArea(savedPanel, size.width, size.height)
@@ -507,6 +655,9 @@ export function showMiniAssistantWindow(workbenchUrl: string, options: MiniAssis
     if (!page.isDestroyed()) page.setTitle('悬浮球')
   })
   let shown = false
+  // 球是可聚焦窗口：点球会先把焦点从面板转走。记录失焦时刻，供点球 toggle 判断「刚才是不是面板在前台」。
+  page.on('blur', () => { miniAssistantPanelBlurredAt = Date.now() })
+  page.on('focus', () => { miniAssistantPanelBlurredAt = 0 })
   const showPanel = (): void => {
     if (page.isDestroyed() || shown) return
     shown = true
@@ -590,7 +741,11 @@ export function isMiniAssistantPanelVisible(): boolean {
 /** 面板是否已显示且处于前台；被其他应用遮挡或未聚焦时返回 false。 */
 export function isMiniAssistantPanelForeground(): boolean {
   const page = miniAssistantWindow
-  return page !== undefined && !page.isDestroyed() && miniAssistantPanelVisible && page.isVisible() && page.isFocused()
+  if (page === undefined || page.isDestroyed() || !miniAssistantPanelVisible || !page.isVisible()) return false
+  if (page.isFocused()) return true
+  // 球是可聚焦窗口：用户点球时焦点会先从面板转到球，此时 panel.isFocused() 已经是 false。
+  // 如果焦点刚刚才从面板离开（同一次点击），仍应算「面板在前台」，点击球的语义是收起而不是重新置前。
+  return miniAssistantPanelBlurredAt > 0 && Date.now() - miniAssistantPanelBlurredAt < PANEL_BLUR_GRACE_MS
 }
 
 /** 取得悬浮面板窗口，供载体向面板推送确认卡片等事件。 */
@@ -599,11 +754,14 @@ export function getMiniAssistantPanelWindow(): BrowserWindow | undefined {
   return page !== undefined && !page.isDestroyed() ? page : undefined
 }
 
+/** 面板收起的调用来源：两条入口（点球 / 点面板按钮）在日志里必须能区分。 */
+export type MiniAssistantCloseSource = 'ball-toggle' | 'panel-button' | 'workbench-open'
+
 /** 收起面板：隐藏窗口但保留渲染进程和会话引用，再次打开时原样恢复。 */
-export function closeMiniAssistantPanel(log: MiniAssistantLog): void {
+export function closeMiniAssistantPanel(log: MiniAssistantLog, source: MiniAssistantCloseSource = 'panel-button'): void {
   const page = miniAssistantWindow
   if (page === undefined || page.isDestroyed()) return
-  log('mini-assistant', 'hide panel')
+  log('mini-assistant', `hide panel (${source})`)
   const bounds = page.getBounds()
   rememberPosition('panel', { x: bounds.x, y: bounds.y })
   miniAssistantPanelVisible = false
@@ -627,6 +785,7 @@ export function hideMiniAssistantSurfacesForCapture(): () => void {
     for (const window of windows) {
       if (!window.isDestroyed()) window.showInactive()
     }
+    assertMiniAssistantBallTopmost('capture:restore')
     syncMiniAssistantTaskPill()
     raiseMiniAssistantBallOverTaskbar()
   }
@@ -659,6 +818,7 @@ export function miniAssistantPanelNativeId(): string | undefined {
 export function closeMiniAssistantWindow(reason: string, log: MiniAssistantLog): void {
   destroyingMiniAssistant = true
   miniAssistantPanelVisible = false
+  miniAssistantPanelBlurredAt = 0
   stopMiniAssistantBallRaiseTimer()
   const ball = miniAssistantBall
   miniAssistantBall = undefined

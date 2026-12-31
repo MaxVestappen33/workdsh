@@ -330,9 +330,8 @@ export function desktopSkillMarketPatch(home: string, server: ServerConfig): str
 }
 
 /**
- * 账号菜单「密码修改」的后台单点配置注入层。account-settings 与其它功能插件一样是
- * Desktop/Web 共用的 Profile 包，不能自己读载体配置，因此由这里把入口地址与参数接口路径
- * 作为插件选项交给它；缺失时插件回退到内置默认值。
+ * 账号设置插件的配置注入层。account-settings 是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置；由这里注入积分、账户资料/改密路径，以及历史 SSO 相关字段。
  */
 export function desktopAccountSsoPatch(home: string, server: ServerConfig): string | undefined {
   const ssoUrl = typeof server.adminSsoUrl === 'string' && /^https?:\/\//u.test(server.adminSsoUrl) ? server.adminSsoUrl : undefined
@@ -340,6 +339,8 @@ export function desktopAccountSsoPatch(home: string, server: ServerConfig): stri
   if (typeof server.adminSsoParamsPath === 'string' && /^\/(?!\/)/u.test(server.adminSsoParamsPath)) rows.push(['ssoParams', server.adminSsoParamsPath])
   // 积分接口由 Higress 提供，路径本身以 // 开头，这里保留原样交给插件。
   if (typeof server.pointsUsagePath === 'string' && /^\/{1,2}(?!\/)/u.test(server.pointsUsagePath)) rows.push(['pointsUsage', server.pointsUsagePath])
+  if (typeof server.accountProfilePath === 'string' && /^\/(?!\/)/u.test(server.accountProfilePath)) rows.push(['accountProfile', server.accountProfilePath])
+  if (typeof server.accountChangePasswordPath === 'string' && /^\/(?!\/)/u.test(server.accountChangePasswordPath)) rows.push(['accountChangePassword', server.accountChangePasswordPath])
   if (ssoUrl === undefined && rows.length === 0) return undefined
   const patch = join(home, '.account-sso.patch.yml')
   const sso = ssoUrl === undefined ? '' : `    ssoUrl: ${JSON.stringify(ssoUrl)}\n`
@@ -384,6 +385,21 @@ export function desktopPromptPatch(home: string, server: ServerConfig): string |
   if (!list) return undefined
   const patch = join(home, '.prompt-list.patch.yml')
   writeFileSync(patch, `- id: workdsh-prompts\n  config:\n    paths:\n      list: ${JSON.stringify(list)}\n`, { mode: 0o600 })
+  return patch
+}
+
+/**
+ * 知识库列表接口路径的注入层。knowledge 与 prompts 一样是 Desktop/Web 共用的 Profile 包，
+ * 不能自己读载体配置，因此由这里把 workdsh-app.json 的 server.knowledgeListPath 作为插件选项注入；
+ * 缺失或取值非法时不写这一层，插件回退到内置默认值。
+ */
+export function desktopKnowledgePatch(home: string, server: ServerConfig): string | undefined {
+  const list = typeof server.knowledgeListPath === 'string' && /^\//u.test(server.knowledgeListPath) ? server.knowledgeListPath : undefined
+  if (!list) return undefined
+  // 选择态跟随当前 Profile 家目录，避免跨账号串写；路径仍可缺省回退到插件内置默认值。
+  const stateDir = join(home, 'knowledge')
+  const patch = join(home, '.knowledge-list.patch.yml')
+  writeFileSync(patch, `- id: workdsh-knowledge\n  config:\n    paths:\n      list: ${JSON.stringify(list)}\n    stateDir: ${JSON.stringify(stateDir)}\n`, { mode: 0o600 })
   return patch
 }
 

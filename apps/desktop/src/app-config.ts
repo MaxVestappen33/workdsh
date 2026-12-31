@@ -113,6 +113,8 @@ export interface ServerConfig {
   feedbackAddPath: string
   /** 授权提示词列表接口路径（会话输入框「提示词」入口）。 */
   promptListPath: string
+  /** 授权知识库列表接口路径（会话输入框「知识库」入口）。 */
+  knowledgeListPath: string
   /** 正在使用的客户端发布接口路径（相对 baseUrl）。 */
   latestVersionPath: string
   /** 后台管理系统单点登录地址（不含查询参数），客户端跳转时追加 `?params=`。 */
@@ -141,6 +143,10 @@ export interface ServerConfig {
   resourceLibraryQuotaPath: string
   /** 桌面端工作区与会话登记：登录后上报、地址调整与新增会话同步。 */
   clientWorkspaceSyncPath: string
+  /** 账户管理：查询/保存个人信息（姓名、部门、身份证号、联系电话）。 */
+  accountProfilePath: string
+  /** 账户管理：修改登录密码。 */
+  accountChangePasswordPath: string
   /** 发布记录中的应用标识，与服务端表 app_id 对应。 */
   appId: string
   /** 自动检查更新的间隔（分钟），默认 360。 */
@@ -260,6 +266,8 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     feedbackAddPath: '/desktop-client/feedback/add',
     /** 授权提示词列表：会话输入框的「提示词」入口按 keyword / pageNo / pageSize 查询。 */
     promptListPath: '/desktop-client/prompt/queryAuthorizedPromptList',
+    /** 授权知识库列表：会话输入框的「知识库」入口按 keyword / pageNo / pageSize 查询已上架项。 */
+    knowledgeListPath: '/desktop-client/knowledge/queryAuthorizedKnowledgeList',
     /** 客户端版本检查与后台版本管理表共用 desktop-client 命名空间。 */
     latestVersionPath: '/desktop-client/queryLatestVersionApp',
     /** 后台管理系统单点登录入口：换端口部署时由 workdsh-app.json 覆盖。 */
@@ -281,6 +289,10 @@ export const APP_CONFIG_DEFAULTS: AppConfig = {
     resourceLibraryQuotaPath: '/resourceLibrary/aiClientResourceLibrary/client/quota',
     /** 工作区与会话同步：与桌面客户端接口同在 desktop-client 命名空间，走 X-Access-Token 鉴权。 */
     clientWorkspaceSyncPath: '/desktop-client/clientWorkspace/sync',
+    /** 账户管理：个人信息查询与保存；后台表就绪后按此路径对接。 */
+    accountProfilePath: '/desktop-client/account/profile',
+    /** 账户管理：修改密码；后台就绪后按此路径对接，桌面不再跳 Web SSO。 */
+    accountChangePasswordPath: '/desktop-client/account/changePassword',
   },
 }
 
@@ -313,11 +325,14 @@ export const SERVER_PATH_FIELDS = [
   'expertListingOfflineAgentPath', 'expertListingOfflineTeamPath',
   'feedbackAddPath',
   'promptListPath',
+  'knowledgeListPath',
   'latestVersionPath',
   'adminSsoParamsPath',
   'assetGatePolicyPath', 'assetGateSnapshotPath', 'assetGateReportPath', 'assetGateSignaturePath',
   'cloudLibraryUploadPath',
   'resourceLibraryListPath', 'resourceLibraryRenamePath', 'resourceLibraryDeletePath', 'resourceLibraryPresignedUrlPath', 'resourceLibraryQuotaPath',
+  'clientWorkspaceSyncPath',
+  'accountProfilePath', 'accountChangePasswordPath',
 ] as const
 
 /** server 段中非路径的标量字段，各自有独立校验。 */

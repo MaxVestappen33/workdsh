@@ -6,6 +6,14 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client';
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import { AccountManagementSection } from './client/AccountManagementSection.js';
+import {
+  ACCOUNT_MANAGEMENT_LABEL,
+  ACCOUNT_MANAGEMENT_ORDER,
+  ACCOUNT_MANAGEMENT_SECTION,
+  installAccountManagementOpener,
+  openAccountManagement,
+} from './client/settings-nav.js';
 
 export const name = 'workdsh-account-settings-client';
 export const inject = ['slots'];
@@ -22,11 +30,6 @@ const ACCOUNT_REFRESH_TIMEOUT_MS = 30_000;
 const POINTS_TIMEOUT_MS = 30_000;
 /** 退出登录的最短点击间隔：请求失败（如后端无响应）后仍保持锁定，避免被连点反复打请求。 */
 const LOGOUT_COOLDOWN_MS = 3_000;
-/** 账号菜单「密码修改」：同源宿主路由与后台固定的菜单、登录后动作。 */
-const ADMIN_SSO_PATH = '/api/workdsh-account';
-const PASSWORD_SSO = { menuId: '1596141938193747970', bizParams: { postLoginAction: 'changePassword' } } as const;
-/** 单点地址的请求超时：与技能等插件保持一致。 */
-const ADMIN_SSO_TIMEOUT_MS = 30_000;
 /** SkillHub 广场的入口按钮：侧栏展示已由 WorkDSH 隐藏，改由本菜单触发同一个广场。 */
 const PLAZA_TRIGGER_SELECTOR = '.sh-plaza-trigger';
 
@@ -137,13 +140,38 @@ function usePointsUsage(enabled: boolean): {
   return { points, error, refreshing, refresh: read };
 }
 
-/**
- * 打开后台管理系统：Desktop 的 window.open 由主进程转交系统浏览器，
- * Web 预览被拦截时退回当前页跳转。
- */
-function openAdminSso(url: string): void {
-  const popup = window.open(url, '_blank', 'noopener');
-  if (!popup && !/Electron/iu.test(navigator.userAgent)) window.location.assign(url);
+/** 官方设置外壳实例上需要的导航能力（外壳没有对外服务）。 */
+interface SettingsShellActions {
+  openSection?: (id: string) => void;
+}
+
+/** 取设置外壳的已挂载实例；未挂载时返回 undefined。 */
+function settingsShellActions(ctx: Context): SettingsShellActions | undefined {
+  const entry = ctx.slots.entriesOfSlot('sidebar.settings' as never)[0];
+  const handle = entry?.store as { create?: () => { actions?: SettingsShellActions } } | undefined;
+  if (typeof handle?.create !== 'function') return undefined;
+  try {
+    return handle.create().actions;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 打开设置并切到「账户管理」；外壳未就绪时点导航行兜底。 */
+function openAccountManagementSettings(ctx: Context, openSettings: () => void): boolean {
+  openSettings();
+  const actions = settingsShellActions(ctx);
+  if (actions?.openSection !== undefined) {
+    actions.openSection(ACCOUNT_MANAGEMENT_SECTION);
+    return true;
+  }
+  for (const span of document.querySelectorAll<HTMLElement>('button > span')) {
+    if (span.textContent?.trim() === ACCOUNT_MANAGEMENT_LABEL) {
+      span.parentElement?.click();
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 账号档案：不可用时整体为 undefined，入口退化为官方回退的「设置」外观。 */
@@ -154,55 +182,159 @@ type AccountProfile = {
 };
 
 export function apply(ctx: Context): void {
+  // 设置左侧栏「账户管理」：改密、个人信息，系统授权预留。
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: ACCOUNT_MANAGEMENT_SECTION,
+    label: ACCOUNT_MANAGEMENT_LABEL,
+    order: ACCOUNT_MANAGEMENT_ORDER,
+  }, AccountManagementSection));
+
+  // 仅负责「已打开设置后切到本页」；打开设置弹窗由 launcher 的 openSettings 完成。
+  ctx.effect(() => {
+    installAccountManagementOpener(() => {
+      const actions = settingsShellActions(ctx);
+      if (actions?.openSection !== undefined) {
+        actions.openSection(ACCOUNT_MANAGEMENT_SECTION);
+        return true;
+      }
+      for (const span of document.querySelectorAll<HTMLElement>('button > span')) {
+        if (span.textContent?.trim() === ACCOUNT_MANAGEMENT_LABEL) {
+          span.parentElement?.click();
+          return true;
+        }
+      }
+      return false;
+    });
+    return () => installAccountManagementOpener(undefined);
+  }, 'workdsh.account-settings.section-opener');
+
   // 官方 ui-settings-account 在 0.2.1-rc.5 里会无条件注册 settings.launcher（官方壳和普通 Web 都注册），
   // 并不存在“两边互斥”的判定。这里刻意保持同优先级 0，并且依赖 Profile 让本插件先注册：
   // 官方随后用 0 注册时 slot 会抛错，它的入口因此永远不会挂载，也不会作为备选出现。
   // 注意：不要改优先级。改成 -1 会让官方入口成为我们卸载后的备选；改成 1 则官方 0 胜出、我们的账号菜单消失。
   // 代价是每次启动会留下一条已知的 Uncaught Error，排序或 bundle 顺序变化时可能反转，调整 Profile 时需复核。
   if ('dshDesktop' in globalThis) return;
-  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher' }, AccountLauncher));
+  ctx.slots.inject('settings.launcher', () => ctx.slots.register({ name: 'settings.launcher' }, (props) => (
+    <AccountLauncher {...props} onOpenAccountManagement={() => openAccountManagementSettings(ctx, props.openSettings)} />
+  )));
 }
 
-/** 读取当前登录账号；失败或不存在时保持 undefined，由入口退化为「设置」。
+/** 账号档案缓存：上次成功读到的姓名/组织/头像。首次读取失败时用它顶住，避免入口退回「设置」外观。 */
+const PROFILE_CACHE_KEY = 'workdsh.account.profile';
+/** 首次读取失败后的短重试节奏：覆盖启动瞬时拥塞，用完后交给 60s 轮询。 */
+const PROFILE_RETRY_DELAYS = [300, 1_000, 3_000, 5_000] as const;
+
+function readCachedProfile(): AccountProfile | undefined {
+  try {
+    const raw = window.localStorage.getItem(PROFILE_CACHE_KEY);
+    if (!raw) return undefined;
+    const value = JSON.parse(raw) as Partial<AccountProfile>;
+    if (typeof value.displayName !== 'string' || !value.displayName) return undefined;
+    return {
+      displayName: value.displayName,
+      ...(typeof value.organizationName === 'string' && value.organizationName ? { organizationName: value.organizationName } : {}),
+      ...(typeof value.avatar === 'string' && value.avatar ? { avatar: value.avatar } : {}),
+    };
+  } catch { return undefined; }
+}
+
+function writeCachedProfile(profile: AccountProfile | undefined): void {
+  try {
+    if (profile === undefined) window.localStorage.removeItem(PROFILE_CACHE_KEY);
+    else window.localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(profile));
+  } catch { /* 隐私模式等写失败不影响展示 */ }
+}
+
+/** 读取当前登录账号；失败按 300ms/1s/3s/5s 短重试，仍未成功则保持缓存或骨架、等 60s 轮询。
  *  首次在挂载时读取，之后可由调用方（打开菜单）触发刷新，避免后端改了头像/组织名却要重启才生效。 */
 function useAccountProfile(): { profile?: AccountProfile, desktop: boolean, refresh: (force?: boolean) => void } {
-  const [profile, setProfile] = useState<AccountProfile>();
+  const [profile, setProfile] = useState<AccountProfile | undefined>(readCachedProfile);
   // 桌面身份提供方在 /api/auth/me 里带 desktop: true；浏览器形态没有这条路由。
   const [desktop, setDesktop] = useState(false);
-  const pending = useRef<AbortController | undefined>(undefined);
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  const retryTimer = useRef<number | undefined>(undefined);
+  const retryIndex = useRef(0);
+  const mounted = useRef(true);
   const read = useCallback((force = false): void => {
     // 已有请求在途时忽略本次触发，避免连点菜单产生并发请求。
-    if (pending.current) {
+    if (inFlight.current) {
       // 强制刷新（「刷新缓存」）：中断在途读取，确保读到刚被宿主回源刷新过的快照。
       if (!force) return;
-      pending.current.abort();
-      pending.current = undefined;
+      inFlight.current.abort();
+      inFlight.current = undefined;
     }
+    window.clearTimeout(retryTimer.current);
     const controller = new AbortController();
-    pending.current = controller;
+    inFlight.current = controller;
+    const startedAt = Date.now();
+    const source = force ? 'refresh' : 'mount';
+    /** 失败后进入短重试；短重试用完只保留轮询，不再堆积定时器。 */
+    const scheduleRetry = (reason: string): void => {
+      if (!mounted.current) return;
+      const index = retryIndex.current;
+      const delay = PROFILE_RETRY_DELAYS[index];
+      if (delay === undefined) {
+        console.warn(`[account] profile unavailable (${source}: ${reason}): fall back to 60s poll`);
+        return;
+      }
+      retryIndex.current = index + 1;
+      console.warn(`[account] profile retry in ${delay}ms (${source}: ${reason})`);
+      retryTimer.current = window.setTimeout(() => { read(); }, delay);
+    };
     void (async () => {
+      let status = 0;
       try {
         const response = await fetch(ACCOUNT_PATH, {
           credentials: 'same-origin',
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(ACCOUNT_TIMEOUT_MS)]),
         });
-        if (!response.ok) return;
+        status = response.status;
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          // 以前这里静默 return，入口只能等 60s 轮询才自愈；现在记录状态码并立即短重试。
+          scheduleRetry(`HTTP ${status} in ${Date.now() - startedAt}ms`);
+          return;
+        }
         const value = await response.json() as { displayName?: unknown, organizationName?: unknown, avatar?: unknown, backendUrl?: unknown, desktop?: unknown };
         if (controller.signal.aborted) return;
         setDesktop(value?.desktop === true);
-        // 身份显示是可选信息：字段不完整时不猜、不降级成假账号，直接保持「设置」形态。
-        if (typeof value?.displayName !== 'string' || !value.displayName) return;
+        // 身份显示是可选信息：字段不完整时不猜、不降级成假账号，保持骨架/缓存。
+        if (typeof value?.displayName !== 'string' || !value.displayName) {
+          scheduleRetry(`incomplete profile in ${Date.now() - startedAt}ms`);
+          return;
+        }
         const organizationName = organizationLabel(value.organizationName, value.backendUrl);
-        setProfile({
+        const next: AccountProfile = {
           displayName: value.displayName,
           ...(organizationName === undefined ? {} : { organizationName }),
           ...(typeof value.avatar === 'string' && value.avatar ? { avatar: absoluteUrl(value.avatar, value.backendUrl) } : {}),
-        });
-      } catch { /* 账号身份可选：读取失败不阻断界面，也不重试。 */ }
-      finally { if (pending.current === controller) pending.current = undefined; }
+        };
+        setProfile(next);
+        writeCachedProfile(next);
+        retryIndex.current = 0;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // 超时（宿主 generation 未就绪、回环桥短暂不可用）走同一条短重试，不直接判失败。
+        const reason = error instanceof Error && error.name === 'TimeoutError'
+          ? `timeout after ${Date.now() - startedAt}ms`
+          : `error after ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`;
+        scheduleRetry(status === 0 ? reason : `HTTP ${status} ${reason}`);
+      } finally {
+        if (inFlight.current === controller) inFlight.current = undefined;
+      }
     })();
   }, []);
-  useEffect(() => { read(); return () => { pending.current?.abort(); pending.current = undefined; }; }, [read]);
+  useEffect(() => {
+    mounted.current = true;
+    read();
+    return () => {
+      mounted.current = false;
+      window.clearTimeout(retryTimer.current);
+      inFlight.current?.abort();
+      inFlight.current = undefined;
+    };
+  }, [read]);
   // 主进程后台刷新了用户信息快照，渲染层不会自动感知；这里叠加 60s 轮询保持展示同步。
   // 同源 loopback 请求，成本可忽略；打开菜单时的即时刷新仍保留。
   useEffect(() => {
@@ -357,7 +489,9 @@ const CHECK_UPDATE_PATH = 'workdsh://check-update';
 const DOWNLOAD_LOGS_PATH = 'workdsh://runtime-logs';
 
 /** 侧栏底部入口：账号可用时为头像 + 姓名，否则复用官方「设置」外观。 */
-function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<'settings.launcher'>) {
+function AccountLauncher({
+  wide, settingsShortcut, openSettings, onOpenAccountManagement,
+}: PropsRuntime<'settings.launcher'> & { readonly onOpenAccountManagement?: () => boolean }) {
   const { profile, desktop, refresh } = useAccountProfile();
   const { points, error: pointsError, refreshing: pointsRefreshing, refresh: refreshPoints } = usePointsUsage(profile !== undefined);
   const [open, setOpen] = useState(false);
@@ -369,10 +503,6 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const [cacheBusy, setCacheBusy] = useState(false);
   /** 刷新结果：显示在「刷新缓存」这一行右侧（进行中为蓝色，成功绿色、失败红色），结束后 3 秒自动消失。 */
   const [cacheResult, setCacheResult] = useState<'busy' | 'ok' | 'fail' | 'policy-fail'>();
-  /** 「密码修改」单点跳转在途：避免连点重复请求。 */
-  const [passwordBusy, setPasswordBusy] = useState(false);
-  /** 密码修改的提示弹窗：degraded 时带纯登录地址，失败时只带错误文案。 */
-  const [passwordDialog, setPasswordDialog] = useState<{ url?: string; error?: string }>();
   /** 积分详情默认展开；关闭菜单后重置为展开状态。 */
   const [pointsOpen, setPointsOpen] = useState(true);
   const cacheTimer = useRef<number | undefined>(undefined);
@@ -422,6 +552,10 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
   const pointsWarning = stage === 'watch' ? '积分余量偏低，请留意使用'
     : stage === 'low' ? '积分不足，请及时联系管理员' : '';
   const version = brandVersion();
+  // Desktop 载体在主窗注入 workdshShell 桥；浏览器形态没有。Desktop 下身份未就绪时用骨架占位，
+  // 任何情况下都不能回退成官方的齿轮+「设置」外观（会被当成“登录后还在设置页”）。
+  const desktopShell = typeof window !== 'undefined' && 'workdshShell' in window;
+  const showSkeleton = profile === undefined && desktopShell;
 
   /**
    * 刷新缓存：先让宿主回源后台刷新用户信息快照（姓名/头像/组织），再重读账号档案，
@@ -471,45 +605,13 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
     showCacheResult(!profileOk || !listOk ? 'fail' : policyOk ? 'ok' : 'policy-fail');
   };
 
-  /**
-   * 密码修改：向宿主换取后台管理系统的单点地址后打开。
-   * 绑定不可用时宿主只返回纯登录地址（degraded），先弹窗提示再由用户确认继续打开。
-   */
-  const openPasswordAdmin = async (): Promise<void> => {
-    if (passwordBusy) return;
+  /** 打开设置并进入「账户管理」（含改密与个人信息）；不再跳 Web SSO。 */
+  const openAccountPage = (): void => {
     setOpen(false);
-    setPasswordBusy(true);
-    setPasswordDialog(undefined);
-    try {
-      const response = await fetch(ADMIN_SSO_PATH, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ endpoint: 'admin-sso', payload: PASSWORD_SSO }),
-        signal: AbortSignal.timeout(ADMIN_SSO_TIMEOUT_MS),
-      });
-      const result = await response.json().catch(() => undefined) as {
-        ok?: boolean;
-        value?: { url?: unknown; degraded?: unknown };
-        error?: { message?: unknown };
-      } | undefined;
-      const url = result?.value?.url;
-      if (!response.ok || result?.ok !== true || typeof url !== 'string' || !url) {
-        const message = typeof result?.error?.message === 'string' && result.error.message
-          ? result.error.message : '密码修改入口获取失败，请重试。';
-        throw new Error(message);
-      }
-      if (result.value?.degraded === true) setPasswordDialog({ url });
-      else openAdminSso(url);
-    } catch (cause) {
-      setPasswordDialog({
-        error: cause instanceof DOMException && cause.name === 'TimeoutError' ? '请求超时，请检查连接后重试。'
-          : cause instanceof TypeError ? '无法连接本机服务，请稍后重试。'
-            : cause instanceof Error && cause.message ? cause.message : '密码修改入口获取失败，请重试。',
-      });
-    } finally {
-      setPasswordBusy(false);
-    }
+    if (onOpenAccountManagement?.()) return;
+    openSettings();
+    // 外壳稍晚挂载时再切一次分区。
+    window.setTimeout(() => { openAccountManagement(); }, 0);
   };
 
   const signOut = async (): Promise<void> => {
@@ -572,15 +674,21 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
             type="button"
             className="wd-account-trigger"
             data-collapsed={!wide}
-            aria-label={profile ? '账号' : '设置'}
+            aria-label={profile ? '账号' : showSkeleton ? '账号加载中' : '设置'}
             aria-haspopup="menu"
             aria-expanded={open}
             onClick={toggle}
           >
             {profile
               ? <AccountAvatar profile={profile} size={20} />
-              : <span className="wd-account-glyph"><GearIcon /></span>}
-            {wide && <span className="wd-account-name">{profile?.displayName ?? '设置'}</span>}
+              : showSkeleton
+                ? <span className="wd-account-glyph" aria-hidden="true" data-skeleton="true"><span style={{ display: 'block', width: 18, height: 18, borderRadius: '50%', background: 'rgba(148,163,184,.45)' }} /></span>
+                : <span className="wd-account-glyph"><GearIcon /></span>}
+            {wide && (profile
+              ? <span className="wd-account-name">{profile.displayName}</span>
+              : showSkeleton
+                ? <span className="wd-account-name" aria-hidden="true" style={{ display: 'inline-block', width: 52, height: 10, borderRadius: 5, background: 'rgba(148,163,184,.35)' }} />
+                : <span className="wd-account-name">设置</span>)}
           </button>
         )}
       >
@@ -761,10 +869,9 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
         {desktop && (
           <MenuItemButton
             icon={<KeyIcon />}
-            disabled={passwordBusy}
-            onSelect={() => { void openPasswordAdmin(); }}
+            onSelect={() => { openAccountPage(); }}
           >
-            密码修改
+            账户管理
           </MenuItemButton>
         )}
         {/* {plazaReady && (
@@ -801,31 +908,6 @@ function AccountLauncher({ wide, settingsShortcut, openSettings }: PropsRuntime<
         )}
       >
         {error && <p className="wd-account-error" role="alert">{error}</p>}
-      </Modal>
-      <Modal
-        open={Boolean(passwordDialog)}
-        title="密码修改"
-        closeLabel="关闭"
-        {...(passwordDialog?.error
-          ? {}
-          : { description: '无法自动登录后台管理系统，是否继续打开登录页？' })}
-        onClose={() => setPasswordDialog(undefined)}
-        footer={passwordDialog?.error ? (
-          <Button variant="primary" size="sm" onClick={() => setPasswordDialog(undefined)}>关闭</Button>
-        ) : (
-          <>
-            <Button variant="outline" size="sm" onClick={() => setPasswordDialog(undefined)}>取消</Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => { const url = passwordDialog?.url; setPasswordDialog(undefined); if (url) openAdminSso(url); }}
-            >
-              继续打开
-            </Button>
-          </>
-        )}
-      >
-        {passwordDialog?.error && <p className="wd-account-error" role="alert">{passwordDialog.error}</p>}
       </Modal>
     </>
   );

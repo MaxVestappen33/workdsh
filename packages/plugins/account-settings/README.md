@@ -6,8 +6,8 @@
 
 | 入口 | 职责 |
 | --- | --- |
-| 根入口 | 注册同源路由 `/api/workdsh-account`，只提供账号菜单用到的后台单点入口（密码修改） |
-| `./client` | 注册 `settings.launcher`，渲染入口、菜单与退出确认 |
+| 根入口 | 注册同源路由 `/api/workdsh-account`（资料读写、改密、历史 SSO）与 `/api/workdsh-points` |
+| `./client` | 注册 `settings.launcher` 与设置左侧栏 `settings.section`「账户管理」 |
 
 ## 槽位与数据
 
@@ -22,7 +22,7 @@
 - 「插件广场」由第三方 SkillHub 插件可选提供：打开菜单时若其入口按钮不存在，则不显示该项；点击该项触发的是 SkillHub 自己的广场浮层，WorkDSH 只隐藏它在侧栏的重复展示。
 - 「检查更新」只在桌面载体里出现：`/api/auth/me` 带 `desktop: true` 时菜单才显示该项，点击后用一次 `workdsh://check-update` 导航通知载体（沿用 `workdsh://entry` 同一条窄通道，不往官方工作台页面注入任何 preload/全局桥），与托盘菜单的「检查更新」是同一条路径——有更新时弹左下角提醒条，无更新或失败时弹结果窗口；浏览器形态不显示该项。
 - 「下载运行日志」同样只在桌面载体里出现：点击后经 `workdsh://runtime-logs` 通知载体，由主进程收集 `userData/logs`、启动打点、Profile 证据和崩溃转储并保存为 ZIP。它与会话右上角的诊断包分工不同：诊断包围绕单个会话，运行日志覆盖整个软件，主界面没起来时也能从顶部菜单或托盘导出。
-- 「密码修改」与「刷新缓存」「退出登录」一样只在账号可用时显示：点击后请求同源 `/api/workdsh-account`，由宿主经通用后台通道换取单点登录参数并打开后台管理系统（menuId、`postLoginAction=changePassword` 按后台固定配置）；绑定不可用时先弹窗提示，再由用户确认打开纯登录地址。
+- 「账户管理」与「刷新缓存」「退出登录」一样只在账号可用时显示：点击后打开官方设置并切到「账户管理」页（桌面内改密与个人信息；系统授权预留）。不再跳转后台 Web SSO。后台接口路径由载体注入 `accountProfilePath` / `accountChangePasswordPath`。
 - 头像优先使用后端返回的图片地址，加载失败或未提供时回退姓名首字；不因远端图片失败而阻塞界面。
 - 退出登录先经二次确认，失败时留在原地并显示错误，不做乐观跳转。
 - 本插件不判定权限：`roles` / 权限点就绪前只展示账号信息。扩展契约见 [官方 Harness 扩展规范](../../../apps/web/docs/HARNESS-OFFICIAL-DEVELOPMENT.md)，模块登记见 [modules.json](../../../apps/web/docs/modules.json)。

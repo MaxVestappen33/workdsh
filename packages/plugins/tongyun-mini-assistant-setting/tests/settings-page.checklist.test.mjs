@@ -39,7 +39,7 @@ test('[2.1] 设置导航名称为「桌面悬浮球」，且不再出现「默�
 })
 
 test('[2.1] 悬浮球关闭时只保留开关，其余配置整组不展示', () => {
-  assert.match(SECTION, /const ballOff = enabled === false/u)
+  assert.match(SECTION, /const ballOff = enabled !== true/u)
   assert.match(SECTION, /\{ballOff \? null : \(/u)
 })
 
@@ -134,7 +134,8 @@ test('[设置页] 悬浮球比例默认 100%，限制在 60–150', () => {
   assert.equal(clampBallScale(400), 150)
 })
 
-test('[设置页] 读取失败时按默认 100% 显示，不阻断页面', () => {
+test('[设置页] 读取失败时按默认 100% 显示，不阻断页面；悬浮球开关默认关闭', () => {
   assert.match(SECTION, /\.catch\(\(\) => \{ \/\* 读取失败保持默认 100% \*\/ \}\)/u)
-  assert.match(SECTION, /if \(shell\?\.getFloatingBallEnabled === undefined\) \{\s*\n\s*setEnabled\(true\)/u)
+  assert.match(SECTION, /if \(shell\?\.getFloatingBallEnabled === undefined\) \{\s*\n\s*setEnabled\(false\)/u)
+  assert.match(SECTION, /checked=\{enabled === true\}/u)
 })

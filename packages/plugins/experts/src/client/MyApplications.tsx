@@ -5,6 +5,13 @@ import type { MyListingSummary, RemoteExpertScene } from '../shared.js';
 import type { ExpertManagementClient } from './management.js';
 import { ExpertOfflineModal } from './ExpertOfflineModal.js';
 import { ExpertRelistModal } from './ExpertRelistModal.js';
+import {
+  appendExpertListingList,
+  emptyExpertListingList,
+  EXPERT_LISTING_PAGE_SIZE,
+  startExpertListingList,
+  type ExpertListingListState,
+} from './listing-list.js';
 
 /**
  * 「我的创建 / 我的申请」：当前成员 create_by 的专家/专家团上架台账。
@@ -67,7 +74,8 @@ const listingRelistable = (item: MyListingSummary) => ['1', '4', '5'].includes(S
 const listingDeletable = listingRelistable;
 const listingEditable = listingRelistable;
 const listingInstallable = (item: MyListingSummary) => String(item.status ?? '') === '3';
-const listingOfflinable = (item: MyListingSummary, installed: boolean) => listingInstallable(item) && !installed;
+/** 已上架即可下架；本机已装时与「卸载」并列，不互相遮蔽。 */
+const listingOfflinable = (item: MyListingSummary) => listingInstallable(item);
 
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : '读取上架申请失败，请重试。';
@@ -92,11 +100,12 @@ export function MyApplications({
   management, kind, keyword, mode = 'applications', builtin, scenes = [], sceneOptions = [],
   reloadKey = 0, onTotal, onScenes, isInstalled, onEdit, onInstall, onUninstall, installingId, actionBusy,
 }: MyApplicationsProps) {
-  const [items, setItems] = useState<readonly MyListingSummary[]>([]);
+  const [list, setList] = useState<ExpertListingListState>(emptyExpertListingList);
   const [available, setAvailable] = useState(true);
   const [reason, setReason] = useState<string>();
-  const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [listingActionBusy, setListingActionBusy] = useState(false);
@@ -109,6 +118,8 @@ export function MyApplications({
   const [statusFilter, setStatusFilter] = useState('');
   const [statusFilterOpen, setStatusFilterOpen] = useState(false);
   const sequence = useRef(0);
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<() => void>(() => {});
   /** 父组件常传内联 onTotal / onScenes：用 ref 承接，避免 load 依赖抖动。 */
   const onTotalRef = useRef(onTotal);
   onTotalRef.current = onTotal;
@@ -120,44 +131,80 @@ export function MyApplications({
   const isApplications = mode === 'applications';
   const isCreated = mode === 'created';
   const opsBusy = listingActionBusy || Boolean(actionBusy);
+  const items = list.items;
+  const total = list.total;
+  const queryArgs = useCallback(() => {
+    const bizScene = isCreated ? sceneCodesOf(scenes, sceneOptionsRef.current) : '';
+    return {
+      expertType: kind,
+      pageSize: EXPERT_LISTING_PAGE_SIZE,
+      ...(keyword ? { keyword } : {}),
+      ...(bizScene ? { bizScene } : {}),
+      ...(isCreated && builtin !== undefined ? { builtin } : {}),
+    } as const;
+  }, [kind, keyword, isCreated, builtin, scenes]);
   /**
    * 「我的创建 / 我的申请」：后台 queryMyListing* 已按登录 token 的 create_by 收窄，
    * 不再额外传 createBy（避免 QueryGenerator 二次条件把同账号档案滤丢）。
    */
   const load = useCallback(async () => {
     const current = ++sequence.current;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setMoreError('');
     try {
-      const bizScene = isCreated ? sceneCodesOf(scenes, sceneOptionsRef.current) : '';
-      const result = await management.myListings({
-        expertType: kind,
-        pageNo: 1,
-        pageSize: 100,
-        ...(keyword ? { keyword } : {}),
-        ...(bizScene ? { bizScene } : {}),
-        ...(isCreated && builtin !== undefined ? { builtin } : {}),
-      });
+      const result = await management.myListings({ ...queryArgs(), pageNo: 1 });
       if (current !== sequence.current) return;
       setAvailable(result.available);
       setReason(result.reason);
-      setItems(result.items);
-      setTotal(result.total);
-      onTotalRef.current?.(result.total);
-      const discovered = result.items.flatMap(item => item.scenes ?? []);
+      const next = startExpertListingList(result);
+      setList(next);
+      onTotalRef.current?.(next.total);
+      const discovered = next.items.flatMap(item => item.scenes ?? []);
       if (discovered.length) onScenesRef.current?.(discovered);
     } catch (cause) {
       if (current !== sequence.current) return;
       setAvailable(false);
       setReason(messageOf(cause));
-      setItems([]); setTotal(0);
+      setList(emptyExpertListingList);
       onTotalRef.current?.(0);
     } finally {
       if (current === sequence.current) setBusy(false);
     }
-  }, [management, kind, keyword, isCreated, builtin, scenes]);
+  }, [management, queryArgs]);
+
+  const loadMore = useCallback(async () => {
+    if (busy || loadingMore || !list.hasMore) return;
+    const current = sequence.current;
+    setLoadingMore(true);
+    setMoreError('');
+    try {
+      const result = await management.myListings({ ...queryArgs(), pageNo: list.page + 1 });
+      if (current !== sequence.current) return;
+      setList(currentList => {
+        const next = appendExpertListingList(currentList, result);
+        const discovered = result.items.flatMap(item => item.scenes ?? []);
+        if (discovered.length) onScenesRef.current?.(discovered);
+        return next;
+      });
+    } catch (cause) {
+      if (current !== sequence.current) return;
+      setMoreError(messageOf(cause));
+    } finally {
+      if (current === sequence.current) setLoadingMore(false);
+    }
+  }, [busy, loadingMore, list.hasMore, list.page, management, queryArgs]);
+  loadMoreRef.current = () => { void loadMore(); };
 
   useEffect(() => { void load(); }, [load, reloadKey]);
   useEffect(() => { setStatusFilter(''); setStatusFilterOpen(false); }, [kind, mode]);
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadMoreRef.current();
+    }, { rootMargin: '240px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
 
   const runListingAction = async (work: () => Promise<string>, successFallback: string) => {
     if (listingActionBusy) return;
@@ -312,7 +359,7 @@ export function MyApplications({
             {listingWithdrawable(item)
               ? <button type="button" className="market-action danger" aria-label={`撤销申请 ${item.name}`} disabled={opsBusy} onClick={() => { setListingActionError(''); setPendingWithdraw(item); }}>撤销申请</button>
               : null}
-            {listingOfflinable(item, installed)
+            {listingOfflinable(item)
               ? <button type="button" className="market-action danger" aria-label={`下架 ${item.name}`} disabled={opsBusy} onClick={() => { setListingActionError(''); setPendingOffline(item); }}>下架</button>
               : null}
             {listingDeletable(item)
@@ -323,8 +370,14 @@ export function MyApplications({
         {installing ? <div className="install-bar" role="progressbar" aria-label={`正在安装 ${item.name}`}><i className="install-bar-fill" /></div> : null}
       </article>;
     })}</div> : null}
-    {visible.length && !busy ? <div className="market-foot" role="status">
-      <span className="muted">{isApplications ? `已加载全部 ${total} 条申请` : `已加载全部 ${total} 条我上架创建的`}</span>
+    {visible.length ? <div className="market-foot" role="status" ref={sentinel}>
+      {moreError
+        ? <span className="error" role="alert">{moreError}<button type="button" className="market-action" disabled={loadingMore} onClick={() => void loadMore()}>重试</button></span>
+        : loadingMore
+          ? <span className="muted">正在加载更多…</span>
+          : list.hasMore
+            ? <span className="muted">继续向下滚动加载更多</span>
+            : <span className="muted">{isApplications ? `已加载全部 ${total} 条申请` : `已加载全部 ${total} 条我上架创建的`}</span>}
     </div> : null}
 
     <TongyunConfirmModal

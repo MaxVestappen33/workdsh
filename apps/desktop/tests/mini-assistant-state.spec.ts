@@ -66,13 +66,13 @@ it('preserves unrelated fields when only one value is updated', () => {
   })
 })
 
-it('treats a missing switch value as enabled and honours an explicit disable', () => {
+it('treats a missing switch value as disabled and honours an explicit enable', () => {
   withDirectory((directory) => {
-    expect(isMiniAssistantBallEnabled(readMiniAssistantState(directory))).toBe(true)
-    writeMiniAssistantState(directory, { ballEnabled: false })
     expect(isMiniAssistantBallEnabled(readMiniAssistantState(directory))).toBe(false)
-    updateMiniAssistantState(directory, { ballEnabled: true })
+    writeMiniAssistantState(directory, { ballEnabled: true })
     expect(isMiniAssistantBallEnabled(readMiniAssistantState(directory))).toBe(true)
+    updateMiniAssistantState(directory, { ballEnabled: false })
+    expect(isMiniAssistantBallEnabled(readMiniAssistantState(directory))).toBe(false)
   })
 })
 
@@ -142,8 +142,8 @@ it('round-trips the ball scale through the state file', () => {
   })
 })
 
-it('pins the panel by default and honours an explicit opt-out', () => {
-  expect(readPanelPinned({})).toBe(true)
+it('does not pin the panel by default and honours an explicit opt-in', () => {
+  expect(readPanelPinned({})).toBe(false)
   expect(readPanelPinned({ panelPinned: true })).toBe(true)
   expect(readPanelPinned({ panelPinned: false })).toBe(false)
 })

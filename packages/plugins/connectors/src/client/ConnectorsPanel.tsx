@@ -947,7 +947,8 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
   const listingInstalledLocally = (item: ConnectorListingItem) => rows.some(row =>
     row.originId === item.id || (item.serviceId ? row.serverName === item.serviceId : false));
   /** 已上架且本机未安装时可下架；已装需先卸载（对齐市场装卸）。 */
-  const listingOfflinable = (item: ConnectorListingItem) => listingInstallable(item) && !listingInstalledLocally(item);
+  /** 已上架即可下架；本机已装时与「卸载」并列，不互相遮蔽。 */
+  const listingOfflinable = (item: ConnectorListingItem) => listingInstallable(item);
   const marketEntryFromListing = (item: ConnectorListingItem): MarketItem | undefined =>
     market.items.find(entry => entry.originId === item.id)
     ?? (item.serviceId ? market.items.find(entry => entry.serverName === item.serviceId) : undefined);
@@ -1105,6 +1106,9 @@ export function ConnectorsPanel({ toggleNavigation, management, openCapability, 
       <p className="card-desc">{item.description || marketHit?.description || '（暂无简介）'}</p>
       {listingRejected(item) && item.comments?.trim()
         ? <small className="auth-reason" title={item.comments}>驳回原因：{item.comments.trim()}</small>
+        : null}
+      {String(item.status ?? '') === '5' && item.offlineReason?.trim()
+        ? <small className="auth-reason" title={item.offlineReason}>下架原因：{item.offlineReason.trim()}</small>
         : null}
       <div className="market-card-foot">
         <div className="market-card-tags">

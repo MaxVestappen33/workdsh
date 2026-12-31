@@ -2,8 +2,10 @@
 
 ## 未发布
 
-- 账号菜单新增「密码修改」：位于「刷新缓存」下方、分隔线之上，点击后经同源 `/api/workdsh-account` 由宿主通用后台通道生成单点登录参数并打开后台管理系统；绑定不可用时先提示再打开纯登录地址。
-- 根入口不再是空实现：注册 `/api/workdsh-account` 路由，只承载密码修改的单点登录地址生成。
+- 设置左侧栏新增「账户管理」：桌面内修改密码与个人信息（姓名、部门、身份证号、联系电话）；系统授权（警信、邮箱）仅预留占位。
+- 「账户管理」版式对齐通用设置行布局；部门只读（组织架构）；资料/改密经 `accountProfilePath` / `accountChangePasswordPath` 转发后台。
+- 账号菜单「密码修改」改为「账户管理」，打开设置并切到本页，不再跳转后台 Web SSO。
+- 宿主 `/api/workdsh-account` 扩展 `profile-get` / `profile-save` / `change-password`，经 `workdshBackend` 转发 `accountProfilePath` / `accountChangePasswordPath`。
 - 账号菜单新增「下载运行日志」：`/api/auth/me` 返回 `desktop: true` 时显示，点击经 `workdsh://runtime-logs` 窄通道由桌面主进程导出整个软件的运行日志；浏览器形态不显示该项。
 
 ## 0.1.0-alpha.2

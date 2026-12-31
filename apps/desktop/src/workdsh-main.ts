@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -24,7 +25,7 @@ import { readAppConfig, type AppEnvironment, type ResolvedAppConfig } from './ap
 import { createDebugLog, pruneDebugLogs, type DebugLog } from './debug-log.ts'
 import { AccountLogin, AccountStore, restoreAccountLogin, startAccountAuthority, type AccountAuthority } from './member-auth.ts'
 import { EnterpriseLogin, startEnterpriseAuthority, type Authority } from './enterprise-auth.ts'
-import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatch, desktopSkillMarketPatch, desktopAccountSsoPatch, desktopPromptPatch, desktopModelMarketPatch, desktopExpertMarketPatch, desktopAssetGatePatch, desktopCloudLibraryPatch, accountSpace, accountModelStateDirectory, accountAssetGateStateDirectory, assetGatePolicyDirectory, enterpriseEnvironment, enterpriseSpace, materializeRuntimeProfile, markProfileUpdated, officialLauncher, officialHostLauncher, quarantineCredentialsResidue, type AccountActor } from './local-runtime.ts'
+import { desktopEnterprisePatch, desktopAccountPatch, desktopConnectorMarketPatch, desktopSkillMarketPatch, desktopAccountSsoPatch, desktopPromptPatch, desktopKnowledgePatch, desktopModelMarketPatch, desktopExpertMarketPatch, desktopAssetGatePatch, desktopCloudLibraryPatch, accountSpace, accountModelStateDirectory, accountAssetGateStateDirectory, assetGatePolicyDirectory, enterpriseEnvironment, enterpriseSpace, materializeRuntimeProfile, markProfileUpdated, officialLauncher, officialHostLauncher, quarantineCredentialsResidue, type AccountActor } from './local-runtime.ts'
 import { manageCommand } from './command-management.ts'
 import { ACCOUNT_ONLY } from './carrier-policy.ts'
 import { createRuntimeOutputRedactor, findDshReadyUrl, identityActivationFailure, isIncompleteAccountStartup, planRuntimeRestart, RUNTIME_RESTART_LIMIT, redactRuntimeLogText, redactRuntimeOutput, retryStartupAfterHandleExhaustion, runtimeCrashDetail, runtimeCrashLog, runtimeCrashLogName, runtimeFailureDetail, runtimeFailureLog, startupFailureLogName, startupTimeoutDetail, startupTimeoutLog } from './runtime-diagnostics.ts'
@@ -46,7 +47,7 @@ import { updateWindowHtml } from './update-window.ts'
 import { updateToastHtml } from './update-toast.ts'
 import { centerWindowBounds, fitBoundsIntoWorkAreas, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, readWindowState, writeWindowState } from './window-state.ts'
 import { normalizePanelMode } from './mini-assistant-state.ts'
-import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelForeground, moveMiniAssistantBallDrag, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
+import { beginMiniAssistantBallDrag, closeMiniAssistantPanel, closeMiniAssistantWindow, endMiniAssistantBallDrag, getMiniAssistantBallScale, getMiniAssistantPanelMode, getMiniAssistantPanelPinned, hasMiniAssistantWindow, hideMiniAssistantSurfacesForCapture, isMiniAssistantBallEnabled, miniAssistantBallHealth, miniAssistantPanelNativeId, miniAssistantSurfaceNativeIds, isMiniAssistantPanelForeground, moveMiniAssistantBallDrag, noteMiniAssistantBallPointer, setMiniAssistantBallEnabled, setMiniAssistantBallScale, setMiniAssistantPanelMode, setMiniAssistantPanelPinned, setMiniAssistantTaskCount, showMiniAssistantBall, showMiniAssistantWindow } from './mini-assistant-window.ts'
 
 import { captureLikelyTarget } from './page-capture-service.ts'
 import { ClientWorkspaceSync } from './client-workspace-sync.ts'
@@ -167,6 +168,44 @@ function markStartup(label: string): void {
   recordCarrier('startup', `+${elapsedMs}ms ${label}`)
 }
 
+/**
+ * 打包标识与显示环境：把现场日志包对齐到「具体哪次构建、什么屏幕/GPU」，
+ * 而不是只看版本号——同一版本号在不同构建或不同显示器缩放下行为可能不同。
+ */
+function readReleaseMarker(): { sourceCommit?: string, releaseMarkerAt?: string } {
+  try {
+    const file = join(runtimeHome(), 'profiles', 'workdsh', '.workdsh-desktop-release.json')
+    if (!existsSync(file)) return {}
+    const value = JSON.parse(readFileSync(file, 'utf8')) as { release?: { sourceCommit?: unknown } }
+    const sourceCommit = value?.release?.sourceCommit
+    return {
+      ...(typeof sourceCommit === 'string' && sourceCommit ? { sourceCommit } : {}),
+      releaseMarkerAt: statSync(file).mtime.toISOString(),
+    }
+  } catch { return {} }
+}
+
+/** 显示器与 GPU 状态：透明置顶窗口的呈现问题与显卡/缩放强相关，日志包里必须有这份现场。 */
+function displayAndGpuSnapshot(): Record<string, unknown> {
+  try {
+    const displays = screen.getAllDisplays()
+    const primary = screen.getPrimaryDisplay()
+    return {
+      display: {
+        count: displays.length,
+        primary: `${primary.bounds.width}x${primary.bounds.height}@${primary.scaleFactor}`,
+        all: displays.map(display => `${display.bounds.width}x${display.bounds.height}@${display.scaleFactor}`),
+      },
+      gpu: {
+        featureStatus: app.getGPUFeatureStatus(),
+        hardwareAccelerationEnabled: app.isReady() ? !app.commandLine.hasSwitch('disable-gpu') : undefined,
+      },
+    }
+  } catch (error) {
+    return { displayError: error instanceof Error ? error.message : String(error) }
+  }
+}
+
 // ── 载体运行日志（排查「整个软件」的问题，不依赖 Host）──────────────────────
 // 打包后的 GUI 没有终端：主进程异常、错误弹窗、渲染进程/GPU 崩溃原本只到 stderr，
 // 关掉窗口就再也找不回来。这里统一追加到 userData/logs/carrier-YYYY-MM-DD.log，
@@ -283,6 +322,8 @@ async function exportRuntimeLogs(): Promise<void> {
           v8: process.versions.v8,
         },
         paths: { userData, logDirectory, profileDirectory, crashDumps },
+        build: readReleaseMarker(),
+        ...displayAndGpuSnapshot(),
         deployment: appConfig === undefined ? undefined : {
           environment: appConfig.environment,
           server: {
@@ -1938,11 +1979,12 @@ function marketPatchLayers(home: string, modelStateDir?: string, assetGateStateD
     const skill = desktopSkillMarketPatch(home, server)
     const accountSso = desktopAccountSsoPatch(home, server)
     const prompt = desktopPromptPatch(home, server)
+    const knowledge = desktopKnowledgePatch(home, server)
     const model = desktopModelMarketPatch(home, server, modelStateDir)
     const expert = desktopExpertMarketPatch(home, server)
     const assetGate = desktopAssetGatePatch(home, server, assetGateStateDir, assetGatePolicyDir)
     const cloudLibrary = desktopCloudLibraryPatch(home, server, account?.login.showUploadButton === true)
-    return [connector, skill, accountSso, prompt, model, expert, assetGate, cloudLibrary].filter((patch): patch is string => patch !== undefined)
+    return [connector, skill, accountSso, prompt, knowledge, model, expert, assetGate, cloudLibrary].filter((patch): patch is string => patch !== undefined)
   } catch (error) {
     process.stderr.write(`[startup] 市场接口路径与本机包安装配置未注入，插件将使用内置默认值：${error instanceof Error ? error.message : String(error)}\n`)
     return []
@@ -2924,30 +2966,45 @@ function installMiniAssistantHandlers(): void {
   const toggleMiniAssistantPanel = (): void => {
     // 面板在前台时点击球才收起；被其他窗口遮挡时先置前，避免第一次点击误收起。
     if (isMiniAssistantPanelForeground()) {
-      closeMiniAssistantPanel(recordCarrier)
+      closeMiniAssistantPanel(recordCarrier, 'ball-toggle')
       return
     }
     openMiniAssistantWindow()
   }
+  /**
+   * 球 IPC 的来源与球窗口状态。
+   *
+   * 输入失效时靠这条日志区分两种完全不同的故障：事件根本没到主进程（球窗口丢了鼠标），
+   * 还是到了但处理逻辑有问题（球窗口正常但面板没开）。
+   */
+  const logBallIpc = (channel: string, event: Electron.IpcMainEvent, extra?: unknown): void => {
+    recordCarrier('mini-assistant-ball', `${channel} sender=${event.sender.id}${extra === undefined ? '' : ` ${safeJson(extra)}`} ${miniAssistantBallHealth()}`)
+  }
   ipcMain.on('workdsh:mini-assistant-open', () => toggleMiniAssistantPanel())
-  ipcMain.on('workdsh:mini-assistant-close', () => closeMiniAssistantPanel(recordCarrier))
+  ipcMain.on('workdsh:mini-assistant-close', () => closeMiniAssistantPanel(recordCarrier, 'panel-button'))
   ipcMain.on('workdsh:mini-assistant-open-main', (_event, sessionId?: unknown) => {
     recordCarrier('mini-assistant', `open main session ${typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : 'none'}`)
     focusMainWindow()
     if (typeof sessionId === 'string' && sessionId.length > 0) {
       window?.webContents.send('workdsh:open-session', sessionId)
     }
-    closeMiniAssistantPanel(recordCarrier)
+    closeMiniAssistantPanel(recordCarrier, 'panel-button')
   })
-  ipcMain.on('workdsh:mini-assistant-ball-drag-start', (_event, point: { x: number, y: number }) => {
+  ipcMain.on('workdsh:mini-assistant-ball-drag-start', (event, point: { x: number, y: number }) => {
+    logBallIpc('ball-drag-start', event, point)
     beginMiniAssistantBallDrag(point)
   })
   ipcMain.on('workdsh:mini-assistant-ball-drag-move', (_event, point: { x: number, y: number }) => {
     moveMiniAssistantBallDrag(point)
   })
-  ipcMain.on('workdsh:mini-assistant-ball-drag-end', (_event, payload: { moved?: boolean }) => {
+  ipcMain.on('workdsh:mini-assistant-ball-drag-end', (event, payload: { moved?: boolean }) => {
+    logBallIpc('ball-drag-end', event, payload)
     endMiniAssistantBallDrag()
     if (payload?.moved !== true) toggleMiniAssistantPanel()
+  })
+  // 指针链路心跳：hover 能到、press 长期不到，就是按下事件在浏览器层丢了。
+  ipcMain.on('workdsh:mini-assistant-ball-pointer', (_event, kind: unknown) => {
+    noteMiniAssistantBallPointer(kind)
   })
   ipcMain.on('workdsh:mini-assistant-task-count', (_event, count: number) => {
     setMiniAssistantTaskCount(count, recordCarrier)
@@ -2965,7 +3022,7 @@ function installMiniAssistantHandlers(): void {
     if (typeof scale !== 'number' || !Number.isFinite(scale)) return getMiniAssistantBallScale()
     return setMiniAssistantBallScale(scale)
   })
-  // 面板置顶：默认开启，可从面板 header 切换。
+  // 面板置顶：默认关闭，可从面板 header 切换并记住用户选择。
   ipcMain.handle('workdsh:mini-assistant-panel-pinned', () => getMiniAssistantPanelPinned())
   ipcMain.handle('workdsh:mini-assistant-panel-set-pinned', (_event, pinned: unknown) => {
     if (typeof pinned !== 'boolean') return getMiniAssistantPanelPinned()
@@ -3229,6 +3286,8 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(() => { void cleanProgressHelper() }, 60_000)
     startupLogFile = join(app.getPath('userData'), 'startup-timing.log')
     markStartup('app.whenReady 触发')
+    // 启动即落一条环境快照：现场报告「版本号相同但行为不同」时，先看这里对不对得上。
+    recordCarrier('environment', safeJson({ ...readReleaseMarker(), ...displayAndGpuSnapshot() }))
     // 以 ready 之后的声明为准：部分 macOS 启动路径会忽略 ready 前的 activation policy。
     if (process.platform === 'darwin') {
       app.setActivationPolicy('regular')

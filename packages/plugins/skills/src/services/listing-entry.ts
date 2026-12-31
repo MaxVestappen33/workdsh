@@ -342,6 +342,7 @@ const itemOf = (value: unknown): SkillListingItem | undefined => {
       }
       return {};
     })(),
+    ...(text(row.offlineReason) ?? text(row.offline_reason) ? { offlineReason: text(row.offlineReason) ?? text(row.offline_reason) } : {}),
     files,
   };
 };
