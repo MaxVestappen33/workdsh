@@ -33,6 +33,7 @@ $ptr = [IntPtr]$hwnd
 $TOPMOST = [IntPtr](-1)
 $SWP_NOSIZE = 0x0001
 $SWP_NOMOVE = 0x0002
+$SWP_NOREDRAW = 0x0008
 $SWP_NOACTIVATE = 0x0010
 $WS_EX_TOPMOST = 0x8
 $WS_EX_LAYERED = 0x80000
@@ -46,7 +47,7 @@ while ([WorkdshTopmost]::IsWindow($ptr)) {
   $ex = [WorkdshTopmost]::GetWindowLongPtr($ptr, -20).ToInt64()
   $isTop = ($ex -band $WS_EX_TOPMOST) -ne 0
   if (-not $isTop) {
-    [void][WorkdshTopmost]::SetWindowPos($ptr, $TOPMOST, 0, 0, 0, 0, ($SWP_NOSIZE -bor $SWP_NOMOVE -bor $SWP_NOACTIVATE))
+    [void][WorkdshTopmost]::SetWindowPos($ptr, $TOPMOST, 0, 0, 0, 0, ($SWP_NOSIZE -bor $SWP_NOMOVE -bor $SWP_NOREDRAW -bor $SWP_NOACTIVATE))
     $ex2 = [WorkdshTopmost]::GetWindowLongPtr($ptr, -20).ToInt64()
     $isTop2 = ($ex2 -band $WS_EX_TOPMOST) -ne 0
     if (-not $wasLost) {
@@ -89,7 +90,7 @@ export function startWindowsBallTopmostWatchdog(ball: { getNativeWindowHandle():
   stopWindowsBallTopmostWatchdog()
   const hwnd = nativeWindowId(ball)
   if (hwnd === undefined || hwnd === '0') return
-  const script = SCRIPT.replace('%%HWND%%', hwnd).replace('%%INTERVAL_MS%%', '500')
+  const script = SCRIPT.replace('%%HWND%%', hwnd).replace('%%INTERVAL_MS%%', '150')
   const encoded = Buffer.from(script, 'utf16le').toString('base64')
   const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
     stdio: ['ignore', 'pipe', 'ignore'],

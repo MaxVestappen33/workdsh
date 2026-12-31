@@ -110,7 +110,10 @@ function raiseMiniAssistantPanel(page: BrowserWindow): void {
  * 置顶状态巡检。注意这里绝不调用 `moveTop()`：
  * 公安内网等环境的安全策略下，`moveTop()` 的普通 z 序调整会把刚设置的 `WS_EX_TOPMOST`
  * 摘掉，且 `setAlwaysOnTop(false)` 会把悬浮球压到主窗口后面（表现为球彻底看不到）。
- * 因此只在 `isAlwaysOnTop()` 为 false 时用 `setAlwaysOnTop(true)` 重新声明，已置顶时不碰窗口。
+ *
+ * 球的置顶完全交给原生看门狗（windows-ball-topmost.ts）每 150ms 直接 SetWindowPos 兜底；
+ * 这里不再用 Electron 的 setAlwaysOnTop 重复声明——内网环境下它在焦点切换瞬间必失败，
+ * 反而制造多余的 z 序抖动（表现为悬浮球闪一下）。这里只负责任务胶囊与看门狗自愈。
  */
 function raiseMiniAssistantBallOverTaskbar(): void {
   if (process.platform !== 'win32') return
@@ -118,8 +121,6 @@ function raiseMiniAssistantBallOverTaskbar(): void {
   if (pill !== undefined && !pill.isDestroyed() && pill.isVisible() && !pill.isAlwaysOnTop()) pill.setAlwaysOnTop(true)
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed() || !ball.isVisible()) return
-  // Electron 层的置顶声明（isAlwaysOnTop 为 false 才重设），以及原生看门狗自愈。
-  if (!ball.isAlwaysOnTop()) reapplyMiniAssistantBallTopmost(ball, 'raise-timer')
   ensureWindowsBallTopmostWatchdog(ball, ballLog())
 }
 
@@ -161,7 +162,7 @@ function reapplyMiniAssistantBallTopmost(ball: BrowserWindow, reason: string): b
   return restored
 }
 
-/** 显式重断言置顶（显示、激活变化、显示器变化以及延迟复查时调用）。 */
+/** 显式重断言置顶（显示、显示器变化以及截图恢复时调用）。 */
 function assertMiniAssistantBallTopmost(reason: string): void {
   const ball = miniAssistantBall
   if (ball === undefined || ball.isDestroyed()) return
@@ -171,15 +172,6 @@ function assertMiniAssistantBallTopmost(reason: string): void {
     return
   }
   reapplyMiniAssistantBallTopmost(ball, reason)
-}
-
-/**
- * 激活状态切换后 Windows 可能在本轮原生激活处理结束后才摘掉 topmost，
- * 因此立即断言之外再延后复查一次，配合每秒定时器兜底。
- */
-function scheduleMiniAssistantBallTopmostCheck(reason: string): void {
-  assertMiniAssistantBallTopmost(reason)
-  setTimeout(() => assertMiniAssistantBallTopmost(`${reason}+150ms`), 150)
 }
 
 /** 记录球页面的指针链路心跳，只用于日志现场：不据此触发任何自动修复。 */
@@ -214,13 +206,14 @@ export function miniAssistantBallHealth(): string {
 }
 
 /**
- * 球窗口的进程级环境钩子：应用内窗口激活切换与显示器变化时重新声明置顶。
+ * 球窗口的进程级环境钩子：只在显示器变化时重新声明置顶。
+ * 焦点切换（browser-window-focus/blur）不再触发 Electron 的 setAlwaysOnTop：
+ * 内网环境在焦点切换瞬间会摘掉 WS_EX_TOPMOST，此刻 setAlwaysOnTop 必然失败，
+ * 且会引发一次 z 序抖动（悬浮球闪一下）；真正的置顶恢复由原生看门狗每 150ms 兜底完成。
  */
 function installMiniAssistantBallEnvironmentHooks(): void {
   if (miniAssistantBallHooksInstalled) return
   miniAssistantBallHooksInstalled = true
-  app.on('browser-window-focus', () => scheduleMiniAssistantBallTopmostCheck('window-focus'))
-  app.on('browser-window-blur', () => scheduleMiniAssistantBallTopmostCheck('window-blur'))
   screen.on('display-added', () => assertMiniAssistantBallTopmost('display-added'))
   screen.on('display-removed', () => assertMiniAssistantBallTopmost('display-removed'))
   screen.on('display-metrics-changed', () => assertMiniAssistantBallTopmost('display-metrics-changed'))
@@ -277,13 +270,15 @@ html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden
 @keyframes mini-spin{to{transform:rotate(360deg)}}
 </style></head><body><div class="stage"><div class="tile"><div class="icon">${LOGO_MARK}</div></div></div><script>
 const stage=document.querySelector('.stage');
-let active=false,startX=0,startY=0,moved=false,frame=0,lastX=0,lastY=0,lastHover=0;
+let active=false,startX=0,startY=0,moved=false,lastX=0,lastY=0,lastHover=0,lastMove=0;
 // 指针链路心跳：悬停能到、按下到不了，就是窗口输入失效的现场证据。
 const note=kind=>{console.log('[ball] '+kind);try{window.workdshMiniBall.pointer(kind);}catch(e){}};
 stage.addEventListener('pointerenter',()=>{lastHover=Date.now();note('hover');});
 stage.addEventListener('pointerdown',e=>{if(e.button!==0)return;active=true;moved=false;startX=e.screenX;startY=e.screenY;lastX=e.screenX;lastY=e.screenY;note('press');stage.setPointerCapture(e.pointerId);window.workdshMiniBall.beginDrag(e.screenX,e.screenY);});
-stage.addEventListener('pointermove',e=>{const now=Date.now();if(now-lastHover>3000){lastHover=now;note('hover');}if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(!frame)frame=requestAnimationFrame(()=>{frame=0;window.workdshMiniBall.moveDrag(lastX,lastY);});});
-const finish=()=>{if(!active)return;active=false;if(frame){cancelAnimationFrame(frame);frame=0;}note('release');window.workdshMiniBall.endDrag(moved);};
+// 拖动移动直接同步上报（16ms 节流），不依赖 requestAnimationFrame：
+// 球被遮挡时 rAF 会被 backgroundThrottling 降频，导致第一次拖拽窗口不动。
+stage.addEventListener('pointermove',e=>{const now=Date.now();if(now-lastHover>3000){lastHover=now;note('hover');}if(!active)return;lastX=e.screenX;lastY=e.screenY;if(Math.abs(e.screenX-startX)>3||Math.abs(e.screenY-startY)>3)moved=true;if(now-lastMove>=16){lastMove=now;window.workdshMiniBall.moveDrag(lastX,lastY);}});
+const finish=()=>{if(!active)return;active=false;note('release');window.workdshMiniBall.endDrag(moved);};
 stage.addEventListener('pointerup',finish);stage.addEventListener('pointercancel',finish);
 </script></body></html>`
 }
@@ -482,8 +477,10 @@ export function showMiniAssistantBall(options: { ballPreloadPath: string, log: M
       nodeIntegration: false,
       sandbox: true,
       preload: options.ballPreloadPath,
-      // 注意：这里不能再设 backgroundThrottling:false（见上）。
-      // 代价是球被完全遮挡时旋转动画可能被降频，属于可接受的取舍。
+      // 球被遮挡（topmost 被内网环境摘掉）时仍需正常响应拖拽：关闭后台节流，
+      // 让 requestAnimationFrame/定时器在非前台也照常跑，否则第一次拖拽会因
+      // 渲染进程被降频而「窗口不动」。这里 focusable 已是 true，不会触发 Electron #56379。
+      backgroundThrottling: false,
     },
   })
   miniAssistantBall = ball
