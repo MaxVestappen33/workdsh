@@ -1593,7 +1593,7 @@ export function SkillsPanel({ toggleNavigation, management, startSkillTask, star
         <span className="empty-text">{normalizedQuery || builtinFilter !== undefined || activeScenes.length || installFilter !== undefined || authFilter !== undefined || applyFilter !== undefined ? '没有找到与查询条件匹配的技能' : '暂无技能数据'}</span>
         {!showClientBuiltin ? <span className="muted">客户端内置技能已隐藏，可在右上角打开「查看客户端内置技能」查看。</span> : null}
       </div> : null}
-    </> : null}
+    </>}
     </div>
     </div>
     {/* 查询覆盖层罩住整个面板可视区，不随内容滚动，因此始终在可视区正中。 */}
