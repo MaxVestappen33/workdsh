@@ -3,12 +3,13 @@
  * 读取 `deliverables/presented` 事件，再用官方 `workspaceFiles` 读取真实文件。
  * 只有技能包（.zip）或 SKILL.md 提供上架申请入口；暂存复用导入预检链路。
  */
-import { basename } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { SkillDeliverableInfo } from '../shared.js';
 
 const maximumImportBytes = 50 * 1024 * 1024;
-const readChunkBytes = 4 * 1024 * 1024;
+// workspaceFiles.readBytes 的分块上限来自 maxBytes（默认 2 MiB），按 1 MiB 读取兼容默认配置。
+const readChunkBytes = 1024 * 1024;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u;
 
 interface PresentedCoordinates {
@@ -25,18 +26,19 @@ interface SessionQueryLike {
 }
 
 interface WorkspaceFileScopeLike {
-  readonly sessionId: string;
-  readonly workspaceRoot: string;
+  readonly roots: readonly {
+    readonly host: { readonly kind: string };
+    readonly rootDir: string;
+  }[];
 }
 
 interface WorkspaceFilesLike {
-  stat(scope: WorkspaceFileScopeLike, path: string, signal: AbortSignal): Promise<{ absolutePath: string; version: string; bytes?: number }>;
-  readBytes(scope: WorkspaceFileScopeLike, path: string, options: { range?: { offset?: number; length?: number } }, signal: AbortSignal): Promise<{
+  scopeOf(sessionId: string, signal?: AbortSignal): Promise<WorkspaceFileScopeLike | undefined>;
+  stat(scope: WorkspaceFileScopeLike, location: { path: string }, signal: AbortSignal): Promise<{ absolutePath: string; version: string; bytes?: number }>;
+  readBytes(scope: WorkspaceFileScopeLike, location: { path: string }, options: { range?: { offset?: number; length?: number } }, signal: AbortSignal): Promise<{
     absolutePath: string; version: string; bytes?: number; offset: number; data: Uint8Array; eof: boolean;
   }>;
 }
-
-interface SandboxPolicyLike { readonly workspaceRoot?: string; }
 
 interface ResolvedDeliverable {
   readonly files: WorkspaceFilesLike;
@@ -85,17 +87,25 @@ async function resolveDeliverable(ctx: Context, actionUrl: unknown, signal: Abor
   const query = ctx.reflect.get('sessionQuery') as SessionQueryLike | undefined;
   const files = ctx.reflect.get('workspaceFiles') as WorkspaceFilesLike | undefined;
   if (!query || !files) throw new Error('skill/deliverable-unavailable');
-  const eventWindow = await query.readEvent({ sessionId: coordinates.sessionId, seq: coordinates.seq }, signal);
+  const eventWindow = await query.readEvent({
+    sessionId: coordinates.sessionId,
+    seq: coordinates.seq,
+    before: 0,
+    after: 0,
+  }, signal);
   if (eventWindow.target.type !== 'deliverables/presented') throw new Error('skill/deliverable-not-found');
   const data = record(eventWindow.target.data);
   const list = Array.isArray(data?.files) ? data.files : [];
   const entry = record(list[coordinates.index]);
   const path = text(entry?.path);
   if (!path) throw new Error('skill/deliverable-not-found');
-  const sandbox = ctx.reflect.get('sandboxPolicy') as SandboxPolicyLike | undefined;
-  const workspaceRoot = text(eventWindow.session.cwd) ?? text(sandbox?.workspaceRoot) ?? process.cwd();
-  const scope: WorkspaceFileScopeLike = { sessionId: coordinates.sessionId, workspaceRoot };
-  const stat = await files.stat(scope, path, signal);
+  const scope = await files.scopeOf(coordinates.sessionId, signal);
+  if (!scope) throw new Error('skill/deliverable-unavailable');
+  const locals = scope.roots.filter(root => root.host.kind === 'local');
+  const local = locals[0];
+  if (!local) throw new Error('skill/deliverable-unavailable');
+  if (locals.length > 1 && !isAbsolute(path)) throw new Error('skill/deliverable-unavailable');
+  const stat = await files.stat(scope, { path: resolve(local.rootDir, path) }, signal);
   return {
     files, scope, absolutePath: stat.absolutePath,
     name: basename(stat.absolutePath), version: stat.version, size: stat.bytes,
@@ -108,7 +118,7 @@ async function readDeliverableBytes(target: ResolvedDeliverable, signal: AbortSi
   let offset = 0;
   for (;;) {
     signal.throwIfAborted();
-    const chunk = await target.files.readBytes(target.scope, target.absolutePath, { range: { offset, length: readChunkBytes } }, signal);
+    const chunk = await target.files.readBytes(target.scope, { path: target.absolutePath }, { range: { offset, length: readChunkBytes } }, signal);
     if (chunk.version !== target.version) throw new Error('skill/deliverable-changed');
     if (!chunk.data.byteLength) {
       if (chunk.eof) break;
